@@ -47,6 +47,8 @@
   --violet-soft: #ece3fd;
   --rose: #e0457b;
   --rose-soft: #fce1ea;
+  --teal: #0e8a96;
+  --teal-soft: #d2f1f3;
   --shadow-soft: 0 2px 16px rgba(0, 0, 0, 0.03);
   --shadow-demo: 0 30px 80px -30px rgba(0, 0, 0, 0.35);
   --radius-card: 20px;
@@ -153,6 +155,7 @@ button {
 }
 
 .site-header__left {
+  align-items: baseline;
   gap: 28px;
 }
 
@@ -176,12 +179,15 @@ button {
 }
 
 .brand-lockup {
+  /* The wordmark's line box matches the mark's height, so it reads as centered
+     while giving the lockup a text baseline the nav links can align to. */
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 9px;
 }
 
 .brand-lockup__mark {
+  align-self: center;
   width: 36px;
   height: 36px;
   flex: none;
@@ -192,6 +198,7 @@ button {
   font-family: Aeonik, Geist, ui-sans-serif, system-ui, sans-serif;
   font-size: 21px;
   font-weight: 500;
+  line-height: 36px;
   letter-spacing: -0.02em;
   color: var(--ink);
 }
@@ -353,6 +360,19 @@ button.button--secondary:focus-visible {
   text-align: center;
 }
 
+.product-hunt-badge {
+  display: inline-flex;
+  border-radius: 10px;
+}
+
+.product-hunt-badge img {
+  display: block;
+}
+
+.hero__badge {
+  margin-bottom: 28px;
+}
+
 .hero__pill {
   display: inline-flex;
   margin-bottom: 30px;
@@ -421,6 +441,111 @@ html[data-platform="web"] [data-show]:not([data-show~="web"]) {
   display: flex;
   justify-content: center;
   margin-top: 14px;
+}
+
+.social-proof {
+  margin-top: 56px;
+  text-align: center;
+}
+
+.social-proof__count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.logo-marquee {
+  --gap: 2rem;
+  display: flex;
+  gap: var(--gap);
+  overflow: hidden;
+  margin-top: 8px;
+  padding: 32px 0;
+  mask-image: linear-gradient(to right, transparent, #000 10%, #000 90%, transparent);
+}
+
+.logo-marquee__track {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted-2);
+  opacity: 0.9;
+  animation: logo-marquee 40s linear infinite;
+}
+
+.logo-marquee__logo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.logo-marquee__logo svg {
+  width: 22px;
+  height: 22px;
+}
+
+.logo-marquee__logo--wordmark svg {
+  width: auto;
+  height: 24px;
+}
+
+.logo-marquee__logo--compact svg {
+  height: 18px;
+}
+
+.logo-marquee__mask {
+  display: block;
+  height: 36px;
+  background: currentColor;
+  mask: var(--logo) center / contain no-repeat;
+}
+
+@keyframes logo-marquee {
+  to {
+    transform: translateX(calc(-100% - var(--gap)));
+  }
+}
+
+@media (min-width: 768px) {
+  .logo-marquee {
+    --gap: 3.5rem;
+  }
+
+  .logo-marquee__logo {
+    font-size: 1.625rem;
+  }
+
+  .logo-marquee__logo svg {
+    width: 30px;
+    height: 30px;
+  }
+
+  .logo-marquee__logo--wordmark svg {
+    width: auto;
+    height: 34px;
+  }
+
+  .logo-marquee__logo--compact svg {
+    height: 25px;
+  }
+
+  .logo-marquee__mask {
+    height: 50px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo-marquee__track {
+    animation: none;
+  }
 }
 
 .setup-copy {
@@ -2607,6 +2732,41 @@ button.product-demo__dock-icon {
   color: var(--blue);
 }
 
+.enterprise {
+  padding: 72px 0 110px;
+  text-align: center;
+}
+
+.enterprise__features {
+  margin-top: 64px;
+  text-align: left;
+}
+
+.enterprise__features .feature-card {
+  position: relative;
+  transition: border-color 180ms ease;
+}
+
+.enterprise__features .feature-card:hover,
+.enterprise__features .feature-card:focus-within {
+  border-color: var(--line-2);
+}
+
+.enterprise__features h2 {
+  margin: 0;
+  color: var(--ink);
+  font-family: Aeonik, Geist, ui-sans-serif, system-ui, sans-serif;
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.enterprise__features h2 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
 .pricing {
   padding: 72px 0 110px;
   text-align: center;
@@ -2769,9 +2929,12 @@ button.product-demo__dock-icon {
 
 .pricing-compare__price {
   display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 13px;
+  margin-top: 6px;
+  color: var(--ink);
+  font-family: Aeonik, Geist, ui-sans-serif, system-ui, sans-serif;
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 .pricing-compare__table svg {
@@ -2873,6 +3036,12 @@ td:last-child .pricing-hint__tip {
   border-bottom: 1px solid var(--line);
   color: var(--ink);
   font-size: 18px;
+}
+
+.platform-list .button {
+  flex: none;
+  width: 140px;
+  white-space: nowrap;
 }
 
 .brand-kit__logos {
@@ -3678,10 +3847,6 @@ td:last-child .pricing-hint__tip {
   .button--small,
   .setup-copy {
     width: 100%;
-  }
-
-  .platform-list .button {
-    width: auto;
   }
 
   .card-grid-3,
@@ -4623,6 +4788,7 @@ td:last-child .pricing-hint__tip {
 
 .docs-topbar .brand-lockup__word {
   font-size: 19px;
+  line-height: 30px;
 }
 
 .docs-topbar .star-pill,
@@ -5506,4 +5672,13 @@ td:last-child .pricing-hint__tip {
 
 .sandbox-section code {
   overflow-wrap: anywhere;
+}
+
+.selfhost__intro .section-heading a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.selfhost__intro .section-heading a:hover {
+  text-decoration: underline;
 }

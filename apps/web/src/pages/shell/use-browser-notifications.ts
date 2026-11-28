@@ -1,13 +1,20 @@
 import type { Bot, ChatAlert, ProductEvent } from "@rakazo/contracts";
-import { isRetryableError, retryDelayMs } from "@rakazo/core";
+import { chatAlertNeedsAttention } from "@rakazo/contracts";
+import { chatSnoozed } from "@rakazo/core";
 import type { RefObject } from "react";
 import { useCallback, useEffect, useRef } from "react";
+import { computerUpdates } from "../../lib/computers/computer-updates";
 import {
+  browserNotificationTag,
   deliverBrowserNotification as deliverNativeBrowserNotification,
   shouldNotifyBrowser,
-} from "../../lib/browser-notifications";
-import { notificationIcon, prepareNotificationIcons } from "../../lib/notification-icon";
-import type { RpcClient } from "../../lib/rpc";
+} from "../../lib/platform/browser-notifications";
+import { desktopBridge } from "../../lib/platform/desktop";
+import { notificationIcon, prepareNotificationIcons } from "../../lib/platform/notification-icon";
+import { followStream } from "../../lib/query/follow-stream";
+import type { RpcClient } from "../../lib/query/rpc";
+import { isReadChangeKind, spaceChanged } from "../../lib/query/space-changes";
+import { organizationsChanged } from "../../lib/spaces/organizations";
 
 type PendingBrowserNotification = {
   event: Pick<ProductEvent, "id" | "type" | "threadId" | "botId" | "payload">;
@@ -16,6 +23,8 @@ type PendingBrowserNotification = {
   groupId: string | undefined;
 };
 
+type SnoozableChat = { id: string; snoozedUntil?: string | null };
+
 type ChatAlertOptions = {
   rpc: Pick<RpcClient, "notifications">;
   activeBotId: RefObject<string | undefined>;
@@ -23,7 +32,38 @@ type ChatAlertOptions = {
   openChat: (chat: Pick<ChatAlert, "botId" | "groupId">) => void;
   /** The signed-in person, whose own messages never notify them. */
   meId: string | undefined;
+  notificationSounds?: boolean;
+  /** Current groups, so a snooze that lands after a reply was queued is still honored. */
+  groupsRef?: RefObject<readonly SnoozableChat[]>;
+  /** The server's roster signals: one when the stream opens, then one per change. */
+  roster?: RosterSignals;
 };
+
+export type RosterSignals = { changed: () => void };
+
+/** A question still arrives while a chat is snoozed; an ordinary reply waits. */
+function messageAsks(event: { type: string; payload: { blocks?: unknown } }): boolean {
+  if (event.type !== "thread.message.created") return false;
+  const blocks = event.payload.blocks;
+  return (
+    Array.isArray(blocks) &&
+    blocks.some(
+      (block) => !!block && typeof block === "object" && "kind" in block && block.kind === "ask",
+    )
+  );
+}
+
+function snoozedOrdinaryReply(
+  event: { type: string; payload: { blocks?: unknown } },
+  chat: SnoozableChat | undefined,
+): boolean {
+  return (
+    event.type === "thread.message.created" &&
+    !messageAsks(event) &&
+    !!chat &&
+    chatSnoozed(chat, Date.now())
+  );
+}
 
 // A click must not reach a shell that has gone, so the shell closes what it showed.
 function openChatOnClick(
@@ -47,30 +87,48 @@ function openChatOnClick(
 export function useBrowserNotifications(
   bots: Bot[],
   botsRef: RefObject<Bot[]>,
-  { rpc, activeBotId, activeGroupId, openChat, meId }: ChatAlertOptions,
+  {
+    rpc,
+    activeBotId,
+    activeGroupId,
+    openChat,
+    meId,
+    groupsRef,
+    roster,
+    notificationSounds,
+  }: ChatAlertOptions,
 ) {
   const meIdRef = useRef(meId);
   meIdRef.current = meId;
+  const soundEnabled = useRef(false);
+  soundEnabled.current = notificationSounds === true;
   useEffect(() => prepareNotificationIcons(bots), [bots]);
   const openChatRef = useRef(openChat);
   openChatRef.current = openChat;
+  const rosterRef = useRef(roster);
+  rosterRef.current = roster;
   const shown = useRef(new Set<Notification>());
   useEffect(() => {
-    let active = true;
-    let controller: AbortController | undefined;
-    let cancelRetry: (() => void) | undefined;
     const show = (alert: ChatAlert) => {
       if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
       const isOpen = alert.groupId
         ? alert.groupId === activeGroupId.current
         : !activeGroupId.current && alert.botId === activeBotId.current;
-      // The open chat's own stream alerts for its replies and failures; only a takeover is missed.
+      const desktop = Boolean(desktopBridge());
+      const playSound = desktop && soundEnabled.current && chatAlertNeedsAttention(alert.kind);
+      // Leave the open chat to its thread stream, except for takeovers and opted-in sounds
+      // while the window is in the background. Only the server alert can request a sound.
       if (
         isOpen &&
-        (alert.kind !== "takeover" ||
+        (!(alert.kind === "takeover" || playSound) ||
           (document.visibilityState === "visible" && document.hasFocus()))
       )
         return;
+      // Reuse the thread stream's tag where both paths show this alert.
+      const tag =
+        isOpen && playSound && alert.kind === "failure"
+          ? alert.threadId
+          : `${alert.threadId}:${isOpen && playSound && alert.kind === "help" ? "ask" : alert.kind}`;
       try {
         const bot = botsRef.current.find((candidate) => candidate.id === alert.botId);
         const icon = bot ? notificationIcon(bot) : undefined;
@@ -78,45 +136,28 @@ export function useBrowserNotifications(
           body: alert.body,
           ...(icon ? { icon } : {}),
           // Per chat and kind: a repeat replaces its copy, but a question after a reply still pops up.
-          tag: `${alert.threadId}:${alert.kind}`,
+          tag,
+          ...(desktop ? { silent: !playSound } : {}),
         });
         openChatOnClick(notification, shown.current, () => openChatRef.current(alert));
       } catch {
         // Some browsers only allow notifications from a service worker.
       }
     };
-    void (async () => {
-      while (active) {
-        controller = new AbortController();
-        let failure: unknown;
-        try {
-          const stream = await rpc.notifications.subscribe(undefined, {
-            signal: controller.signal,
-          });
-          for await (const frame of stream) {
-            if (!active) return;
-            if (frame.alert) show(frame.alert);
-          }
-        } catch (cause) {
-          failure = cause;
-        } finally {
-          controller.abort();
-        }
-        if (!active || (failure !== undefined && !isRetryableError(failure))) return;
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, retryDelayMs(failure, 1_000));
-          cancelRetry = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-        });
-        cancelRetry = undefined;
-      }
-    })();
+    const stop = followStream(
+      (signal) => rpc.notifications.subscribe(undefined, { signal }),
+      (frame) => {
+        if (frame.type === "roster") {
+          rosterRef.current?.changed();
+          void spaceChanged("capabilities");
+        } else if (frame.type === "organizations") void organizationsChanged();
+        else if (frame.type === "computerUpdates") computerUpdates.signalled();
+        else if (isReadChangeKind(frame.type)) void spaceChanged(frame.type);
+        else if (frame.alert) show(frame.alert);
+      },
+    );
     return () => {
-      active = false;
-      controller?.abort();
-      cancelRetry?.();
+      stop();
       for (const notification of shown.current) notification.close();
     };
   }, [rpc]);
@@ -131,9 +172,15 @@ export function useBrowserNotifications(
       pendingBrowserNotifications.current.clear();
     };
   }, []);
+  const chatFor = (pending: PendingBrowserNotification): SnoozableChat | undefined =>
+    pending.groupId
+      ? groupsRef?.current.find((group) => group.id === pending.groupId)
+      : botsRef.current.find((bot) => bot.id === pending.botId);
   const deliverBrowserNotification = useCallback((pending: PendingBrowserNotification): boolean => {
     const currentBot = botsRef.current.find((bot) => bot.id === pending.botId);
     if (!currentBot || typeof Notification === "undefined") return true;
+    // A reply queued while permission was pending can be snoozed before it is shown.
+    if (snoozedOrdinaryReply(pending.event, chatFor(pending))) return true;
     const result = deliverNativeBrowserNotification(
       pending.event,
       currentBot.name || pending.botName,
@@ -145,7 +192,12 @@ export function useBrowserNotifications(
         notifiedEventIds: notifiedBrowserEvents.current,
         show: (title, body, tag) => {
           const icon = notificationIcon(currentBot);
-          const notification = new Notification(title, { body, tag, ...(icon ? { icon } : {}) });
+          const notification = new Notification(title, {
+            body,
+            tag,
+            ...(icon ? { icon } : {}),
+            ...(desktopBridge() ? { silent: true } : {}),
+          });
           openChatOnClick(notification, shown.current, () =>
             openChatRef.current({ botId: pending.botId, groupId: pending.groupId }),
           );
@@ -191,15 +243,18 @@ export function useBrowserNotifications(
         botName,
         groupId,
       } satisfies PendingBrowserNotification;
+      // Ordinary replies wait out a snooze. A question still comes through, and a reply that was
+      // queued before the snooze is checked again when it is actually shown.
+      if (snoozedOrdinaryReply(event, chatFor(pending))) return;
       if (typeof Notification === "undefined" || Notification.permission === "denied") return;
       if (Notification.permission === "default") {
-        pendingBrowserNotifications.current.set(event.threadId, pending);
+        pendingBrowserNotifications.current.set(browserNotificationTag(event), pending);
         return;
       }
       if (deliverBrowserNotification(pending)) {
-        pendingBrowserNotifications.current.delete(event.threadId);
+        pendingBrowserNotifications.current.delete(browserNotificationTag(event));
       } else {
-        pendingBrowserNotifications.current.set(event.threadId, pending);
+        pendingBrowserNotifications.current.set(browserNotificationTag(event), pending);
       }
     },
     [deliverBrowserNotification],

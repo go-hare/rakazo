@@ -1,11 +1,18 @@
 import type {
   BillingCancellationReason,
   ByokTier,
+  ChatAlert,
+  ComputerSize,
   CacheCapabilities as ConnectionCacheCapabilities,
   ConnectionCatalogItem,
+  HistoryToolStep,
+  LifecycleEmailKind,
   ModelApiProtocol,
   PurchaseCardField,
   SandboxKind,
+  ToolQuestion,
+  ToolQuestionAnswer,
+  VoiceAccountErrorCode,
 } from "@rakazo/contracts";
 
 export interface AdapterContext {
@@ -22,10 +29,28 @@ export interface AdapterContext {
   /** When releasing a screen after cancel, also stop orphaned browser work on that screen. */
   cancelRunWork?: boolean;
   signal: AbortSignal;
+  /** Asks the person who owns the run a tool server's question and waits for the answer. Absent
+   * when the run has nobody to ask; the question is then declined. */
+  askPerson?: ToolAsk;
+  /** Organization identity for a managed connector authorization. */
+  organizationId?: string;
   /** Connected external accounts available to this run, including their owning connector. */
   connectedConnections?: ConnectedConnector[];
   /** @deprecated Prefer connectedConnections so providers with the same app slug cannot collide. */
   connectedProviders?: string[];
+}
+
+export type ToolAsk = (question: ToolQuestion, signal: AbortSignal) => Promise<ToolQuestionAnswer>;
+
+/**
+ * A provider machine no stored computer points at: one a start created and has not stored, or a
+ * snapshot build's. `provider` is the computer kind it would be stored under, and `machineId`
+ * the reference it would be stored as. `homeKey` names the computer it was created for.
+ */
+export interface UnreferencedMachine {
+  provider: string;
+  machineId: string;
+  homeKey?: string;
 }
 
 export interface ConnectedConnector {
@@ -34,6 +59,7 @@ export interface ConnectedConnector {
   externalId: string;
   displayName: string;
   providerRef?: string;
+  organizationId?: string;
 }
 
 export interface AdapterDescriptor<TCapabilities> {
@@ -107,6 +133,13 @@ export interface ComputerRef {
   fresh?: boolean;
   /** True when this call started a stopped computer. Providers that cannot tell leave it unset. */
   started?: boolean;
+  /** Size the provider confirmed for this running machine. */
+  size?: ComputerSize;
+  /**
+   * Size to start the machine at when a call finds it stopped and wakes it. A running machine
+   * keeps the size it has, and without one a woken machine keeps it too.
+   */
+  startSize?: ComputerSize;
 }
 
 export type WorkspaceDirectoryRequest =
@@ -149,6 +182,12 @@ export interface ScreenSession {
   /** Provider credentials for the server proxy only; never return these to clients. */
   headers?: Record<string, string>;
   url: string | null;
+  /**
+   * Set when the URL signs in with a code that works once and ends the session an earlier code
+   * opened. `screen` names what the URL shows apart from that code: two sessions with the same
+   * value show the same screen.
+   */
+  singleUseSignIn?: { screen: string };
   mimeType: string;
   close(): Promise<void>;
 }
@@ -251,6 +290,36 @@ export interface SnapshotRef {
   createdAt: string;
 }
 
+/**
+ * What every computer of one kind can do. A provider declares these once and they never vary by
+ * configuration, so shared code can read them from a stored kind without a provider instance.
+ */
+export interface SandboxKindCapabilities {
+  /** A person can open a shell on the computer. */
+  terminal: boolean;
+  /** The computer can be replaced by one on the current image, keeping its files. */
+  inPlaceUpdate: boolean;
+  /** Commands run in the host's own shell rather than bash on Linux. */
+  nativeShell: boolean;
+  /** The computer is the user's own machine, which costs nothing and owns its own lifetime. */
+  runsOnUserMachine: boolean;
+  screen: { width: number; height: number };
+  /** Whether the computer works in the server's home directory itself rather than a copy. */
+  serverHomeMount: "always" | "optional" | "never";
+  /** Only the server writes a Team Computer's stored home, so the server may edit it directly. */
+  serverOwnsStoredTeamHome: boolean;
+  /** The computer works in a copy on a host that outlives it; the stored home only backs it up. */
+  storedHomeIsBackup: boolean;
+  /** The provider can read the disk of a stopped sandbox without starting it. */
+  readStoppedFiles?: boolean;
+  /** Largest file one transfer can carry, when the provider's transport is tighter than the server's limit. */
+  maxFileBytes?: number;
+  /** The provider confirms machine size for size-based allowance accounting. */
+  sizedUsage?: boolean;
+  /** On the desktop app's own server, the person may give bots the host machine instead. */
+  offersHostComputer?: boolean;
+}
+
 export interface SandboxCapabilities {
   graphical: boolean;
   pty: boolean;
@@ -265,6 +334,8 @@ export interface ConnectorTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** Editable, fully previewable outgoing arguments selected by the adapter. */
+  outgoingDraft?: OutgoingDraftDescriptor;
   /** Declared effect. `false` forces approval; `true` never relaxes the name-based gate. */
   readOnly?: boolean;
   /** Set when the tool runs other actions named in its arguments; see ToolBatch. */
@@ -277,6 +348,14 @@ export interface ConnectorTool {
   appResourceUri?: string;
 }
 
+export interface OutgoingDraftDescriptor {
+  kind: "email" | "message";
+  source: string;
+  keys: { to: string; body: string; subject?: string };
+  defaults?: Record<string, string | boolean>;
+  recipientAlias?: string;
+}
+
 /**
  * Where a batch tool's arguments name the actions it runs: `args[items][i][action]`, each with
  * its own arguments at `args[items][i][arguments]`. Approval rules and the read/write check judge
@@ -286,6 +365,7 @@ export interface ToolBatch {
   items: string;
   action: string;
   arguments: string;
+  outgoingDrafts?: Readonly<Record<string, OutgoingDraftDescriptor>>;
 }
 
 export interface ConnectorRoute {
@@ -309,6 +389,8 @@ export interface ConnectorCall {
   route?: ConnectorRoute;
   /** Read the tool's app after a successful call. Only a caller that shows it asks. */
   withApp?: boolean;
+  /** Include selected schemas in an internal catalog search. */
+  withCatalogSchemas?: boolean;
 }
 
 /**
@@ -365,9 +447,16 @@ export interface MemorySearchResult {
   score: number;
 }
 
-/** A full-document save lost the race to another writer. The caller should read again. */
 export const MEMORY_REVISION_CONFLICT_ERROR =
   "Shared memory changed since it was read. Read the latest version and save again.";
+
+/** A full-document save lost the race to another writer. The caller should read again. */
+export class MemoryRevisionConflictError extends Error {
+  constructor() {
+    super(MEMORY_REVISION_CONFLICT_ERROR);
+    this.name = "MemoryRevisionConflictError";
+  }
+}
 
 export interface MemoryCommitRequest {
   scope: "bot" | "user";
@@ -413,6 +502,12 @@ export interface SemanticMemoryCapabilities {
   save: true;
   purgeHistory: true;
   sharedScope: true;
+  /** Recall before every run, not only once thread history is compacted. */
+  recallEachRun?: true;
+  /** Never recall before a run: the bot recalls only through its memory tools. */
+  recallOnRequestOnly?: true;
+  /** purgeHistory removes what was learned in a chat by thread, so clearing any chat calls it. */
+  purgesByThread?: true;
 }
 
 export interface SemanticMemoryResult {
@@ -425,6 +520,8 @@ export interface SemanticMemoryResult {
   provenance?: string;
   /** Provider entity/namespace the fact was recalled from, when scoped. */
   entity?: string;
+  /** Additional outside-source attribution. All semantic recall is derived data, even without this marker. */
+  external?: true;
 }
 
 export interface SemanticMemoryForgetRequest {
@@ -439,10 +536,17 @@ export interface SemanticMemoryForgetRequest {
 
 export type SemanticMemoryResponse<T = void> =
   | { ok: true; value: T }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /** The provider refused the operator's account (key, billing or quota): no retry helps until someone fixes it. */
+      accountRefused?: true;
+    };
 
 export interface SemanticMemoryRecallRequest {
   query: string;
+  /** Automatic context excludes imported sources; explicit reads may include them. */
+  includeExternal?: boolean;
   scope: DurableMemoryScope;
   botId: string;
   /** Omit until a thread has compacted history; the provider can then skip that namespace. */
@@ -459,7 +563,44 @@ export interface SemanticMemorySaveRequest {
 
 export interface SemanticMemoryPurgeHistoryRequest {
   botId: string;
+  threadId: string;
   generations: number[];
+}
+
+export interface SemanticMemoryConversationTurn {
+  role: "user" | "assistant";
+  content: string;
+  /** ISO 8601. */
+  timestamp: string;
+  /** Who said it, when not the person or this bot: another bot in a group chat or a bot message. */
+  speaker?: string;
+}
+
+/**
+ * The new messages of one finished turn; earlier turns were sent before. They are data for
+ * learning, including replies influenced by outside sources. Recalling the resulting knowledge
+ * must preserve derived provenance rather than granting it instruction authority.
+ */
+export interface SemanticMemoryConversationRequest {
+  botId: string;
+  botName: string;
+  userName: string;
+  /** The bot's own chat with its person, or a group chat with other bots. */
+  conversation: "direct" | "group";
+  /** The bot's effective memory scope; shared also pools the turn with the Space's other bots. */
+  scope: DurableMemoryScope;
+  threadId: string;
+  /** Thread history generation; purgeHistory with this threadId and generation removes it. */
+  generation: number;
+  runId: string;
+  turns: SemanticMemoryConversationTurn[];
+}
+
+/** Reflects over the durable memory the bot can write to in this scope. */
+export interface SemanticMemoryReflectRequest {
+  query: string;
+  botId: string;
+  scope: DurableMemoryScope;
 }
 
 export type SemanticMemoryForgetResponse = SemanticMemoryResponse<{
@@ -482,7 +623,7 @@ export interface AgentSteeringMessage {
    * Who sent it. Only the run's own person ("user") is framed as a message to answer; anything
    * else, or no origin, is passed on as a neutral note.
    */
-  origin?: "user" | "member" | "messaging" | "webhook";
+  origin?: "user" | "member" | "messaging" | "webhook" | "routine";
   /** Persisted history text before attachment paths are appended. */
   historyText?: string;
   images?: AgentInputImage[];
@@ -493,9 +634,19 @@ export interface AgentSteeringMessage {
 /** Adapter-supplied cache policy metadata; absent fields mean unknown. */
 export type CacheCapabilities = ConnectionCacheCapabilities;
 
+/** Who pays for a model call: the user's subscription or key, the deployment, or its credits. */
+export type ModelBilling =
+  | "subscription"
+  | "api_key"
+  | "custom_endpoint"
+  | "organization"
+  | "credits"
+  | "deployment";
+
 export interface AgentRunModel {
   /** Server-side spending authorization, carried with the resolved credential. */
   callObserver?: ModelCallObserver;
+  billing?: ModelBilling;
   cacheCapabilities?: CacheCapabilities;
   provider: string;
   id: string;
@@ -506,6 +657,10 @@ export interface AgentRunModel {
   accountId?: string;
   /** Cloudflare AI Gateway id stored with a gateway BYOK credential. */
   gatewayId?: string;
+  projectId?: string;
+  region?: string;
+  /** Route only to endpoints that keep no prompts or replies, where the provider offers it. */
+  zeroDataRetention?: boolean;
   baseUrl?: string;
   apiProtocol?: ModelApiProtocol;
   headers?: Record<string, string>;
@@ -585,8 +740,18 @@ export interface AgentRunRequest {
      * "[speaker]: ".
      */
     speaker?: string;
+    /**
+     * This bot's own reply in order, its tool steps apart from its text, set when it used
+     * tools. A runtime that can replay tool calls reads it instead of `content`.
+     */
+    segments?: Array<{ text: string } | { steps: HistoryToolStep[] }>;
     /** Images attached to this message, hydrated only for recent user turns. */
     images?: AgentInputImage[];
+    /**
+     * On this bot's own reply: the `transcript` its turn's `done` event carried. A runtime that
+     * wrote it replays the turn from it, so the request starts as the earlier one did.
+     */
+    transcript?: string;
   }>;
   currentTurnImages?: AgentInputImage[];
   /** A confirmed image belongs to this run, including a resumed waiting-input reply. */
@@ -594,6 +759,8 @@ export interface AgentRunRequest {
   /** Server verified legacy attachment bytes remain available to file tools. */
   currentTurnImageFileFallback?: boolean;
   tools: ConnectorTool[];
+  /** Why each built-in tool this run was not offered is unavailable, keyed by tool name. */
+  unavailableToolReasons?: Readonly<Record<string, string>>;
   model: AgentRunModel;
   /** Optional explicitly authenticated vision target for same-run computer mode. */
   computerModel?: AgentRunModel;
@@ -615,8 +782,18 @@ export interface AgentRunRequest {
   turnCheckpoint?: string;
   /** Cheap per-call capture; serialize only when persisting that call’s human pause. */
   onCheckpoint?: (capture: () => string, executionId: string) => Promise<void>;
+  /**
+   * Aborts when the process running the turn begins to stop. A runtime that supports it ends
+   * the turn at its next step boundary with a `yielded` event instead of starting another model
+   * call; one that does not keeps going until the turn ends or `signal` aborts.
+   */
+  yieldSignal?: AbortSignal;
   /** Human answer or takeover outcome for the pending interaction. Never secret input. */
-  resumeToolResult?: { content: Array<{ type: "text"; text: string }> };
+  resumeToolResult?: {
+    content: Array<{ type: "text"; text: string }>;
+    /** History rows fully represented by the restored turn and its human answer. */
+    historyMessageIds?: string[];
+  };
   script?: ScriptedTurn[];
   /**
    * FYI bot-message wakes and scheduled routines may finish with no text.
@@ -632,8 +809,19 @@ export interface AgentRunRequest {
     route?: ConnectorRoute,
     observer?: AgentToolExecutionObserver,
   ) => Promise<unknown>;
+  /**
+   * Finds tools, apps and services this run does not list, for find_tool: by words, or by the
+   * exact names. A search answers the final ranked list, at most
+   * `limit` hits, so what it marks as read from outside is only what the model is shown.
+   */
+  searchTools?: (request: ToolSearchRequest) => Promise<ToolSearchHit[]>;
   /** Called after a tool returns; implementations must not persist raw result contents. */
   onToolCompleted?: (completion: AgentToolCompletion) => Promise<void> | void;
+  /**
+   * Called before `done` with an opaque record of the turn as the model was sent it and answered.
+   * Stored with the reply and handed back as that reply's history `transcript`, never shown.
+   */
+  onTranscript?: (transcript: string) => void;
   /** Atomically claim durable user steering at the runtime's next safe turn boundary. */
   claimSteering?: (seenIds: string[]) => Promise<AgentSteeringMessage[]>;
   /**
@@ -642,6 +830,30 @@ export interface AgentRunRequest {
    * any copy of it is stored, recorded or replayed.
    */
   secrets?: readonly string[];
+}
+
+export type ToolSearchRequest =
+  /** `alongside`: hits the caller found itself, ranked together with these into one list. */
+  { query: string; limit: number; alongside?: ToolSearchHit[] } | { ids: string[] };
+
+/**
+ * One thing find_tool found. `next` is the tool the model calls for it: use_tool runs it with
+ * `id` as the name, connect_app shows the card that connects app `id`, and service_call runs
+ * paid service `id`.
+ */
+export interface ToolSearchHit {
+  id: string;
+  name: string;
+  description: string;
+  next: "use_tool" | "connect_app" | "service_call";
+  /** The requested name, when a catalog resolved it to a different canonical ID. */
+  matchedName?: string;
+  /** Its arguments, for a hit use_tool runs. */
+  inputSchema?: Record<string, unknown>;
+  /** Whatever else the next step needs, such as a paid service's price and params. */
+  details?: Record<string, unknown>;
+  /** The connector that runs it, for a hit use_tool runs. Never shown to the model. */
+  connectorId?: string;
 }
 
 export interface ScriptedTurn {
@@ -693,13 +905,18 @@ export interface ModelCallObserver {
     provider: string;
     modelId: string;
     inputTokensEstimate: number;
-    maxOutputTokens: number;
+    /** Null when the protocol cannot enforce an output bound. */
+    maxOutputTokens: number | null;
     /** Conservative dollar bound from the resolved model pricing; absent means unknown. */
     maxCostUsd?: number;
     /** Explicit adapter-known write bucket required by this request, not a billing prediction. */
     cacheWriteRetention?: "1h";
   }): string | Promise<string>;
-  afterCall(reservationId: string, usage: AgentUsage | null): void | Promise<void>;
+  afterCall(
+    reservationId: string,
+    /** Null proves the call did not start; uncertain dispatched usage needs an explicit receipt. */
+    usage: AgentUsage | null,
+  ): void | AgentUsage | Promise<void> | Promise<AgentUsage | undefined>;
   onRequestId?(reservationId: string, providerRequestId: string): void | Promise<void>;
 }
 
@@ -748,8 +965,16 @@ export type AgentRuntimeEvent =
       callId?: string;
       operationKind?: UsageOperationKind;
       agentId?: string;
+      billing?: ModelBilling;
     } & AgentUsage)
   | { type: "checkpoint"; blob: string }
+  /**
+   * The turn reached a step boundary after `yieldSignal` aborted. Every step so far is in
+   * `checkpoint`; a run resumed with it as `turnCheckpoint` continues with the next model call.
+   * The consumer calls `answer(true)` once it saved the turn and handed the run back, and the
+   * turn ends; `answer(false)` keeps the turn going here.
+   */
+  | { type: "yielded"; checkpoint: string; answer: (handedBack: boolean) => void }
   | {
       type: "subagent";
       agentId: string;
@@ -774,9 +999,29 @@ export interface VoiceInfo {
   description?: string;
 }
 
+export interface VoiceModelInfo {
+  id: string;
+  label: string;
+}
+
+/** Provider evidence only; no transcript, audio or credentials. */
+export interface VoiceUsage {
+  model: string;
+  unit: "characters" | "seconds" | "tokens";
+  units: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  inputAudioTokens?: number;
+  inputTextTokens?: number;
+}
+
 export interface SpeechClip {
+  providerRequestId?: string;
+  usage?: VoiceUsage;
   bytes: Uint8Array;
   mimeType: "audio/mpeg" | "audio/wav" | "audio/ogg";
+  /** The voice actually used, when the provider substituted one for the requested voice. */
+  voiceId?: string;
 }
 
 export interface VoiceCapabilities {
@@ -790,6 +1035,8 @@ export interface VoiceCapabilities {
 export interface VoiceVerifyResult {
   ok: boolean;
   message?: string;
+  /** Set when the provider refused the account, as a request with the key would be. */
+  code?: VoiceAccountErrorCode;
 }
 
 export interface VoiceSynthesizeRequest {
@@ -805,6 +1052,7 @@ export interface VoiceSynthesizeRequest {
 }
 
 export interface VoiceTranscribeRequest {
+  model?: string;
   audio: Uint8Array;
   mimeType: string;
   apiKey: string;
@@ -819,28 +1067,188 @@ export interface VoiceTranscribeRequest {
 
 export interface BackgroundJobPayloads {
   "run.continue": { runId: string };
+  "page.revise": { requestId: string };
+  /** Removes an installed page app whose token was never used: its install never finished. */
+  "page.app-unused": { appId: string };
   "routine.wakeup": { routineId: string; scheduledFor: string };
   /** Run a failed routine run once more; the payload names the failed run. */
   "routine.retry": { runId: string };
   "computer.sleep": { computerId: string };
+  /** Tell an API caller's callback address that its task settled; rechecks until it does. */
+  "task.callback": { taskId: string };
   "computer.update": { updateId: string };
   "computer.control-expire": { computerId: string; leaseId: string };
   "skill.teaching-expire": { skillId: string };
+  /** Drop the run-only logins and codes of a run still waiting on someone after the expiry. */
+  "run.forget-secrets": { runId: string };
+  "approval.expire": { runId: string; effectId: string };
   /** The bot's call rang out: mark it missed if nobody answered. */
   "call.expire": { threadId: string; callId: string };
   "history.compact": { threadId: string; userId?: string };
+  /** Retry a failed post-clear purge without relying on deleted thread/run rows. */
+  "memory.purge-history": {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    threadId: string;
+    generations: number[];
+    connectionIdentity: string;
+  };
+  /**
+   * `messageIds`: what the person sent while the run worked, which the run also answered.
+   * `pending`: cleanup captured before submission. `unconfirmed` keeps checking through the
+   * cleanup window if the submission response was lost; otherwise poll the provider token until
+   * settled, or just retry the purge when no token is needed. Purge the captured generation if
+   * the chat was cleared. `checks` bounds the window. Captured source identifiers survive group
+   * deletion; connectionIdentity prevents a replacement from handling the old operation.
+   */
+  "memory.retain-turn": {
+    runId: string;
+    messageIds?: string[];
+    pending?: {
+      token?: string;
+      /** Submission may have started but its response was not durably handed off. */
+      unconfirmed?: true;
+      generation: number;
+      checks: number;
+      connectionIdentity: string;
+      source: { spaceId: string; userId: string; botId: string; threadId: string };
+    };
+  };
+  /** Backup for one recorded outgoing chat message, and the conversation queued behind it. */
+  "messaging.send": { outboundId: string };
+  /**
+   * Backup for one direct message answered before its files were in: posts it with what was
+   * stored and the rest marked, and tells the sender. It carries the file names and what the
+   * person wrote, sealed under their Space's key as message content is; never a link, a token or
+   * a provider's media id.
+   */
+  "messaging.inbound_settle": {
+    provider: string;
+    handle: string;
+    identityId: string;
+    /** The Space and bot it was sent to; a sender who re-linked since has it dropped. */
+    spaceId: string;
+    botId: string;
+    /** When it arrived (epoch ms): an owner's "stop" after this keeps it from starting a turn. */
+    receivedAt: number;
+    text: string;
+    /** Every file of the message in order, with the size its chat app reported when it did. */
+    attachments: { name: string; mimeType: string; size?: number }[];
+    /**
+     * Due late only to settle after the sender's jobs ahead of it: whichever path settles the one
+     * ahead makes it due now.
+     */
+    follower?: boolean;
+  };
+  /** Backup for recording and sending what an ended run said where its turn came from. */
+  "messaging.reply": { runId: string };
+  /**
+   * The previous release's outbox drain, drained by the new path.
+   * Jobs under this name can stay queued across releases, so it goes only once none are left.
+   */
   "messaging.deliver": { runId?: string };
-  /** A running chat-app run's interim messages; the run is not marked mirrored. */
+  /**
+   * The previous release's interim-message mirror.
+   * Jobs under this name can stay queued across releases, so it goes only once none are left.
+   */
   "messaging.progress": { runId: string };
+  /**
+   * Backup for deleting one secret-store entry that nothing refers to any more. `kind` names what
+   * held the reference and `recordId` its record, so the job can confirm the entry is still
+   * unreferenced. `ref` is the store's reference to a remote entry, never a value.
+   */
+  "secret.cleanup": { kind: SecretCleanupKind; recordId: string; ref: string };
+  /**
+   * The previous release's `secret.cleanup` for a messaging install.
+   * Jobs under this name can stay queued across releases, so it goes only once none are left.
+   */
   "messaging.credential-cleanup": { installationId: string; ref: string };
+  /**
+   * Backup for removing an authorization a connection flow left at the provider with no local
+   * row. `ref` names one authorization request or account; without it, the app's accounts that
+   * no local row references.
+   */
+  "connection.cleanup": {
+    spaceId: string;
+    userId: string;
+    connectorId: string;
+    provider: string;
+    ref?: string;
+  };
+  "connection.hosted-sign-in-cleanup": {
+    organizationId: string;
+    spaceId: string;
+    userId: string;
+    connectorId: string;
+    provider: string;
+    connectionId: string;
+    removeUnreferenced?: true;
+    legacyIssuedAt?: string;
+  };
+  /** Separate task so previous workers cannot treat an organization's account as personal. */
+  "connection.organization-cleanup": {
+    organizationId: string;
+    spaceId: string;
+    userId: string;
+    connectorId: string;
+    provider: string;
+    ref?: string;
+  };
+  /** Deletes a provider machine once no stored computer points at it and none may still keep it. */
+  "computer.machine-cleanup": UnreferencedMachine;
+  /** Backup for answering one inbound team-chat message, and the end of its routine routing. */
+  "team_chat.engage": { externalMessageId: string };
+  /** Decide whether a conversation's unanswered team-chat messages need the bot. */
+  "team_chat.ambient": { conversationId: string };
   /** Reconcile durable remote-agent intent; scope is loaded from the database. */
   "cloud_agent.poll": { agentId: string };
+  "meeting.calendar-sync": { connectionId: string };
+  "meeting.work": {
+    sessionId: string;
+    action:
+      | "join"
+      | "leave"
+      | "expire"
+      | "reconcile"
+      | "transcript"
+      | "transcript-check"
+      | "cleanup";
+    detached?: { provider: string; externalId?: string; recordingId?: string };
+  };
   "purchase.poll": { purchaseId: string };
   /** Check a submitted video and post it when ready; the ID is the bot-visible job ID. */
   "media.poll": { jobId: string };
   /** Read an Expo push receipt; the token is identified by its digest, never stored. */
   "push.receipt": { userId: string; ticketId: string; tokenDigest: string };
+  /**
+   * One lifecycle mail to an organization's owner, re-checked when it fires. The API writes the
+   * message when it schedules: only it holds the templates and the key that signs the
+   * unsubscribe link. The address is read when the mail is sent.
+   */
+  "email.lifecycle": {
+    kind: LifecycleEmailKind;
+    organizationId: string;
+    userId: string;
+    message: Pick<TransactionalEmail, "subject" | "text" | "html" | "headers">;
+  };
 }
+
+/**
+ * What held a secret-store reference before it was replaced or dropped. `store_write` is an entry
+ * written before any record held it, which every record that can hold a reference may claim.
+ */
+export type SecretCleanupKind =
+  | "secret_row"
+  | "secret_tables"
+  | "messaging_installation"
+  | "deployment_computer_provider"
+  | "deployment_model"
+  | "purchase_request"
+  | "purchase_card"
+  | "purchase_token"
+  | "payment_wallet"
+  | "store_write";
 
 export type BackgroundJobName = keyof BackgroundJobPayloads;
 
@@ -863,6 +1271,8 @@ export type BackgroundJob = {
     replaceLockedBefore?: Date;
     /** Cap retried executions; omit to use the job queue's default. */
     maxAttempts?: number;
+    /** Jobs sharing a queue run one at a time, in order. */
+    queueName?: string;
   };
 }[BackgroundJobName];
 
@@ -871,10 +1281,17 @@ export interface BackgroundJobExecution {
   onRunStarted(): void;
 }
 
+/** Which try this is, for a handler that settles its work differently on the last one. */
+export interface BackgroundJobAttempt {
+  number: number;
+  max: number;
+}
+
 export type BackgroundJobHandlers = {
   [Name in BackgroundJobName]: (
     payload: BackgroundJobPayloads[Name],
     execution?: BackgroundJobExecution,
+    attempt?: BackgroundJobAttempt,
   ) => Promise<void>;
 };
 
@@ -889,6 +1306,11 @@ export type SecretContext = string | { recordId: string; signal?: AbortSignal };
 export interface SecretPutOptions {
   recordId?: string;
   ephemeral?: boolean;
+  /**
+   * A store that keeps entries remotely calls this with the new entry before writing it, and does
+   * not write when it rejects, so a backup can name the entry before it exists.
+   */
+  beforeWrite?: (entry: { recordId: string; ref: string }) => Promise<void>;
 }
 export type SecretChangeListener = (ref: string) => void;
 
@@ -905,7 +1327,7 @@ export interface NotificationMessage {
    * than Android's 96px limit, when one fits the payload budget.
    */
   sender?: { botId: string; name: string; avatar?: string; avatarLarge?: string };
-  kind: "completion" | "failure" | "help" | "takeover";
+  kind: ChatAlert["kind"];
   title: string;
   body: string;
   botId: string;
@@ -942,9 +1364,25 @@ export interface MessagingCapabilities {
   files?: boolean;
 }
 
+/**
+ * What one platform accepts outbound. The platform that owns a limit declares it here, so shared
+ * code never branches on a provider id.
+ */
+export interface MessagingOutbound {
+  /** Renders the app's markdown as this platform's own formatting. */
+  markdown?: boolean;
+  /** Splits a body longer than the platform's limit into the payloads it accepts. */
+  split?(body: string): string[];
+  /** Largest attachment accepted in one message; a larger one is refused before sending. */
+  attachmentLimitBytes?: number;
+  /** Shows an image this size or smaller inline as a photo, for these content types. */
+  photo?: { maxBytes: number; types: ReadonlySet<string> };
+}
+
 /** One messaging platform behind the chat surface (sendblue, slack, …). */
 export interface MessagingPlatformDescriptor {
   provider: string;
+  outbound?: MessagingOutbound;
   capabilities: MessagingCapabilities;
   /** The line people message to reach this deployment (a phone number), when it has one. */
   address?: string;
@@ -1117,6 +1555,8 @@ export interface WebFetchResult {
   title: string;
   text: string;
   truncated: boolean;
+  /** The URL served a picture rather than a page: its raw bytes, with `text` left empty. */
+  image?: Uint8Array;
 }
 
 /** Page-level browser on the bot computer (DOM refs), not a hosted browser vendor. */
@@ -1319,6 +1759,11 @@ export interface BrowserPurchaseCheckRequest {
 /** `steps`: the indexes of the clicks that would complete the purchase. */
 export interface BrowserPurchaseCheckResult {
   purchase: (BrowserPurchase & { steps: number[] }) | null;
+  /**
+   * The page could not be read because a JavaScript dialog is open on it: its type (alert, confirm,
+   * prompt, beforeunload). The caller decides whether a press may answer it.
+   */
+  dialog?: string;
 }
 
 /** A sandbox must route these commands through its owned screen, never generic host execution. */
@@ -1422,6 +1867,30 @@ export interface AutoReviewRequest {
    * tool results or inbound messages, so injected text cannot argue for the site.
    */
   newSite?: boolean;
+  /**
+   * A save to the bot's memory or skills after the run took in outside content. The bot reads
+   * both as trusted context in every later run, so the saved text is judged as a standing
+   * instruction.
+   */
+  savedContextWrite?: boolean;
+  /**
+   * A command, page action or desktop input on the bot's own computer after the run took in
+   * outside content. `userTask` is then only the owner's own words; `args` is bounded by the
+   * caller, a browser action names the page it acts on, and a long command keeps every address
+   * it names.
+   */
+  ownComputerAction?: boolean;
+  /**
+   * The owner's own earlier messages in this chat, oldest first, before `userTask`: never a tool
+   * result or anyone else's message. Redacted and capped by the caller.
+   */
+  ownerMessages?: string[];
+  /**
+   * Recipients, sites, payees or accounts in `args` that outside content read during the run holds
+   * and the owner's own words do not, worked out by the server. Taken from `args`, so already
+   * redacted.
+   */
+  outsideOnlyTargets?: string[];
 }
 
 export interface AutoReviewResult {
@@ -1434,9 +1903,9 @@ export interface AutoReviewResult {
 export type BillingSubscriptionStatus =
   | "trialing"
   | "active"
-  | "past_due"
   | "incomplete"
   /** No access; the subscription resumes from the billing portal, so a new checkout would double-bill. */
+  | "past_due"
   | "unpaid"
   | "paused"
   | "canceled";
@@ -1452,9 +1921,39 @@ export interface BillingPrice {
 export interface BillingCreditPurchase {
   /** Stable provider payment identity, including any subsequent refund adjustment. */
   id: string;
+  /** Paid net of refunds and lost disputes; a reduction is final. */
   amountCents: number;
+  /** Part of `amountCents` an open payment dispute holds back; it returns if the dispute is won. */
+  disputedCents?: number;
   /** Subscription service-period end; absent for non-expiring top-ups. */
   expiresAt?: string;
+}
+
+export interface BillingPlanPayment {
+  invoiceId: string;
+  /** Paid before tax, in the currency's minor units. */
+  amountCents: number;
+  /** Lowercase ISO 4217 code. */
+  currency: string;
+  createdAt: Date;
+  /** Every payment on it refunded in full, or lost to a dispute. */
+  reversed: boolean;
+}
+
+export interface BillingInvoiceRefund {
+  invoiceId: string;
+  /** The number on the customer's receipt; null when the provider gave the invoice none. */
+  invoiceNumber: string | null;
+  /** When the invoice was created, as an ISO timestamp. */
+  createdAt: string;
+  /** The id the provider's credit purchases list the invoice's payment under; read on a preview. */
+  creditPurchaseId: string;
+  amountMinor: number;
+  currency: string;
+  state: "refundable" | "pending" | "succeeded";
+  refundId?: string;
+  /** What the refund returns, once there is one; it can be less than the charge. */
+  refundedMinor?: number;
 }
 
 export interface BillingCreditCheckoutRequest {
@@ -1488,6 +1987,11 @@ export interface BillingSubscriptionSnapshot {
   currentPeriodEndsAt: Date | null;
   cancelAtPeriodEnd: boolean;
   endedAt: Date | null;
+  /**
+   * When the latest invoice was settled, if it billed anything: a trial's free invoice is no
+   * payment. For a subscription that no longer grants access, its first paid invoice counts too.
+   */
+  paidAt?: Date;
   /** The flat own-key plan, which grants access without credits. */
   byokPlan?: boolean;
   /** What the own-key plan bills each period, which stays at the price it was bought at. */

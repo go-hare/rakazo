@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "./client.js";
 import { createDaemonMachineStore } from "./daemon-machine-store.js";
+import type { PrismaClient } from "./database/client.js";
 
 describe("daemon session binding", () => {
   it("rejects an invalid session and preserves legacy issuance", async () => {

@@ -2,6 +2,16 @@
 
 Run Rakazo on a public server with automatic HTTPS, hardened hosts and zero-downtime deploys.
 
+For a personal server, the [one-line installer](./self-host.md#published-images-no-checkout) on any
+VPS with 4 GB of RAM, or the [Railway template](../infra/railway/README.md), is enough. Once your account
+exists on a public host, set `SIGNUPS_ENABLED=false` ([accounts](./self-host-accounts.md)) so nobody else
+can sign up. This page covers running Rakazo for many users.
+
+For a single-node cluster, see [Kubernetes / k3s installation](./self-host-kubernetes.md).
+Putting a cookie-based login gate in front of any deployment also needs
+[capability-aware screen routing](./self-host-kubernetes.md#add-a-login-gate-without-breaking-the-computer):
+a screen iframe can lack the outer cookie even after the user signs in.
+
 ## Public single-VM deployment
 
 `infra/compose/docker-compose.prod.yml` runs the hosted product with Postgres, the API, worker, web app,
@@ -68,7 +78,7 @@ RAKAZO_IMAGE_TAG=local
 
 ```bash
 docker compose --env-file .env -f infra/compose/docker-compose.prod.yml \
-  build --build-arg GIT_SHA=$(git rev-parse HEAD)
+  build --build-arg GIT_SHA="$(git rev-parse HEAD)"
 docker compose --env-file .env -f infra/compose/docker-compose.prod.yml \
   up -d --wait --pull never
 curl --fail https://app.example.com/health
@@ -151,8 +161,8 @@ checkout tracks, so a fork pulls what its own CI published. If the pull fails or
 the host instead; set `RAKAZO_DEPLOY_IMAGE=` (empty) to always build. This repository's images are public, so the
 host needs no registry login; for a private fork package, `docker login ghcr.io` as root with a
 token that can only read packages. The deploy
-starts each new API, web and worker container beside the running one and stops the old one only
-once the new one is healthy, so a deploy does not take the site offline or pause chat, then waits for
+starts each new API, web and worker container beside the running ones, one at a time, and stops
+the old one it replaces only once the new one is healthy, so a deploy does not take the site offline or pause chat, then waits for
 `https://$RAKAZO_HOST/health` and rolls back on failure by restoring the image the previous
 containers ran. The old worker is not stopped: it finishes the jobs it is running, for up to 45
 minutes, while the new one takes new jobs, and the deploy waits for it before it exits. The
@@ -181,7 +191,7 @@ docker compose --env-file .env \
   -f infra/compose/docker-compose.prod.yml \
   -f infra/compose/docker-compose.prod.docker.yml \
   pull --ignore-buildable
-docker compose --env-file .env \
+GIT_SHA="$(git rev-parse HEAD)" docker compose --env-file .env \
   -f infra/compose/docker-compose.prod.yml \
   -f infra/compose/docker-compose.prod.docker.yml \
   up -d --build --wait --wait-timeout 300 --pull never
@@ -224,11 +234,15 @@ docker compose --env-file .env \
 ## Other deployment layouts
 
 API and worker need always-on processes; serverless request handlers are not sufficient. Use a
-Node.js version supported by the root `package.json`, Postgres 16 or newer and a persistent `DATA_DIR` volume shared by API and worker, with encrypted off-host
-backups. Homes stay on that volume unless they are kept in
-[object storage](./self-host-storage.md#bot-homes-in-object-storage); other `DATA_DIR` files still need it shared.
+Node.js version supported by the root `package.json`, Postgres 16 or newer and, by default, a
+persistent `DATA_DIR` volume shared by API and worker, with encrypted off-host backups. Homes stay on that volume unless they are kept in
+[object storage](./self-host-storage.md#bot-homes-in-object-storage). With object storage set from
+the first start, `DATA_DIR` is only per-process scratch, so replicas can each use their own
+non-persistent directory, unless you run Docker computers: they mount their cached home from
+`DATA_DIR/homes`, so the API and worker that start them must share that directory on the same
+host. The [data directory](./self-host-storage.md#data-directory) lists what each path holds.
 
 Use the same HTTPS origin for the web app, `/api`, and `/rpc`. Preserve the authenticated screen
-proxy routes. Choose a [computer provider](./self-host-sandbox-providers.md#choosing-a-provider) appropriate to the
+proxy routes. Behind a cookie login gate, exempt only `/novnc/session/*` ([why](./self-host-kubernetes.md#add-a-login-gate-without-breaking-the-computer)). Choose a [computer provider](./self-host-sandbox-providers.md#choosing-a-provider) appropriate to the
 service's trust boundary. `SIGNUPS_ENABLED` and `SIGNUP_ALLOWLIST` apply from the environment on every API start.
 The optional marketing site in `apps/www` can be hosted separately.

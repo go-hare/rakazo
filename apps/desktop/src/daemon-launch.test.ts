@@ -1,9 +1,9 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopDaemon, daemonEntry, daemonStartArgs } from "./daemon-launch.js";
-import { readDeviceConsent } from "./user-device.js";
+import { readDeviceConsent } from "./main/auth/user-device.js";
 
-vi.mock("./user-device.js", () => ({
+vi.mock("./main/auth/user-device.js", () => ({
   readDeviceConsent: vi.fn(),
 }));
 

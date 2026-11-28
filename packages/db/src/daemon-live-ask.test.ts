@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrismaClient } from "./client.js";
 import { answerLiveDaemonAsk, createLiveDaemonAsk } from "./daemon-live-ask.js";
 import { createDaemonMachineStore } from "./daemon-machine-store.js";
-import { appendEventInTransaction } from "./events.js";
+import type { PrismaClient } from "./database/client.js";
+import { appendEventInTransaction } from "./threads/events.js";
 
-vi.mock("./content-encryption.js", () => ({ contentEncryptionOf: () => undefined }));
-vi.mock("./event-stream.js", () => ({ notifyRealtime: vi.fn() }));
-vi.mock("./events.js", () => ({ appendEventInTransaction: vi.fn() }));
-vi.mock("./messages.js", () => ({ createThreadMessageInTransaction: vi.fn() }));
+vi.mock("./encryption/content-encryption.js", () => ({ contentEncryptionOf: () => undefined }));
+vi.mock("./threads/event-stream.js", () => ({ notifyRealtime: vi.fn() }));
+vi.mock("./threads/events.js", () => ({ appendEventInTransaction: vi.fn() }));
+vi.mock("./threads/messages.js", () => ({ createThreadMessageInTransaction: vi.fn() }));
 vi.mock("./daemon-machine-store.js", () => ({ createDaemonMachineStore: vi.fn() }));
-vi.mock("./security-events.js", () => ({ recordSecurityEvent: vi.fn() }));
+vi.mock("./account/security-events.js", () => ({ recordSecurityEvent: vi.fn() }));
 
 describe("live daemon asks", () => {
   it("maps a selected action to its displayed answer in the daemon command", async () => {

@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent, ReactNode, RefObject } from "react";
+import type { CSSProperties, MouseEvent, ReactElement, ReactNode, RefObject } from "react";
 import {
   Component,
   createContext,
@@ -13,13 +13,14 @@ import {
 } from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import type { HastNode } from "./table-utils";
 import "./markdown.web.css";
 import "./markdown-table.css";
-import { droppedTableHtmlText } from "@rakazo/contracts";
+import { droppedTableHtmlText, linkLabel } from "@rakazo/contracts";
 import { cssVariableName, pageIconBars } from "@rakazo/ui-tokens";
 import {
   AlertDialog,
@@ -41,10 +42,10 @@ import {
   isProseFence,
   LinkFaviconsPausedContext,
   linkFaviconOrigin,
-  linkLabel,
   markdownLinkDisplayParts,
   markdownLinkNeedsPrompt,
   markdownLinkSite,
+  markdownMentionAdded,
   markdownMentionId,
   markdownPageId,
   markRemoteImageLoaded,
@@ -182,9 +183,7 @@ function MarkdownPre({
 }: React.ComponentPropsWithoutRef<"pre"> & { node?: MarkdownHast }) {
   const streamingSource = useContext(StreamingSourceContext);
   const diagram = mermaidFenceSource(node);
-  // Prose an author wrote in a fence reads as prose; code keeps the monospaced font.
   const prose = diagram === undefined && isProseFence(fenceLanguage(node));
-  // An empty fence has nothing to copy.
   const codeBlock = (
     <CodeBlock {...props} copyable={/\S/.test(codeText(codeElement(node)))} prose={prose} />
   );
@@ -197,7 +196,7 @@ function MarkdownPre({
     const fence = start === undefined ? "" : streamingSource.slice(start, end);
     const opening = fence.match(/^(`{3,}|~{3,})/);
     const lastLine = fence.slice(fence.lastIndexOf("\n") + 1);
-    const closing = lastLine.match(/^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})[ \t]*$/);
+    const closing = lastLine.match(/^(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})[ \t]*$/);
     if (
       !fence.includes("\n") ||
       !opening?.[1] ||
@@ -578,7 +577,10 @@ function MarkdownAnchor({
   const mentionId = markdownMentionId(href);
   if (mentionId) {
     const name = hastText(node) ?? "";
-    return renderMention?.(mentionId, name) ?? <span>{props.children}</span>;
+    const chip = renderMention?.(mentionId, name);
+    // An added name isn't in the message text, so a selection must not carry it into a quote.
+    if (chip && markdownMentionAdded(href)) return <span className="select-none">{chip}</span>;
+    return chip ?? <span>{props.children}</span>;
   }
   const image = href ? soleRemoteImage(node) : undefined;
   if (image && !remoteImageRenders(image.href, loadRemote, false)) {
@@ -741,7 +743,7 @@ export function LinkifiedText({
   );
 }
 
-const remarkPlugins = [remarkGfm];
+const remarkPlugins = [remarkGfm, remarkBreaks];
 const rehypePlugins = [preserveSkippedTableText];
 
 // MarkdownImage decides what an image source may do, so it receives the source as written.
@@ -749,6 +751,43 @@ function urlTransform(url: string, key: string) {
   return key === "src" || markdownMentionId(url) || markdownPageId(url)
     ? url
     : (sanitizeMarkdownUrl(url, true) ?? "");
+}
+
+function renderMarkdown(source: string) {
+  return ReactMarkdown({
+    children: source,
+    components,
+    remarkPlugins,
+    rehypePlugins,
+    skipHtml: true,
+    urlTransform,
+  });
+}
+
+// Parsing is most of the cost of drawing a message, and opening a chat again draws every message
+// again. The output depends only on the source, so finished text is parsed once. The cache is
+// bounded by total text, and long documents are not kept.
+const renderedSources = new Map<string, ReactElement>();
+const RENDERED_TEXT_LIMIT = 2_000_000;
+const CACHED_SOURCE_LIMIT = 50_000;
+let renderedTextLength = 0;
+
+function renderFinishedMarkdown(source: string) {
+  if (source.length > CACHED_SOURCE_LIMIT) return renderMarkdown(source);
+  let rendered = renderedSources.get(source);
+  if (rendered) {
+    renderedSources.delete(source);
+  } else {
+    rendered = renderMarkdown(source);
+    renderedTextLength += source.length;
+  }
+  renderedSources.set(source, rendered);
+  for (const oldest of renderedSources.keys()) {
+    if (renderedTextLength <= RENDERED_TEXT_LIMIT) break;
+    renderedSources.delete(oldest);
+    renderedTextLength -= oldest.length;
+  }
+  return rendered;
 }
 
 const MarkdownBlock = memo(function MarkdownBlock({
@@ -762,15 +801,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   return (
     <StreamingSourceContext.Provider value={streaming ? source : undefined}>
       <MarkdownTableSourceContext.Provider value={parsed}>
-        <ReactMarkdown
-          components={components}
-          remarkPlugins={remarkPlugins}
-          rehypePlugins={rehypePlugins}
-          skipHtml
-          urlTransform={urlTransform}
-        >
-          {parsed}
-        </ReactMarkdown>
+        {streaming ? renderMarkdown(parsed) : renderFinishedMarkdown(parsed)}
       </MarkdownTableSourceContext.Provider>
     </StreamingSourceContext.Provider>
   );

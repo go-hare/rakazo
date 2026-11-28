@@ -1,18 +1,13 @@
-import type { ByokTier, ComputerSize, SandboxKind } from "@rakazo/contracts";
+import type { ByokTier } from "@rakazo/contracts";
 import {
   BYOK_TIERS,
   byokTierPriceCents,
-  COMPUTER_SIZE_SPECS,
-  CREDITS_SANDBOX_ALLOWANCE_PERCENT,
-  DEFAULT_MONTHLY_CREDIT_AMOUNT,
   MODEL_CREDIT_AMOUNTS,
-  sandboxAllowanceHours,
   TRIAL_DAYS,
   TRIAL_SANDBOX_ALLOWANCE_CENTS,
 } from "@rakazo/contracts";
 import { APP_URL, SELF_HOST_GUIDE_PATH } from "./site";
 
-/** Whole dollars when the amount is round ("$15"), otherwise cents ("$12.50"). */
 function dollars(cents: number) {
   const rounded = Math.round(cents);
   return new Intl.NumberFormat("en-US", {
@@ -23,56 +18,50 @@ function dollars(cents: number) {
 }
 
 const STANDARD = BYOK_TIERS.standard;
+const STANDARD_ANNUAL_CENTS = byokTierPriceCents("standard", "year");
 
 export type PricingPlan = {
   name: string;
   price: string;
   note?: string;
+  /** The same plan billed yearly, for the billing toggle. */
+  yearly?: { price: string; note: string };
   features: string[];
   action: { label: string; href: string };
 };
 
-/** Whole bot computer hours an allowance in cents buys. */
-function computerHours(cents: number) {
-  return Math.floor(sandboxAllowanceHours(cents));
-}
+/** Ends each computer hover, so the hours don't read as a meter on everything a bot does. */
+const COMPUTER_TIME_NOTE =
+  "Counts only while your bot uses its computer, which most work doesn't need. It pauses when idle.";
 
-/** What each computer size is good for, in plain words. */
-const COMPUTER_USE: Record<ComputerSize, string> = {
-  standard: "everyday coding and browsing",
-  large: "faster builds and tests",
-  xlarge: "big builds and many apps at once",
-};
-
-/** A computer's hours over its size, with the size explained on hover. */
-function computerCell(hours: string, size: ComputerSize) {
-  const specs = COMPUTER_SIZE_SPECS[size];
+function yearlyPrice(annualCents: number) {
   return {
-    label: `${hours}\n${specs.vcpus} vCPU\n${specs.memoryGb} GB RAM`,
-    detail: `${specs.vcpus} processor cores and ${specs.memoryGb} GB of memory: ${COMPUTER_USE[size]}`,
+    price: `${dollars(annualCents / 12)}/mo`,
+    note: `${dollars(annualCents)} billed yearly`,
   };
 }
 
-/** Computer hours a monthly credit plan of `cents` includes. */
-function creditPlanHours(cents: number) {
-  return computerHours((cents * CREDITS_SANDBOX_ALLOWANCE_PERCENT) / 100);
-}
+/** How much less paying yearly costs than twelve monthly payments, in whole percent. */
+export const YEARLY_SAVING_PERCENT =
+  STANDARD.monthlyPriceCents === null || STANDARD.annualPriceCents === null
+    ? null
+    : Math.round((1 - STANDARD.annualPriceCents / (STANDARD.monthlyPriceCents * 12)) * 100);
 
-/** Display names for every sandbox a self-hosted deployment can use; typed so a new kind must be named. */
-const SANDBOX_NAMES: Record<Exclude<SandboxKind, "none" | "desktop" | "fake">, string> = {
-  docker: "Docker",
-  kubernetes: "Kubernetes",
-  incus: "Incus",
-  boat: "Boat",
-  boxd: "Boxd",
-  createos: "CreateOS",
-  daytona: "Daytona",
-  e2b: "E2B",
-  novita: "Novita",
-  railway: "Railway",
-  wuying: "Wuying",
-};
-const SANDBOX_PROVIDERS = Object.values(SANDBOX_NAMES);
+const SANDBOX_PROVIDERS = [
+  "Docker",
+  "Kubernetes",
+  "Incus",
+  "Boat",
+  "Boxd",
+  "CreateOS",
+  "Daytona",
+  "E2B",
+  "InstaBox",
+  "Novita",
+  "Railway",
+  "Wuying",
+  "Apple container",
+];
 
 const CREDITS_PRICE = `From ${dollars(MODEL_CREDIT_AMOUNTS[0])}/mo`;
 
@@ -88,14 +77,14 @@ const SELF_HOSTED_PLAN: PricingPlan = {
   action: { label: "Self-hosting guide", href: SELF_HOST_GUIDE_PATH },
 };
 
+const STANDARD_YEARLY =
+  STANDARD_ANNUAL_CENTS === null ? undefined : yearlyPrice(STANDARD_ANNUAL_CENTS);
+
 const OWN_MODEL_PLAN: PricingPlan = {
   name: "Your model",
-  price:
-    STANDARD.monthlyPriceCents === null ? "Free" : `${dollars(STANDARD.monthlyPriceCents)}/mo`,
-  note:
-    STANDARD.annualPriceCents === null
-      ? undefined
-      : `${dollars(STANDARD.annualPriceCents / 12)}/mo billed yearly`,
+  price: STANDARD.monthlyPriceCents === null ? "Free" : `${dollars(STANDARD.monthlyPriceCents)}/mo`,
+  note: STANDARD_YEARLY && `${STANDARD_YEARLY.price} billed yearly`,
+  yearly: STANDARD_YEARLY,
   features: [
     "Hosted by us",
     "Claude, ChatGPT, or any API key",
@@ -105,7 +94,6 @@ const OWN_MODEL_PLAN: PricingPlan = {
   action: { label: "Start free trial", href: APP_URL },
 };
 
-/** Prices come from the same constants the app bills with. */
 export const PRICING_PLANS: PricingPlan[] = [SELF_HOSTED_PLAN, OWN_MODEL_PLAN];
 
 /** The less common hosted option, shown below the main plans. */
@@ -126,21 +114,30 @@ export const CREDITS_PLAN: PricingPlan = {
 /** A comparison cell: included, not included, or a short value with optional detail on hover. */
 export type PricingCell = boolean | string | { label: string; detail: string };
 
-/** Own-model tiers on offer, from the terms the app bills with. */
 const TIERS = (Object.keys(BYOK_TIERS) as ByokTier[]).flatMap((tier) => {
   const monthly = byokTierPriceCents(tier, "month");
-  // A null Standard price makes the own-model plan free and hides the other tiers.
   if (monthly === null && tier !== "standard") return [];
+  const annual = byokTierPriceCents(tier, "year");
   const terms = BYOK_TIERS[tier];
   return [
     {
       name: terms.name,
+      monthlyCents: monthly ?? 0,
       price: monthly === null ? "Free" : `${dollars(monthly)}/mo`,
-      computerSize: terms.computerSize,
-      hours: computerHours(terms.computerAllowanceCents),
+      yearlyPrice: annual === null ? undefined : yearlyPrice(annual).price,
+      computerAllowanceCents: terms.computerAllowanceCents,
     },
   ];
 });
+
+/** Compare allowances at the same size without assuming a provider's hourly rate. */
+function tierComputerCell(tier: (typeof TIERS)[number]): PricingCell {
+  const usage = tier.computerAllowanceCents / STANDARD.computerAllowanceCents;
+  return {
+    label: usage === 1 ? "Included" : `${usage}× the allowance`,
+    detail: `${dollars(tier.computerAllowanceCents)} in computer time a month. ${COMPUTER_TIME_NOTE}`,
+  };
+}
 
 const COLUMN_COUNT = TIERS.length + 2;
 const included = (cell: PricingCell): PricingCell[] => Array(COLUMN_COUNT).fill(cell);
@@ -156,7 +153,12 @@ export const PRICING_COMPARISON = {
     ...TIERS.map((tier) => ({
       name: tier.name,
       price: tier.price,
-      action: { ...OWN_MODEL_PLAN.action, label: "Start trial", ariaLabel: `Start ${tier.name} trial` },
+      yearlyPrice: tier.yearlyPrice,
+      action: {
+        ...OWN_MODEL_PLAN.action,
+        label: "Start trial",
+        ariaLabel: `Start ${tier.name} trial`,
+      },
     })),
     { name: CREDITS_PLAN.name, price: CREDITS_PRICE, action: CREDITS_PLAN.action },
   ],
@@ -191,17 +193,14 @@ export const PRICING_COMPARISON = {
     { feature: "Integrations and MCP", cells: included(true) },
     {
       feature: "Bot computer",
-      hint: "A computer a bot can use to run code, edit files, and browse. Most tasks don't need one, and it sleeps when idle, so hours go a long way.",
+      hint: "A computer your bot can use to run code, edit files, and browse.",
       cells: [
-        "Unlimited\nAny size",
-        ...TIERS.map((tier) => computerCell(`${tier.hours} hours/mo`, tier.computerSize)),
-        (() => {
-          const cell = computerCell(`From ${creditPlanHours(MODEL_CREDIT_AMOUNTS[0])} hours/mo`, STANDARD.computerSize);
-          return {
-            ...cell,
-            detail: `${cell.detail}. Hours grow with your plan: ${dollars(DEFAULT_MONTHLY_CREDIT_AMOUNT)} a month includes ${creditPlanHours(DEFAULT_MONTHLY_CREDIT_AMOUNT)}`,
-          };
-        })(),
+        "Unlimited",
+        ...TIERS.map(tierComputerCell),
+        {
+          label: "Included",
+          detail: `Your computer allowance grows with your monthly plan. ${COMPUTER_TIME_NOTE}`,
+        },
       ],
     },
     { feature: "EU hosting", cells: ["Your choice", ...TIERS.map(() => true), true] },
@@ -211,7 +210,7 @@ export const PRICING_COMPARISON = {
         false,
         ...TIERS.map(() => ({
           label: `${TRIAL_DAYS} days`,
-          detail: `Includes ${computerHours(TRIAL_SANDBOX_ALLOWANCE_CENTS)} bot computer hours`,
+          detail: `Includes ${dollars(TRIAL_SANDBOX_ALLOWANCE_CENTS)} in computer time`,
         })),
         false,
       ],
@@ -219,6 +218,19 @@ export const PRICING_COMPARISON = {
     { feature: "Open source", cells: included(true) },
   ] satisfies { feature: string; hint?: string; cells: PricingCell[] }[],
 };
+
+export const PRICE_OFFERS: readonly (
+  | { name: string; monthlyCents: number }
+  | { name: string; fromMonthlyCents: number; description: string }
+)[] = [
+  { name: SELF_HOSTED_PLAN.name, monthlyCents: 0 },
+  ...TIERS.map((tier) => ({ name: tier.name, monthlyCents: tier.monthlyCents })),
+  {
+    name: CREDITS_PLAN.name,
+    fromMonthlyCents: MODEL_CREDIT_AMOUNTS[0],
+    description: CREDITS_PLAN.note ?? "",
+  },
+];
 
 function markdownCell(cell: PricingCell) {
   if (cell === true) return "Yes";

@@ -5,15 +5,15 @@ import {
   MessageBlock as MessageBlockSchema,
   THREAD_MESSAGE_TEXT_MAX_LENGTH,
 } from "@rakazo/contracts";
-import type { Prisma, PrismaClient } from "./client.js";
-import { contentEncryptionOf } from "./content-encryption.js";
+import { recordSecurityEvent } from "./account/security-events.js";
 import { createDaemonMachineStore } from "./daemon-machine-store.js";
-import { notifyRealtime } from "./event-stream.js";
-import { appendEventInTransaction } from "./events.js";
-import { createThreadMessageInTransaction } from "./messages.js";
-import { recordSecurityEvent } from "./security-events.js";
-import type { AnswerRunInput } from "./thread-ask.js";
-import { THREAD_LOCK_TRANSACTION_OPTIONS } from "./transaction-retry.js";
+import type { Prisma, PrismaClient } from "./database/client.js";
+import { THREAD_LOCK_TRANSACTION_OPTIONS } from "./database/transaction-retry.js";
+import { contentEncryptionOf } from "./encryption/content-encryption.js";
+import { notifyRealtime } from "./threads/event-stream.js";
+import { appendEventInTransaction } from "./threads/events.js";
+import { createThreadMessageInTransaction } from "./threads/messages.js";
+import type { AnswerRunInput } from "./threads/thread-ask.js";
 
 type AskBlock = Extract<MessageBlock, { kind: "ask" }>;
 export interface CreateLiveDaemonAskInput {

@@ -1,12 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createDb } from "./client.js";
-import { LocalKeyProvider, masterKeysFromEnv } from "./content-keys.js";
 import { createDaemonMachineStore } from "./daemon-machine-store.js";
-import { asSystem } from "./row-security.js";
+import type { Prisma } from "./database/client.js";
+import { createDb } from "./database/client.js";
+import { asSystem } from "./database/row-security.js";
+import { LocalKeyProvider, masterKeysFromEnv } from "./encryption/content-keys.js";
 
 const url = process.env.DATABASE_URL;
-const suite = process.env.VERIFY_DATABASE && url ? describe.sequential : describe.skip;
+const suite = process.env.VERIFY_DATABASE && url ? describe : describe.skip;
 
 suite("daemon coordination (PostgreSQL)", () => {
   const suffix = randomUUID();
@@ -253,7 +254,7 @@ suite("daemon coordination (PostgreSQL)", () => {
     const prisma = asSystem(db.prisma);
     let commandId = "";
     await expect(
-      prisma.$transaction(async (tx) => {
+      prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         expect(await store.lockMachine(tx, machineId)).not.toBeNull();
         const command = await store.enqueueInTransaction(tx, {
           machineId,

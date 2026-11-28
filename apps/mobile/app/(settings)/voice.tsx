@@ -1,28 +1,37 @@
-import type { VoiceCatalogEntry, VoiceCredential, VoiceInfo, VoiceStatus } from "@rakazo/contracts";
+import { useLingui } from "@lingui/react/macro";
+import type {
+  VoiceCatalogEntry,
+  VoiceCredential,
+  VoiceInfo,
+  VoiceModelInfo,
+  VoiceStatus,
+} from "@rakazo/contracts";
 import {
   DEFAULT_COMPATIBLE_STT_MODEL,
   DEFAULT_COMPATIBLE_TTS_MODEL,
+  MAX_TRANSCRIPTION_VOCABULARY_LENGTH,
   OPENAI_COMPATIBLE_PROVIDER_ID,
+  savedVoiceTranscriptionVocabulary,
+  voiceConnectionForm,
 } from "@rakazo/contracts";
 import { fetchFresh, writeSaved } from "@rakazo/core/query";
+import { bestEffort } from "@rakazo/logging/best-effort";
 import { isCancelledError } from "@tanstack/react-query";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useMemo, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { LoadFailure } from "../../components/load-failure";
-import { NativeActionButton } from "../../components/native-action-button";
-import { NativeSwitch } from "../../components/native-switch";
-import { Checkmark } from "../../components/row-accessories";
-import { mobileTokens } from "../../lib/appearance";
+import { DisclosureRow } from "../../components/models/model-connection-fields";
+import { VoiceModelConnectionActions } from "../../components/models/voice-model-connection-actions";
+import { NativeActionButton } from "../../components/native/native-action-button";
+import { NativeSwitch } from "../../components/native/native-switch";
+import { LoadFailure } from "../../components/ui/load-failure";
+import { MenuPicker } from "../../components/ui/menu-picker";
+import { errorText } from "../../lib/api/user-error";
+import {
+  loadCallAutoLanguage,
+  saveCallAutoLanguage,
+} from "../../lib/calls/call-language-preference";
 import {
   loadCallGreetingEnabled,
   loadCallSoundsEnabled,
@@ -31,18 +40,27 @@ import {
   saveCallGreetingEnabled,
   saveCallSoundsEnabled,
   saveWaitSoundEnabled,
-} from "../../lib/call-sounds";
-import { loadDeviceVoiceEnabled, saveDeviceVoiceEnabled } from "../../lib/device-voice";
-import { useI18n } from "../../lib/i18n";
-import { native, useThemedStyles } from "../../lib/native";
-import { queryClient, rpcQuery } from "../../lib/query";
-import type { SettingsTarget } from "../../lib/settings-target";
-import { settingsRpc, settingsTarget } from "../../lib/settings-target";
-import { useSideInsets } from "../../lib/side-insets";
-import { errorText } from "../../lib/user-error";
-import { speakText } from "../../lib/voice";
+} from "../../lib/calls/call-sounds";
+import { useSideInsets } from "../../lib/layout/side-insets";
+import { native, useThemedStyles } from "../../lib/native/native";
+import { queryClient, rpcQuery } from "../../lib/query/query";
+import type { SettingsTarget } from "../../lib/query/settings-target";
+import { settingsRpc, settingsTarget } from "../../lib/query/settings-target";
+import { loadDeviceVoiceEnabled, saveDeviceVoiceEnabled } from "../../lib/voice/device-voice";
+import { speakText } from "../../lib/voice/voice";
+import { createVoiceStyles } from "../../lib/voice/voice-settings-styles";
 
-type VoiceField = "voiceId" | "speechModel" | "baseUrl" | "ttsModel" | "sttModel";
+const DEVICE_CHOICE = "device";
+
+const CONNECTION_FIELDS = [
+  "speechModel",
+  "baseUrl",
+  "ttsModel",
+  "sttModel",
+  "sttBaseUrl",
+  "transcriptionVocabulary",
+] as const;
+type VoiceField = "voiceId" | (typeof CONNECTION_FIELDS)[number];
 
 /** A Space's override is read from that Space even when another one is selected. */
 const targetSpace = (target: SettingsTarget) =>
@@ -58,6 +76,8 @@ const voiceReads = (target: SettingsTarget) => {
 };
 const voicesRead = (target: SettingsTarget, provider: string) =>
   rpcQuery("voice/voices", { provider, scope: target.scope }, targetSpace(target));
+const modelsRead = (target: SettingsTarget, provider: string) =>
+  rpcQuery("voice/models", { provider, scope: target.scope }, targetSpace(target));
 
 function pickProvider(catalog: VoiceCatalogEntry[], status: VoiceStatus, preferred?: string) {
   return (
@@ -92,19 +112,49 @@ export default function VoiceSettings() {
   const deviceSettings = scope === "account";
   const sideInsets = useSideInsets();
   const styles = useThemedStyles(createVoiceStyles);
-  const { t } = useI18n();
+  const { t } = useLingui();
   const [cached] = useState(() => cachedVoiceSettings(target));
   const [catalog, setCatalog] = useState<VoiceCatalogEntry[]>(cached?.catalog ?? []);
   const [credentials, setCredentials] = useState<VoiceCredential[]>(cached?.credentials ?? []);
   const [status, setStatus] = useState<VoiceStatus | null>(cached?.status ?? null);
   const [voices, setVoices] = useState<VoiceInfo[]>(cached?.voices ?? []);
+  const [modelList, setModelList] = useState<{ provider: string; models: VoiceModelInfo[] }>({
+    provider: "",
+    models: [],
+  });
   const [provider, setProvider] = useState(cached?.provider ?? "");
   const [apiKey, setApiKey] = useState("");
   const [voiceId, setVoiceId] = useState(cached?.credential?.voiceId ?? "");
   const [speechModel, setSpeechModel] = useState(cached?.credential?.speechModel ?? "");
   const [baseUrl, setBaseUrl] = useState(cached?.credential?.endpoint ?? "");
   const [ttsModel, setTtsModel] = useState(cached?.credential?.ttsModel ?? "");
+  const [transcriptionVocabulary, setTranscriptionVocabulary] = useState<string>();
   const [sttModel, setSttModel] = useState(cached?.credential?.sttModel ?? "");
+  const [sttBaseUrl, setSttBaseUrl] = useState(cached?.credential?.sttEndpoint ?? "");
+  const [sttApiKey, setSttApiKey] = useState("");
+  // The provider whose API key form is unfolded below its model connection choices.
+  const [keyFormProvider, setKeyFormProvider] = useState<string | null>(null);
+  // The connection fields as last rendered, read when a connect finishes.
+  const connection = useRef({
+    speechModel,
+    baseUrl,
+    ttsModel,
+    sttModel,
+    transcriptionVocabulary,
+    sttBaseUrl,
+    apiKey,
+    sttApiKey,
+  });
+  connection.current = {
+    speechModel,
+    baseUrl,
+    ttsModel,
+    sttModel,
+    transcriptionVocabulary,
+    sttBaseUrl,
+    apiKey,
+    sttApiKey,
+  };
   // Fields typed into since the last load; an opening refresh keeps them only while their
   // provider stays selected.
   const edited = useRef(new Set<VoiceField>());
@@ -119,9 +169,10 @@ export default function VoiceSettings() {
   const [callSounds, setCallSounds] = useState<boolean | null>(null);
   const [waitSound, setWaitSound] = useState<boolean | null>(null);
   const [callGreeting, setCallGreeting] = useState<boolean | null>(null);
+  const [autoLanguage, setAutoLanguage] = useState<boolean | null>(null);
   // Prevent stale reads from overwriting a saved preference.
-  const soundPrefsRevision = useRef(0);
-  const soundPrefSaving = useRef(false);
+  const callPrefsRevision = useRef(0);
+  const callPrefSaving = useRef(false);
   // Only the first visit waits; a revisit paints what it saw last and refreshes behind it.
   const [loading, setLoading] = useState(!cached);
   const [pending, setPending] = useState<
@@ -134,18 +185,19 @@ export default function VoiceSettings() {
 
   /**
    * Opening keeps fields typed into meanwhile and may share a read already in flight; after a
-   * change, every field takes the server's value from a read sent afterwards.
+   * change, fields take the server's value from a read sent afterwards, except those `keepForm`
+   * keeps because they were typed into meanwhile.
    */
   const load = useCallback(
-    async (nextProvider?: string, opening = false) => {
+    async (nextProvider?: string, { keepForm = false, reuse = false } = {}) => {
       const revision = ++loadRevision.current;
-      if (!opening) edited.current.clear();
+      if (!keepForm) edited.current.clear();
       const reads = voiceReads(target);
-      const reuse = { reuse: opening };
+      const fresh = { reuse };
       const [nextCatalog, nextCredentials, nextStatus] = await Promise.all([
-        fetchFresh(queryClient, reads.catalog, reuse),
-        fetchFresh(queryClient, reads.credentials, reuse),
-        fetchFresh(queryClient, reads.status, reuse),
+        fetchFresh(queryClient, reads.catalog, fresh),
+        fetchFresh(queryClient, reads.credentials, fresh),
+        fetchFresh(queryClient, reads.status, fresh),
       ]);
       if (revision !== loadRevision.current) return;
       setLoadError(null);
@@ -163,10 +215,12 @@ export default function VoiceSettings() {
         ["baseUrl", setBaseUrl, cred?.endpoint],
         ["ttsModel", setTtsModel, cred?.ttsModel],
         ["sttModel", setSttModel, cred?.sttModel],
+        ["sttBaseUrl", setSttBaseUrl, cred?.sttEndpoint],
       ];
       for (const [field, set, value] of fields) if (!edited.current.has(field)) set(value ?? "");
+      if (!edited.current.has("transcriptionVocabulary")) setTranscriptionVocabulary(undefined);
       if (cred) {
-        const nextVoices = await fetchFresh(queryClient, voicesRead(target, selected), reuse);
+        const nextVoices = await fetchFresh(queryClient, voicesRead(target, selected), fresh);
         if (revision === loadRevision.current) setVoices(nextVoices);
       } else {
         setVoices([]);
@@ -182,11 +236,10 @@ export default function VoiceSettings() {
   };
 
   const open = useCallback(() => {
-    void load(undefined, true)
+    void load(undefined, { keepForm: true, reuse: true })
       .catch((err: unknown) => {
         // A newer read replaced this one and reports for both.
-        if (!isCancelledError(err))
-          setLoadError(errorText(err, t("Could not load voice settings")));
+        if (!isCancelledError(err)) setLoadError(errorText(err, t`Could not load voice settings`));
       })
       .finally(() => setLoading(false));
   }, [load, t]);
@@ -207,62 +260,66 @@ export default function VoiceSettings() {
           if (deviceVoiceSaveInFlight.current) return;
           if (deviceVoiceRevision.current !== revision) return;
           setDeviceVoiceReady(true);
-          setError(errorText(err, t("Could not load voice settings")));
+          setError(errorText(err, t`Could not load voice settings`));
         });
-      const soundRevision = soundPrefsRevision.current;
+      const callRevision = callPrefsRevision.current;
       void Promise.allSettled([
         loadCallSoundsEnabled(),
         loadWaitSoundEnabled(),
         loadCallGreetingEnabled(),
-      ]).then(([calls, waiting, greeting]) => {
-        if (soundPrefSaving.current || soundPrefsRevision.current !== soundRevision) return;
+        loadCallAutoLanguage(),
+      ]).then(([calls, waiting, greeting, language]) => {
+        if (callPrefSaving.current || callPrefsRevision.current !== callRevision) return;
         setCallSounds(calls.status === "fulfilled" ? calls.value : null);
         setWaitSound(waiting.status === "fulfilled" ? waiting.value : null);
         setCallGreeting(greeting.status === "fulfilled" ? greeting.value : null);
-        const failed = [calls, waiting, greeting].find((result) => result.status === "rejected");
+        setAutoLanguage(language.status === "fulfilled" ? language.value : null);
+        const failed = [calls, waiting, greeting, language].find(
+          (result) => result.status === "rejected",
+        );
         if (failed?.status === "rejected") {
-          setError(errorText(failed.reason, t("Could not load voice settings")));
+          setError(errorText(failed.reason, t`Could not load voice settings`));
         }
       });
     }, [deviceSettings, open, t]),
   );
 
-  /** One sound-switch save at a time; a failed save rolls back only that switch. */
-  async function saveSoundPref(
+  /** One call preference save at a time; a failed save rolls back only that switch. */
+  async function saveCallPref(
     next: boolean,
     show: (value: boolean) => void,
     save: (value: boolean) => Promise<void>,
   ): Promise<boolean> {
-    if (soundPrefSaving.current) return false;
-    soundPrefSaving.current = true;
-    soundPrefsRevision.current += 1;
+    if (callPrefSaving.current) return false;
+    callPrefSaving.current = true;
+    callPrefsRevision.current += 1;
     show(next);
     try {
       await save(next);
       return true;
     } catch {
       show(!next);
-      setError(t("Could not save that preference"));
+      setError(t`Could not save that preference`);
       return false;
     } finally {
-      soundPrefSaving.current = false;
-      soundPrefsRevision.current += 1;
+      callPrefSaving.current = false;
+      callPrefsRevision.current += 1;
     }
   }
 
   async function toggleWaitSound(next: boolean) {
     if (waitSound === null) return;
-    await saveSoundPref(next, setWaitSound, saveWaitSoundEnabled);
+    await saveCallPref(next, setWaitSound, saveWaitSoundEnabled);
   }
 
   async function toggleCallGreeting(next: boolean) {
     if (callGreeting === null) return;
-    await saveSoundPref(next, setCallGreeting, saveCallGreetingEnabled);
+    await saveCallPref(next, setCallGreeting, saveCallGreetingEnabled);
   }
 
   async function toggleCallSounds(next: boolean) {
     if (callSounds === null) return;
-    const saved = await saveSoundPref(next, setCallSounds, saveCallSoundsEnabled);
+    const saved = await saveCallPref(next, setCallSounds, saveCallSoundsEnabled);
     // The preview is a courtesy: if it cannot play, the saved choice still stands.
     if (saved && next) await playCallCue("start").catch(() => undefined);
   }
@@ -276,7 +333,7 @@ export default function VoiceSettings() {
       return true;
     } catch (err) {
       setDeviceVoice(!next);
-      setError(errorText(err, t("Could not save that preference")));
+      setError(errorText(err, t`Could not save that preference`));
       return false;
     } finally {
       deviceVoiceSaveInFlight.current = false;
@@ -322,11 +379,12 @@ export default function VoiceSettings() {
           selectedProvider.current = previousProvider;
           setProvider(previousProvider);
           if (wasDeviceVoice && !(await saveDeviceVoice(true))) return;
-          setError(errorText(err, t("Could not save that voice")));
+          setError(errorText(err, t`Could not save that voice`));
           return;
         }
       }
       setApiKey("");
+      setSttApiKey("");
       setVoiceId(cred?.voiceId ?? "");
       setSpeechModel(cred?.speechModel ?? "");
       setVoices([]);
@@ -335,7 +393,7 @@ export default function VoiceSettings() {
       } catch (err) {
         // A refresh failure must not leave another provider's voices available.
         setVoices([]);
-        setError(errorText(err, t("Could not load voice settings")));
+        setError(errorText(err, t`Could not load voice settings`));
       }
     } finally {
       setPending(null);
@@ -349,19 +407,58 @@ export default function VoiceSettings() {
     credentials.some((entry) => entry.provider === OPENAI_COMPATIBLE_PROVIDER_ID);
 
   const selfHosted = selected?.id === OPENAI_COMPATIBLE_PROVIDER_ID;
+  const listsSpeechModels = Boolean(selected?.speechModels && credential);
+  const speechModelChoices = modelList.provider === provider ? modelList.models : [];
+  useEffect(() => {
+    if (!listsSpeechModels || !provider) return;
+    let current = true;
+    fetchFresh(queryClient, modelsRead(target, provider), { reuse: true }).then(
+      (models) => {
+        if (current) setModelList({ provider, models });
+      },
+      // Without the list the field stays a text box.
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [listsSpeechModels, provider, target]);
   const keyless = Boolean(selected?.keyless);
-  const canConnect = keyless || (selfHosted ? Boolean(baseUrl.trim()) : apiKey.trim().length >= 8);
+  const managesConnection = deviceSettings || !credential;
+  const { linked, canConnect, modelConnections, modelSignIn } = voiceConnectionForm({
+    entry: selected,
+    credential,
+    apiKey,
+    baseUrl,
+  });
+  const offersModelConnection = modelConnections.length > 0 || Boolean(modelSignIn);
+  const showKeyForm = credential?.hasKey || !offersModelConnection || keyFormProvider === provider;
 
-  async function connect() {
-    if (!selected || !canConnect) return;
+  /**
+   * The sign-in already saved the model connection; when voice cannot connect through it, read
+   * the catalog again so it shows as a connection to use instead of another sign-in.
+   */
+  async function connectSignedIn(credentialId: string) {
+    if (await connect(credentialId)) return;
+    await bestEffort("refresh voice after model sign-in", load(selected?.id, { keepForm: true }));
+  }
+
+  /** Connects with the typed key, or through one of the account's model connections. */
+  async function connect(modelCredentialId?: string): Promise<boolean> {
+    if (!selected || !(modelCredentialId || canConnect)) return false;
+    // What this connect carries; anything typed after this point was not saved.
+    const sentApiKey = modelCredentialId ? "" : apiKey;
+    const sentSttApiKey = sttApiKey;
+    const sent = connection.current;
     setPending("connect");
     setError(null);
     if (status) setLoadError(null);
     try {
-      await rpc("voice/connect", {
+      const connected = await rpc("voice/connect", {
         provider: selected.id,
         scope,
-        apiKey: apiKey.trim(),
+        apiKey: sentApiKey.trim(),
+        modelCredentialId,
         // The server drops this voice when the address or speech model really changed.
         voiceId: voiceId || undefined,
         ...(selected.speechModel ? { speechModel: speechModel.trim() } : {}),
@@ -370,13 +467,60 @@ export default function VoiceSettings() {
               baseUrl: baseUrl.trim(),
               ttsModel: ttsModel.trim() || undefined,
               sttModel: sttModel.trim() || undefined,
+              ...(selected.transcriptionVocabulary && edited.current.has("transcriptionVocabulary")
+                ? { transcriptionVocabulary }
+                : {}),
+              sttBaseUrl: sttBaseUrl.trim(),
+              sttApiKey: sentSttApiKey.trim(),
             }
           : {}),
       });
-      setApiKey("");
-      await load(selected.id);
+      // The mutation has succeeded even if the following read cannot reach the server.
+      loadRevision.current++;
+      const merge = (current: VoiceCredential[] = []) =>
+        current.some((entry) => entry.provider === connected.provider)
+          ? current.map((entry) => (entry.provider === connected.provider ? connected : entry))
+          : [...current, connected];
+      const savedStatus: VoiceStatus = {
+        configured: true,
+        ready: Boolean(connected.voiceId),
+        transcribe: Boolean(selected.transcribe),
+        provider: connected.provider,
+        voiceId: connected.voiceId ?? "",
+      };
+      setStatus(savedStatus);
+      // A replacement server or model can have a different set of voices.
+      setVoices([]);
+      setCredentials(merge);
+      setVoiceId(connected.voiceId ?? "");
+      edited.current.delete("voiceId");
+      await Promise.all([
+        writeSaved(queryClient, voiceReads(target).credentials.queryKey, merge),
+        writeSaved(queryClient, voiceReads(target).status.queryKey, () => savedStatus),
+        writeSaved(queryClient, voicesRead(target, connected.provider).queryKey, () => []),
+      ]);
+      // A key typed while the connect ran was not saved; keep it for the next try.
+      setApiKey((current) => (current === sentApiKey ? "" : current));
+      setSttApiKey((current) => (current === sentSttApiKey ? "" : current));
+      // The connect saved the values it carried, which the server may have normalized or
+      // filled in; fields typed meanwhile keep theirs.
+      for (const field of CONNECTION_FIELDS) {
+        if (connection.current[field] === sent[field]) edited.current.delete(field);
+      }
+      // A key typed meanwhile stays pinned to the address it was typed for.
+      if (connection.current.apiKey !== sent.apiKey) edited.current.add("baseUrl");
+      if (connection.current.sttApiKey !== sent.sttApiKey) edited.current.add("sttBaseUrl");
+      if (connection.current.transcriptionVocabulary !== sent.transcriptionVocabulary) {
+        edited.current.add("baseUrl");
+        edited.current.add("sttBaseUrl");
+      }
+      await load(selected.id, { keepForm: true }).catch((err: unknown) =>
+        setError(errorText(err, t`Could not load voice settings`)),
+      );
+      return true;
     } catch (err) {
-      setError(errorText(err, t("Could not connect")));
+      setError(errorText(err, t`Could not connect`));
+      return false;
     } finally {
       setPending(null);
     }
@@ -388,19 +532,34 @@ export default function VoiceSettings() {
     setError(null);
     if (status) setLoadError(null);
     try {
-      await rpc("voice/disconnect", { provider: providerId });
+      try {
+        await rpc("voice/disconnect", { provider: providerId });
+      } catch (err) {
+        setError(errorText(err, t`Could not disconnect`));
+        return;
+      }
       setApiKey("");
-      await load(providerId);
-    } catch (err) {
-      setError(errorText(err, t("Could not disconnect")));
+      setSttApiKey("");
+      const drop = (current: VoiceCredential[] = []) =>
+        current.filter((entry) => entry.provider !== providerId);
+      loadRevision.current += 1;
+      setCredentials(drop);
+      if (providerId === selectedProvider.current) {
+        setVoices([]);
+        setVoiceId("");
+      }
+      await writeSaved(queryClient, voiceReads(target).credentials.queryKey, drop);
+      await load(providerId).catch((err: unknown) => {
+        if (!isCancelledError(err)) setError(errorText(err, t`Could not load voice settings`));
+      });
     } finally {
       setPending(null);
     }
   }
 
-  async function saveSpeechModel() {
+  async function saveSpeechModel(value = speechModel) {
     if (!credential || !selected?.speechModel || pending !== null) return;
-    const next = speechModel.trim();
+    const next = value.trim();
     if (next === (credential.speechModel ?? "")) return;
     if (speechModelSave.current === next) return;
     speechModelSave.current = next;
@@ -419,11 +578,15 @@ export default function VoiceSettings() {
       loadRevision.current++;
       edited.current.delete("speechModel");
       setSpeechModel(saved.speechModel ?? "");
+      // The server moved the voice to one the new model has.
+      if (!edited.current.has("voiceId")) setVoiceId(saved.voiceId ?? "");
       setCredentials(merge);
       await writeSaved(queryClient, voiceReads(target).credentials.queryKey, merge);
-      void load(selected.id, true).catch(() => undefined);
+      void load(selected.id, { keepForm: true, reuse: !selected.speechModels }).catch(
+        () => undefined,
+      );
     } catch (err) {
-      setError(errorText(err, t("Could not save that speech model")));
+      setError(errorText(err, t`Could not save that speech model`));
     } finally {
       speechModelSave.current = null;
       setPending(null);
@@ -431,14 +594,35 @@ export default function VoiceSettings() {
   }
 
   async function chooseVoice(nextVoiceId: string) {
+    if (pending !== null) return;
     loadRevision.current++;
     setVoiceId(nextVoiceId);
     setPending("voice");
+    setError(null);
+    if (status) setLoadError(null);
     try {
-      await rpc("voice/setVoice", { voiceId: nextVoiceId, provider: selected?.id, scope });
-      await load(selected?.id);
+      const saved = await rpc("voice/setVoice", {
+        voiceId: nextVoiceId,
+        provider: selected?.id,
+        scope,
+      });
+      setStatus(saved);
+      edited.current.delete("voiceId");
+      // A cached revisit initializes the picker from credentials, not status.
+      const merge = (current: VoiceCredential[] = []) =>
+        current.map((entry) =>
+          entry.provider === saved.provider ? { ...entry, voiceId: saved.voiceId } : entry,
+        );
+      setCredentials(merge);
+      await Promise.all([
+        writeSaved(queryClient, voiceReads(target).status.queryKey, () => saved),
+        writeSaved(queryClient, voiceReads(target).credentials.queryKey, merge),
+      ]);
+      await load(selected?.id, { keepForm: true }).catch((err: unknown) =>
+        setError(errorText(err, t`Could not load voice settings`)),
+      );
     } catch (err) {
-      setError(errorText(err, t("Could not save that voice")));
+      setError(errorText(err, t`Could not save that voice`));
     } finally {
       setPending(null);
     }
@@ -449,19 +633,23 @@ export default function VoiceSettings() {
     setError(null);
     if (status) setLoadError(null);
     try {
-      const ready = await speakText(t("Hi, this is how I'll sound when I read replies out loud."), {
+      const ready = await speakText(t`Hi, this is how I'll sound when I read replies out loud.`, {
         scope,
       });
       if (!ready) {
-        throw new Error(t("Connect a voice provider first."));
+        throw new Error(t`Connect a voice provider first.`);
       }
     } catch (err) {
-      setError(errorText(err, t("Could not play a sample")));
+      setError(errorText(err, t`Could not play a sample`));
     } finally {
       setPending(null);
     }
   }
 
+  const providerChoices = [
+    ...(deviceSettings ? [{ key: DEVICE_CHOICE, label: t`This device` }] : []),
+    ...catalog.map((entry) => ({ key: entry.id, label: entry.name })),
+  ];
   const failure = error ?? loadError;
   const shownError = error ?? (status ? loadError : null);
 
@@ -485,57 +673,24 @@ export default function VoiceSettings() {
         ) : shownError ? (
           <Text style={styles.error}>{shownError}</Text>
         ) : null}
-        {deviceSettings ? (
+        {providerChoices.length ? (
           <View style={styles.group}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ selected: deviceVoice }}
+            <MenuPicker
+              label={t`Provider`}
               disabled={pending !== null || !deviceVoiceReady}
-              onPress={() => void toggleDeviceVoice()}
-              style={({ pressed }) => [
-                styles.groupRow,
-                (pending !== null || !deviceVoiceReady) && styles.disabled,
-                pressed && styles.pressed,
-              ]}
-            >
-              <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t("This device")}</Text>
-              </View>
-              {deviceVoice ? <Checkmark /> : null}
-            </Pressable>
-          </View>
-        ) : null}
-        {catalog.length ? (
-          <View style={styles.group}>
-            {catalog.map((entry, index) => {
-              const chosen = deviceVoiceReady && !deviceVoice && provider === entry.id;
-              return (
-                <Pressable
-                  key={entry.id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: chosen }}
-                  disabled={pending !== null || !deviceVoiceReady}
-                  onPress={() => void chooseProvider(entry.id)}
-                  style={({ pressed }) => [
-                    styles.groupRow,
-                    index > 0 && styles.groupDivider,
-                    (pending !== null || !deviceVoiceReady) && styles.disabled,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <View style={styles.rowCopy}>
-                    <Text style={styles.cardTitle}>{entry.name}</Text>
-                  </View>
-                  {chosen ? <Checkmark /> : null}
-                </Pressable>
-              );
-            })}
+              choices={providerChoices}
+              value={deviceVoice ? DEVICE_CHOICE : provider}
+              onChange={(key) => {
+                if (key === (deviceVoice ? DEVICE_CHOICE : provider)) return;
+                void (key === DEVICE_CHOICE ? toggleDeviceVoice() : chooseProvider(key));
+              }}
+            />
           </View>
         ) : null}
         {/* Connections belong to the account, so a space never removes them. */}
         {hiddenSelfHosted && scope === "account" ? (
           <NativeActionButton
-            label={t("Disconnect Self-hosted")}
+            label={t`Disconnect Self-hosted`}
             prominence="quiet"
             disabled={pending !== null}
             onPress={() => void disconnect(OPENAI_COMPATIBLE_PROVIDER_ID)}
@@ -543,9 +698,9 @@ export default function VoiceSettings() {
         ) : null}
         {selected && deviceVoiceReady && !deviceVoice ? (
           <>
-            {selfHosted ? (
+            {managesConnection && selfHosted ? (
               <TextInput
-                accessibilityLabel={t("Server URL")}
+                accessibilityLabel={t`Server URL`}
                 autoCapitalize="none"
                 autoComplete="off"
                 autoCorrect={false}
@@ -559,33 +714,55 @@ export default function VoiceSettings() {
                 textContentType="URL"
               />
             ) : null}
-            {keyless ? null : (
+            {managesConnection ? (
+              <VoiceModelConnectionActions
+                provider={selected.id}
+                target={target}
+                choices={modelConnections}
+                signInLabel={modelSignIn}
+                linked={linked}
+                disabled={pending !== null}
+                onChoose={connect}
+                onSignedIn={connectSignedIn}
+              />
+            ) : null}
+            {managesConnection && offersModelConnection && !linked && !credential?.hasKey ? (
+              <DisclosureRow
+                label={t`Or paste an API key`}
+                expanded={showKeyForm}
+                onPress={() =>
+                  setKeyFormProvider((current) => (current === provider ? null : provider))
+                }
+              />
+            ) : null}
+            {managesConnection && !keyless && !linked && showKeyForm ? (
               <TextInput
-                accessibilityLabel={t("API key")}
+                accessibilityLabel={t`API key`}
                 autoCapitalize="none"
                 autoComplete="off"
                 autoCorrect={false}
                 importantForAutofill="no"
                 value={apiKey}
-                onChangeText={setApiKey}
+                // The key belongs to this address, so a refresh must not swap it.
+                onChangeText={edit("baseUrl", setApiKey)}
                 placeholder={
                   selfHosted
-                    ? t("Optional")
+                    ? t`Optional`
                     : credential
-                      ? t("Paste a replacement key")
-                      : t("Paste your API key")
+                      ? t`Paste a replacement key`
+                      : t`Paste your API key`
                 }
                 placeholderTextColor={native.tertiaryLabel}
                 secureTextEntry
                 style={styles.input}
                 textContentType="none"
               />
-            )}
-            {selfHosted ? (
+            ) : null}
+            {managesConnection && selfHosted ? (
               <>
-                <Text style={styles.fieldLabel}>{t("Speech model")}</Text>
+                <Text style={styles.fieldLabel}>{t`Speech model`}</Text>
                 <TextInput
-                  accessibilityLabel={t("Speech model")}
+                  accessibilityLabel={t`Speech model`}
                   autoCapitalize="none"
                   autoCorrect={false}
                   value={ttsModel}
@@ -594,9 +771,9 @@ export default function VoiceSettings() {
                   placeholderTextColor={native.tertiaryLabel}
                   style={styles.input}
                 />
-                <Text style={styles.fieldLabel}>{t("Transcription model")}</Text>
+                <Text style={styles.fieldLabel}>{t`Transcription model`}</Text>
                 <TextInput
-                  accessibilityLabel={t("Transcription model")}
+                  accessibilityLabel={t`Transcription model`}
                   autoCapitalize="none"
                   autoCorrect={false}
                   value={sttModel}
@@ -605,75 +782,163 @@ export default function VoiceSettings() {
                   placeholderTextColor={native.tertiaryLabel}
                   style={styles.input}
                 />
+                {selected.transcriptionVocabulary ? (
+                  <>
+                    <Text style={styles.fieldLabel}>{t`Transcription vocabulary`}</Text>
+                    <TextInput
+                      accessibilityLabel={t`Transcription vocabulary`}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      maxLength={MAX_TRANSCRIPTION_VOCABULARY_LENGTH}
+                      placeholder={t`Names and terms (optional)`}
+                      placeholderTextColor={native.tertiaryLabel}
+                      value={
+                        transcriptionVocabulary ??
+                        savedVoiceTranscriptionVocabulary(credential, baseUrl, sttBaseUrl)
+                      }
+                      onChangeText={edit("transcriptionVocabulary", (value) => {
+                        edited.current.add("baseUrl");
+                        edited.current.add("sttBaseUrl");
+                        setTranscriptionVocabulary(value);
+                      })}
+                      style={styles.input}
+                    />
+                  </>
+                ) : null}
+                <Text style={styles.fieldLabel}>{t`Transcription server URL`}</Text>
+                <TextInput
+                  accessibilityLabel={t`Transcription server URL`}
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  autoCorrect={false}
+                  inputMode="url"
+                  keyboardType="url"
+                  value={sttBaseUrl}
+                  onChangeText={edit("sttBaseUrl", setSttBaseUrl)}
+                  placeholder={baseUrl.trim() || "http://192.168.1.10:8880/v1"}
+                  placeholderTextColor={native.tertiaryLabel}
+                  style={styles.input}
+                  textContentType="URL"
+                />
+                {sttBaseUrl.trim() ? (
+                  <TextInput
+                    accessibilityLabel={t`Transcription API key`}
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    autoCorrect={false}
+                    importantForAutofill="no"
+                    value={sttApiKey}
+                    // The key belongs to this address, so a refresh must not swap it.
+                    onChangeText={edit("sttBaseUrl", setSttApiKey)}
+                    placeholder={t`Optional`}
+                    placeholderTextColor={native.tertiaryLabel}
+                    secureTextEntry
+                    style={styles.input}
+                    textContentType="none"
+                  />
+                ) : null}
               </>
             ) : null}
-            {keyless && credential ? null : (
+            {managesConnection && !(keyless && credential) && !linked && showKeyForm ? (
               <NativeActionButton
                 disabled={pending !== null || !canConnect}
+                prominence={offersModelConnection ? "secondary" : "primary"}
                 label={
-                  credential && selfHosted
-                    ? t("Reconnect")
-                    : credential
-                      ? t("Replace key")
-                      : t("Connect")
+                  credential && selfHosted ? t`Reconnect` : credential ? t`Replace key` : t`Connect`
                 }
                 onPress={() => void connect()}
               />
-            )}
+            ) : null}
             {credential && scope === "account" ? (
               <NativeActionButton
                 disabled={pending !== null}
-                label={pending === "disconnect" ? t("Disconnecting…") : t("Disconnect")}
+                label={pending === "disconnect" ? t`Disconnecting…` : t`Disconnect`}
                 onPress={() => void disconnect()}
                 prominence="destructive"
               />
             ) : null}
             {credential && selected.speechModel ? (
               <>
-                <Text style={styles.fieldLabel}>{t("Speech model")}</Text>
+                <Text style={styles.fieldLabel}>{t`Speech model`}</Text>
+                {listsSpeechModels && speechModelChoices.length ? (
+                  <View style={styles.group}>
+                    <MenuPicker
+                      label={t`Speech model`}
+                      disabled={pending !== null}
+                      choices={[
+                        { key: "", label: t`Default` },
+                        ...(speechModel &&
+                        !speechModelChoices.some((model) => model.id === speechModel)
+                          ? [{ key: speechModel, label: speechModel }]
+                          : []),
+                        ...speechModelChoices.map((model) => ({
+                          key: model.id,
+                          label: model.label,
+                        })),
+                      ]}
+                      value={speechModel}
+                      onChange={(key) => {
+                        edit("speechModel", setSpeechModel)(key);
+                        void saveSpeechModel(key);
+                      }}
+                    />
+                  </View>
+                ) : (
+                  <TextInput
+                    accessibilityLabel={t`Speech model`}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={pending === null}
+                    value={speechModel}
+                    onChangeText={edit("speechModel", setSpeechModel)}
+                    onBlur={() => void saveSpeechModel()}
+                    onSubmitEditing={() => void saveSpeechModel()}
+                    placeholder={t`Optional`}
+                    placeholderTextColor={native.tertiaryLabel}
+                    style={styles.input}
+                  />
+                )}
+              </>
+            ) : null}
+            {voices.length ? (
+              <View style={styles.group}>
+                <MenuPicker
+                  label={t`Voice`}
+                  disabled={pending !== null}
+                  choices={voices.map((voice) => ({ key: voice.id, label: voice.label }))}
+                  value={voiceId}
+                  onChange={(key) => void chooseVoice(key)}
+                />
+              </View>
+            ) : credential && selected.freeformVoice ? (
+              <>
+                <Text style={styles.fieldLabel}>{t`Voice`}</Text>
                 <TextInput
-                  accessibilityLabel={t("Speech model")}
+                  accessibilityLabel={t`Voice`}
                   autoCapitalize="none"
                   autoCorrect={false}
                   editable={pending === null}
-                  value={speechModel}
-                  onChangeText={edit("speechModel", setSpeechModel)}
-                  onBlur={() => void saveSpeechModel()}
-                  onSubmitEditing={() => void saveSpeechModel()}
-                  placeholder={t("Optional")}
+                  value={voiceId}
+                  onChangeText={edit("voiceId", setVoiceId)}
+                  onBlur={() => {
+                    const next = voiceId.trim();
+                    if (next && next !== credential.voiceId) void chooseVoice(next);
+                    else if (!next) {
+                      edited.current.delete("voiceId");
+                      setVoiceId(credential.voiceId);
+                    }
+                  }}
                   placeholderTextColor={native.tertiaryLabel}
                   style={styles.input}
                 />
               </>
-            ) : null}
-            {voices.length ? (
-              <View style={[styles.group, styles.voices]}>
-                {voices.map((voice, index) => (
-                  <Pressable
-                    key={voice.id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: voiceId === voice.id }}
-                    disabled={pending !== null}
-                    onPress={() => void chooseVoice(voice.id)}
-                    style={({ pressed }) => [
-                      styles.groupRow,
-                      index > 0 && styles.groupDivider,
-                      pending !== null && styles.disabled,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text style={styles.voiceLabel}>{voice.label}</Text>
-                    {voiceId === voice.id ? <Checkmark /> : null}
-                  </Pressable>
-                ))}
-              </View>
             ) : null}
           </>
         ) : null}
         {deviceSettings && (deviceVoice || status?.ready) ? (
           <NativeActionButton
             disabled={pending !== null}
-            label={t("Hear a sample")}
+            label={t`Hear a sample`}
             onPress={() => void testVoice()}
           />
         ) : null}
@@ -681,10 +946,10 @@ export default function VoiceSettings() {
           <View style={styles.group}>
             <View style={styles.groupRow}>
               <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t("Call sounds")}</Text>
+                <Text style={styles.cardTitle}>{t`Call sounds`}</Text>
               </View>
               <NativeSwitch
-                accessibilityLabel={t("Call sounds")}
+                accessibilityLabel={t`Call sounds`}
                 value={callSounds === true}
                 disabled={callSounds === null}
                 onValueChange={(next) => void toggleCallSounds(next)}
@@ -692,10 +957,10 @@ export default function VoiceSettings() {
             </View>
             <View style={[styles.groupRow, styles.groupDivider]}>
               <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t("Waiting sound")}</Text>
+                <Text style={styles.cardTitle}>{t`Waiting sound`}</Text>
               </View>
               <NativeSwitch
-                accessibilityLabel={t("Waiting sound")}
+                accessibilityLabel={t`Waiting sound`}
                 value={waitSound === true}
                 disabled={waitSound === null}
                 onValueChange={(next) => void toggleWaitSound(next)}
@@ -703,13 +968,26 @@ export default function VoiceSettings() {
             </View>
             <View style={[styles.groupRow, styles.groupDivider]}>
               <View style={styles.rowCopy}>
-                <Text style={styles.cardTitle}>{t("Call greeting")}</Text>
+                <Text style={styles.cardTitle}>{t`Call greeting`}</Text>
               </View>
               <NativeSwitch
-                accessibilityLabel={t("Call greeting")}
+                accessibilityLabel={t`Call greeting`}
                 value={callGreeting === true}
                 disabled={callGreeting === null}
                 onValueChange={(next) => void toggleCallGreeting(next)}
+              />
+            </View>
+            <View style={[styles.groupRow, styles.groupDivider]}>
+              <View style={styles.rowCopy}>
+                <Text style={styles.cardTitle}>{t`Detect call language automatically`}</Text>
+              </View>
+              <NativeSwitch
+                accessibilityLabel={t`Detect call language automatically`}
+                value={autoLanguage === true}
+                disabled={autoLanguage === null}
+                onValueChange={(next) =>
+                  void saveCallPref(next, setAutoLanguage, saveCallAutoLanguage)
+                }
               />
             </View>
           </View>
@@ -717,41 +995,4 @@ export default function VoiceSettings() {
       </ScrollView>
     </SafeAreaView>
   );
-}
-
-function createVoiceStyles() {
-  const tokens = mobileTokens();
-  return StyleSheet.create({
-    screen: { flex: 1, backgroundColor: native.page },
-    content: { padding: 20, gap: 10 },
-    error: { color: tokens.destructive, marginBottom: 8 },
-    group: { borderRadius: 14, backgroundColor: native.fill, overflow: "hidden" },
-    groupRow: {
-      minHeight: 52,
-      paddingHorizontal: 16,
-      paddingVertical: 10,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 12,
-    },
-    groupDivider: {
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: native.separator,
-    },
-    rowCopy: { flex: 1 },
-    cardTitle: { color: native.label, fontSize: 16 },
-    fieldLabel: { color: native.label, marginTop: 16 },
-    input: {
-      marginTop: 8,
-      borderRadius: 12,
-      backgroundColor: native.fill,
-      color: native.label,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
-    },
-    disabled: { opacity: 0.4 },
-    pressed: { opacity: 0.7 },
-    voices: { marginTop: 12 },
-    voiceLabel: { flex: 1, color: native.label, fontSize: 16 },
-  });
 }

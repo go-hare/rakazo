@@ -1,11 +1,9 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { setTimeout as sleep } from "node:timers/promises";
-import { onError } from "@orpc/server";
-import { RPCHandler } from "@orpc/server/fetch";
+import { createHmac } from "node:crypto";
 import type {
   AgentContextStrategy,
   AgentRuntime,
   BillingProvider,
+  BrowserProvider,
   ConnectorProvider,
   JobPublisher,
   JobWorkerHost,
@@ -15,6 +13,7 @@ import type {
   RealtimeFanout,
   SandboxProvider,
   TransactionalEmailProvider,
+  WebProvider,
 } from "@rakazo/adapter-kit";
 import type {
   ComposioProvider,
@@ -27,102 +26,76 @@ import type {
   UserDeviceGateway,
 } from "@rakazo/adapters";
 import {
-  ChatSdkMessagingSurface,
+  BillingEmulator,
   CodexCatalogCache,
+  closeServerFoundation,
+  configuredMessaging,
   contentKeyProviderFromEnv,
   createAgentHomeStore,
-  createApnsActivityProvider,
-  createApnsVoipProvider,
   createArtifactStore,
   createCloudAgentConnection,
   createConnectorRuntime,
-  createDeadJobPruner,
+  createDubPartnerProgram,
+  createLifecycleEmailSender,
   createMediaGenerationProvider,
+  createMeetingServices,
   createPaymentWalletProvider,
-  createPostgresReconciliationLeadership,
-  createProductAnalytics,
+  createPushDelivery,
   createReservedGraphileJobWorkerHost,
-  createRoutineRetryNoticeReconciler,
   createRunReconciler,
   createRunRuntime,
   createRunSandbox,
-  createRunSecretWriter,
-  createSecretStore,
   createTicketChangeNotifier,
-  databaseCapacityBackoffMs,
-  EmailEmulator,
-  ExpoPushProvider,
+  drainRuns,
   GraphileJobPublisher,
-  homeStorageSweeper,
   InMemoryJobQueue,
   InMemoryRealtimeFanout,
-  installedMessaging,
-  isMessagingSurfaceEnabled,
-  messagingPlatformsFromEnv,
+  machineCleanupRecords,
+  messagingAddresses,
   ObjectAgentHomeStore,
   PiAgentRuntime,
   PiOAuthLogins,
   PostgresRealtimeFanout,
-  PrismaPushTokenStore,
   piSessionsRoot,
+  RUN_DRAIN_MS,
   RunJobPublisher,
   RunStarter,
   RunWorkerHost,
-  removePiUserSessions,
   resolveDeploymentModel,
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
   StripeBillingProvider,
-  sandboxProviderOptionsFromEnv,
+  startServerFoundation,
   stripeBillingConfigFromEnv,
   UserDeviceHub,
   UserDevices,
   userDeviceForwardSecret,
   userDeviceInternalAddress,
   verifyModelServesAgents,
-  WorkActivities,
+  withHostComputerScreen,
   withRunWorker,
-  withSecretPersistence,
 } from "@rakazo/adapters";
-import type { DirectoryAccountChange } from "@rakazo/auth";
-import {
-  buildTrustedOrigins,
-  CLIENT_IP_HEADER,
-  createAuth,
-  createDirectory,
-  isBlockedAuthPath,
-} from "@rakazo/auth";
-import type { Actor, AuthCapabilities } from "@rakazo/contracts";
+import { createAuth, emailCopyAvailable, isBlockedAuthPath } from "@rakazo/auth";
+import type { ModelCredential } from "@rakazo/contracts";
 import {
   isLocalhostOrLoopbackIp,
   PLUGIN_SUBMISSIONS_PATH,
   SERVER_BUILD_HEADER,
 } from "@rakazo/contracts";
-import { encryptionKeyWarning, signupPolicyFromEnv } from "@rakazo/core";
+import { encryptionKeyWarning } from "@rakazo/core/node/secrets-guard";
 import type { Pool, PrismaClient } from "@rakazo/db";
 import {
   configureProviderTransactionPool,
   createBoardEvents,
   createDb,
   createPool,
-  createThreadEvents,
-  describeRowSecurity,
-  IsolationError,
-  installAuditEventStore,
-  installSecurityEventStore,
-  isTooManyDatabaseConnections,
-  observeThreadChanges,
   parsePositiveInteger,
-  pushSessionExpiresAt,
-  requireMembership,
-  rowSecurityWarning,
   runAsSystem,
-  verifyContentKeys,
 } from "@rakazo/db";
 import type { Logger } from "@rakazo/logging";
 import {
+  bestEffort,
   createServiceLogger,
-  enrichLogContext,
   getLogger,
   installLogger,
   SERVICE_NAMES,
@@ -131,24 +104,33 @@ import { requestLogging } from "@rakazo/logging/hono";
 import { MarkdownMemoryStore } from "@rakazo/memory";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { deleteAccountContent, finishStalledOrganizationDeletions } from "./account-deletion.js";
-import { mountAccountExportRoute } from "./account-export.js";
-import { mountAccountImportRoute } from "./account-import.js";
-import { settleDirectoryChange } from "./account-status.js";
-import { mountAppAssociation, nativePasskeys } from "./app-association.js";
-import { storeInboundAttachment } from "./artifacts.js";
-import { mountAuditExportRoute } from "./audit-export.js";
-import { createBillingService } from "./billing.js";
-import { mountBillingRoutes } from "./billing-webhook.js";
-import { clientBuildMiddleware, readDeployedWebBuild } from "./client-build.js";
+import { finishStalledOrganizationDeletions } from "./account/account-deletion.js";
+import { mountAccountExportRoute } from "./account/account-export.js";
+import { mountAccountImportRoute } from "./account/account-import.js";
+import { mountAuditExportRoute } from "./account/audit-export.js";
+import { mountAuthCapabilities } from "./auth/auth-capabilities.js";
 import {
-  clientIpMiddleware,
-  createClientIpResolver,
-  defaultTrustedProxies,
-  requestClientIp,
-  withClientIp,
-} from "./client-ip.js";
-import { cspReportRoutes } from "./csp-report.js";
+  authLibraryLogger,
+  emptyAuthBodyAsJson,
+  withAuthLibraryFailures,
+} from "./auth/auth-library-failures.js";
+import { scimDirectory } from "./auth/directory-route.js";
+import { requestSessions } from "./auth/request-session.js";
+import { createAuthResponseAudit } from "./auth/security-audit.js";
+import { accountLifecycleHooks } from "./auth/session-hooks.js";
+import { isTrustedOrigin, mobileAuthOrigins } from "./auth/trusted-origins.js";
+import { mountUserDeviceRoutes } from "./auth/user-devices.js";
+import { createBillingService } from "./billing/billing.js";
+import { mountBillingRoutes } from "./billing/billing-webhook.js";
+import { mountBotAccess } from "./bot-access/public-api-routes.js";
+import { createSpeechSummarizer } from "./calls/speech-summary.js";
+import { mountVoiceHttpRoutes } from "./calls/voice.js";
+import { homeRetentionSweep } from "./computers/home-retention.js";
+import { localSignupAdmitter, mountLocalComputerHost } from "./computers/local-settings.js";
+import { mountScreenTarget } from "./computers/screen-proxy.js";
+import { storeInboundAttachment } from "./content/artifacts.js";
+import { mountPageAppRoutes } from "./content/page-app-routes.js";
+import { mountSharedPages } from "./content/shared-pages.js";
 import {
   acceptDaemonUpgrade,
   attachDaemonRuns,
@@ -157,58 +139,51 @@ import {
   mountDaemonMachines,
   startDaemonMachines,
 } from "./daemon-machines.js";
-import { configuredEmailProvider } from "./email.js";
-import { mountEmailInboundRoute } from "./email-inbound.js";
+import { apiEmail, emailErrorLogger } from "./email/email.js";
+import { mountEmailInboundRoute } from "./email/email-inbound.js";
+import { lifecycleEmailScheduler } from "./email/lifecycle-email.js";
+import { marketingEmailRoutes, sendWelcomeEmail } from "./email/marketing-email.js";
+import { sendReferralEmails } from "./email/referral-email.js";
 import type { AppEnv } from "./env.js";
-import { loadEnv } from "./env.js";
-import { healthRoutes } from "./health.js";
-import { homeRetentionSweep } from "./home-retention.js";
-import { startHourlySweep } from "./hourly-sweep.js";
-import { trackInFlightRequests } from "./in-flight-requests.js";
-import { mountLocalComputerHost } from "./local-settings.js";
-import { marketingEmailRoutes, sendWelcomeEmail } from "./marketing-email.js";
-import { moveMcpArgsIntoSecrets } from "./mcp-args-migration.js";
-import { startMessagingRuntime } from "./messaging-runtime.js";
-import { monitoringRoutes } from "./monitoring.js";
-import { pluginSubmissionRoutes } from "./plugin-submissions.js";
-import { sendReferralEmails } from "./referral-email.js";
-import { mountApiRequestBodyLimits, rpcBodyLimit } from "./request-body-limit.js";
-import { createRouter } from "./router.js";
-import { handleRpcError } from "./rpc-errors.js";
-import { mountScreenTarget } from "./screen-proxy.js";
-import { mountScriptAssets } from "./script-assets.js";
-import { createAuthResponseAudit } from "./security-audit.js";
-import { mountSharedPages } from "./shared-pages.js";
-import { afterSpaceDeparture } from "./space-departure.js";
-import { createSpeechSummarizer } from "./speech-summary.js";
-import { settleWithTimeout } from "./team-chat-startup.js";
-import { endUserDeviceSession, mountUserDeviceRoutes } from "./user-devices.js";
-import { mountVoiceHttpRoutes } from "./voice.js";
-import { mountWebhookHttpRoutes } from "./webhook.js";
+import { loadEnv, withEnvOverrides } from "./env.js";
+import { mountAppAssociation } from "./http/app-association.js";
+import type { AppLifecycle } from "./http/app-lifecycle.js";
+import {
+  clientIpMiddleware,
+  createClientIpResolver,
+  defaultTrustedProxies,
+  requestClientIp,
+  withClientIp,
+} from "./http/client-ip.js";
+import { databaseProbe, healthRoutes } from "./http/health.js";
+import { startHourlySweep } from "./http/hourly-sweep.js";
+import { trackInFlightRequests } from "./http/in-flight-requests.js";
+import { mountApiRequestBodyLimits } from "./http/request-body-limit.js";
+import { mountRpcRoute } from "./http/rpc-route.js";
+import { mountScriptAssets } from "./http/script-assets.js";
+import { SYSTEM_CONTEXT_PATHS } from "./http/system-context-routes.js";
+import { moveMcpArgsIntoSecrets } from "./integrations/mcp-args-migration.js";
+import { pluginSubmissionRoutes } from "./integrations/plugin-submissions.js";
+import { mountMeetingCalendarHttp } from "./meetings/calendar/calendar-routes.js";
+import { createMeetingAnswers } from "./meetings/meeting-answers.js";
+import { mountMeetingWebhook } from "./meetings/meeting-routes.js";
+import { startMessagingRuntime } from "./messaging/messaging-runtime.js";
+import { settleWithTimeout } from "./messaging/team-chat-startup.js";
+import { recordSignInEnded } from "./models/model-connect-analytics.js";
+import type { RouterDeps } from "./router.js";
+import { createRouter, routerEnv } from "./router.js";
+import { handleHttpError } from "./rpc-errors.js";
+import { organizationLoginBrowser } from "./spaces/organization-login-browser.js";
+import type { SpaceDeletionDeps } from "./spaces/space-deletion.js";
+import { afterSpaceDeparture } from "./spaces/space-departure.js";
+import { cspReportRoutes } from "./telemetry/csp-report.js";
+import { monitoringRoutes } from "./telemetry/monitoring.js";
+import { mountWebhookHttpRoutes } from "./webhooks/webhook.js";
 
-/**
- * Native clients always send the app scheme, including in Expo Go, so no
- * exp:// origin is trusted: it would accept any Expo host as a redirect target.
- * The loopback entries are the Expo web dev server.
- */
-export const MOBILE_AUTH_ORIGINS = [
-  "rakazo://",
-  "http://localhost:8081",
-  "http://127.0.0.1:8081",
-  "http://localhost:19006",
-  "http://127.0.0.1:19006",
-];
-
-// Requests have a shorter drain window than background jobs.
+// A stop that hands runs back is allowed 30 seconds before the process is killed.
 const REQUEST_DRAIN_MS = 20_000;
 
-export function beginJobDrain(shutdown: AbortController, host: JobWorkerHost): Promise<void> {
-  // Runs checkpoint and hand off; other Graphile jobs finish before their dependencies close.
-  shutdown.abort();
-  return host.stop();
-}
-
-export interface AppHandles {
+export interface AppHandles extends AppLifecycle {
   app: Hono;
   prisma: PrismaClient;
   jobs: JobPublisher;
@@ -220,11 +195,6 @@ export interface AppHandles {
   notifications: NotificationProvider;
   executor: ReturnType<typeof createRunExecutor>;
   runtime: AgentRuntime;
-  awaitIdle?: () => Promise<void>;
-  backgroundFailures?: () => Array<{ name: string; count: number }>;
-  /** Node `upgrade` listener for desktop device sockets; absent when the feature is off. */
-  handleUpgrade?: UserDeviceHub["handleUpgrade"];
-  stop: () => Promise<void>;
 }
 
 // Startup and everything it schedules (pollers, team chat, the in-memory job
@@ -257,7 +227,16 @@ type CreateAppOverrides = Partial<AppEnv> & {
   userDevices?: UserDeviceGateway;
   /** Test-only present moment the agent is told. */
   now?: () => Date;
+  /** Test-only web search and fetch. */
+  web?: WebProvider;
+  /** Test-only page browser. */
+  browser?: BrowserProvider;
 };
+
+export function beginJobDrain(shutdown: AbortController, host: Pick<JobWorkerHost, "stop">) {
+  shutdown.abort();
+  return host.stop();
+}
 
 async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   const {
@@ -279,19 +258,16 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     runtime: runtimeOverride,
     contextStrategy,
     userDevices: userDevicesOverride,
+    web,
+    browser,
     now,
     ...envOverrides
   } = overrides;
-  const env = { ...loadEnv(process.env), ...envOverrides };
+  const env = withEnvOverrides(loadEnv(process.env), envOverrides);
   const runtimeEnv: RunRuntimeEnv = { ...env, inboundEmailDomain: env.inboundEmail?.domain };
   const logger = loggerOverride ?? createServiceLogger({ service: SERVICE_NAMES.api });
   installLogger(logger);
-  const poolMax = parsePositiveInteger(
-    process.env.DB_POOL_MAX,
-    env.wakeupDriver === "memory" ? 4 : 8,
-  );
-  if (env.wakeupDriver !== "memory" && poolMax < 6)
-    throw new Error("DB_POOL_MAX must be at least 6 for the Graphile worker");
+  const poolMax = parsePositiveInteger(process.env.DB_POOL_MAX, 4);
   configureProviderTransactionPool(poolMax);
   const created = prismaOverride
     ? { prisma: prismaOverride, pool: undefined }
@@ -301,7 +277,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         keyProvider: contentKeyProviderFromEnv(),
         encryptContent: env.contentEncryption,
       });
-  let { prisma } = created;
   // Built before anything listens, so a bad TRUSTED_PROXIES entry stops startup.
   const clientIp = createClientIpResolver({
     // Unset trusts the proxies a stack is built with: on loopback or on the API's own networks.
@@ -309,58 +284,23 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     trustedProxies: env.trustedProxies.length > 0 ? env.trustedProxies : defaultTrustedProxies(),
     header: env.clientIpHeader,
   });
-  const rowSecurity = rowSecurityWarning(await describeRowSecurity(prisma));
-  if (rowSecurity) logger.warn(rowSecurity);
   const weakEncryptionKey = encryptionKeyWarning(process.env);
   if (weakEncryptionKey) logger.warn(weakEncryptionKey);
-  // Set once push delivery is configured below; thread changes before then have no cards.
-  let workActivities: WorkActivities | undefined;
-  // Every thread change this process commits also updates its users' live status cards.
-  const realtime = observeThreadChanges(
-    realtimeOverride ??
+  const foundation = await startServerFoundation({
+    prisma: created.prisma,
+    realtime:
+      realtimeOverride ??
       (created.pool
         ? new PostgresRealtimeFanout({
             connectionString: env.realtimeDatabaseUrl,
             publisher: created.pool,
           })
         : new InMemoryRealtimeFanout()),
-    (threadId) => workActivities?.threadChanged(threadId),
-  );
-  const secrets = createSecretStore(env.encryptionKey, process.env, realtime);
-  await secrets.start();
-  if (secrets.describe().capabilities.degraded)
-    logger.warn("Secret storage degraded; encrypted credentials remain available");
-  prisma = withSecretPersistence(prisma, secrets);
-  installSecurityEventStore(prisma);
-  installAuditEventStore(prisma);
-  const unreadableMasterKeys = await verifyContentKeys(prisma);
-  if (unreadableMasterKeys.length)
-    logger.error("Stored space keys need master keys that are not configured", undefined, {
-      masterKeyIds: unreadableMasterKeys,
-    });
-  const analytics = createProductAnalytics();
-  const events = createThreadEvents(prisma, realtime, {
-    analytics,
-    runSecretWriter: createRunSecretWriter(secrets),
+    encryptionKey: env.encryptionKey,
   });
-  const ticketBoardEnabled = env.ticketBoardEnabled;
+  const { prisma, realtime, secrets, analytics, events } = foundation;
+  const partnerProgram = env.dubApiKey ? createDubPartnerProgram(env.dubApiKey) : undefined;
   const boardEvents = createBoardEvents(realtime);
-  const environmentSignupPolicy = signupPolicyFromEnv(env);
-  // Mirror the env policy for the previous release during a rolling deploy.
-  await prisma.deploymentSettings.upsert({
-    where: { id: "default" },
-    create: {
-      id: "default",
-      signupsEnabled: environmentSignupPolicy.enabled,
-      signupAllowlist: environmentSignupPolicy.allowlist.join(","),
-      signupPolicyInitialized: true,
-    },
-    update: {
-      signupsEnabled: environmentSignupPolicy.enabled,
-      signupAllowlist: environmentSignupPolicy.allowlist.join(","),
-      signupPolicyInitialized: true,
-    },
-  });
 
   const jobKind = env.wakeupDriver;
   const inMemoryJobs = jobKind === "memory" ? new InMemoryJobQueue() : undefined;
@@ -368,12 +308,13 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   let ownedJobPool: Pool | undefined;
   if (!inMemoryJobs && !created.pool) {
     ownedJobPool = createPool(env.databaseUrl, {
-      poolMax,
+      poolMax: parsePositiveInteger(process.env.DB_POOL_MAX, 4),
       applicationName: "rakazo-api-jobs",
     });
   }
   const jobPool = created.pool ?? ownedJobPool;
   const shutdown = new AbortController();
+  const runDrain = drainRuns(shutdown.signal, RUN_DRAIN_MS);
   // Chat starts in the process that receives it; the worker only takes what this one can't.
   const runs = inMemoryJobs ? undefined : new RunStarter(realtime, { signal: shutdown.signal });
   const jobs =
@@ -389,80 +330,84 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       ),
       runs!,
     );
-  const artifacts = createArtifactStore(env.dataDir, prisma);
-  const daemonMachines = startDaemonMachines(env.dataDir, prisma, events, artifacts, jobs);
-  bindDaemonMachines(daemonMachines);
-  attachDaemonRuns(jobs, prisma, daemonMachines, events);
+  foundation.useJobs(jobs);
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
     jobs,
     prisma,
-    ticketBoardEnabled,
+    deploymentLabs: env.deploymentLabs,
   });
   const sandbox: SandboxProvider =
     sandboxOverride ??
     (await createRunSandbox(env.sandboxProvider, {
-      ...sandboxProviderOptionsFromEnv(),
+      ...env.sandboxOptions,
       supervisorUrl: env.sandboxSupervisorUrl,
       supervisorToken: env.sandboxSupervisorToken,
-      e2bApiKey: env.e2bApiKey,
-      novitaApiKey: env.novitaApiKey,
-      sandboxTemplate: env.sandboxTemplate,
-      daytonaApiKey: env.daytonaApiKey,
-      daytonaApiUrl: env.daytonaApiUrl,
-      daytonaTarget: env.daytonaTarget,
-      boatApiKey: env.boatApiKey,
-      boatApiUrl: env.boatApiUrl,
       dataDir: env.dataDir,
       prisma,
       secrets,
+      unreferencedMachines: machineCleanupRecords(jobs),
     }));
   const memoryProviders = new SpaceMemoryProviderResolver(prisma, secrets);
-  const oauthLogins = new PiOAuthLogins(undefined, { prisma, secrets });
-  const home = createAgentHomeStore(env.dataDir, prisma);
-  void home.removeStaleStaging().catch((error) => getLogger().error("home staging cleanup", error));
-  const memory = new MarkdownMemoryStore(prisma);
-  // This process registers the inbound sink, so it must hold Telegram's getUpdates connection.
-  const messagingPlatforms = messagingPlatformsFromEnv(env, { pollInboundMessages: true }).filter(
-    (platform) => platform.provider !== "slack" || !env.slackClientId,
+  const oauthLogins = new PiOAuthLogins<ModelCredential>(undefined, { prisma, secrets }, (ended) =>
+    recordSignInEnded(analytics, ended),
   );
-  const legacyMessaging =
-    messagingOverride ??
-    (isMessagingSurfaceEnabled(messagingPlatforms, {
-      deploymentModelConfigured: env.deploymentModelConfigured,
-      openSignup: env.messagingOpenSignup,
-    })
-      ? new ChatSdkMessagingSurface(messagingPlatforms)
-      : undefined);
+  const home = createAgentHomeStore(env.dataDir, prisma, process.env, env.workspaceSaveLimits);
+  void home.removeStaleStaging().catch((error) => getLogger().error("home staging cleanup", error));
+  const artifacts = createArtifactStore(env.dataDir, prisma);
+  const memory = new MarkdownMemoryStore(prisma);
   const { messaging, installations: messagingInstallations } = messagingOverride
     ? { messaging: messagingOverride, installations: undefined }
-    : installedMessaging(prisma, secrets, env, legacyMessaging, jobs);
-  const configuredEmail = emailOverride ?? configuredEmailProvider(env);
-  const localEmailEmulator =
-    !configuredEmail && env.emailEmulator
-      ? new EmailEmulator((message) => {
-          getLogger().info("email emulator captured message", {
-            "email.subject": message.subject,
-          });
-        })
-      : undefined;
-  if (localEmailEmulator && !isLocalhostOrLoopbackIp(env.apiHost)) {
-    throw new Error("EMAIL_EMULATOR requires API_HOST to be a loopback host");
-  }
-  const email: TransactionalEmailProvider | undefined = configuredEmail ?? localEmailEmulator;
-  const onEmailError = (error: unknown) =>
-    getLogger().error("transactional email delivery failed", error);
+    : configuredMessaging({
+        prisma,
+        secrets,
+        jobs,
+        env,
+        deploymentModelConfigured: env.deploymentModelConfigured,
+        openSignup: env.messagingOpenSignup,
+        // This process registers the inbound sink, so it must hold Telegram's getUpdates connection.
+        pollInboundMessages: true,
+      });
+  const { email, localEmailEmulator, lifecycleEmailKinds, botEmail } = apiEmail(env, {
+    override: emailOverride,
+    singleProcess: Boolean(inMemoryJobs),
+  });
+  const onEmailError = emailErrorLogger("transactional email delivery failed");
   const stripeBilling = stripeBillingConfigFromEnv(env);
+  const localBillingEmulator =
+    !billingOverride && !stripeBilling && env.billingEmulator
+      ? new BillingEmulator({ modelCredits: true })
+      : undefined;
+  if (localBillingEmulator && !isLocalhostOrLoopbackIp(env.apiHost)) {
+    throw new Error("BILLING_EMULATOR requires API_HOST to be a loopback host");
+  }
   const billingProvider: BillingProvider | undefined =
-    billingOverride ?? (stripeBilling ? new StripeBillingProvider(stripeBilling) : undefined);
+    billingOverride ??
+    (stripeBilling ? new StripeBillingProvider(stripeBilling) : localBillingEmulator);
+  // One instance: chat runs submit videos and, in single-process mode, background polls finish them.
+  const mediaGeneration = createMediaGenerationProvider();
   const billing = billingProvider
     ? createBillingService({
         prisma,
         provider: billingProvider,
         sandbox,
+        mediaGeneration,
+        realtime,
         webOrigin: env.webOrigin,
         managedModelsAvailable: resolveDeploymentModel().configured,
         analytics,
+        partnerProgram,
+        scheduleLifecycleEmail:
+          lifecycleEmailKinds.length > 0
+            ? lifecycleEmailScheduler({
+                kinds: lifecycleEmailKinds,
+                prisma,
+                jobs,
+                webOrigin: env.webOrigin,
+                origin: env.authUrl,
+                secret: env.authSecret,
+              })
+            : undefined,
       })
     : undefined;
   const modelCreditsEnabled = billing?.modelCreditsEnabled ?? false;
@@ -476,7 +421,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   });
   const connectors = createConnectorRuntime(
     runtimeEnv,
-    { prisma, secrets, events },
+    { prisma, secrets, events, jobs },
     {
       network: remoteConnectors,
       composio: composioOverride,
@@ -484,25 +429,44 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       connectors: connectorOverrides,
     },
   );
-  const { mcpOAuth, mcp, pipedream, installed, integrationSettings, stack } = connectors;
-  const runtime =
+  const { mcpOAuth, mcp, pipedream, integrationSettings, stack, userCloudAgents } = connectors;
+  const baseRuntime =
     runtimeOverride ??
     (env.agentRuntime === "scripted"
       ? new ScriptedAgentRuntime()
       : new PiAgentRuntime({
           sessionRoot: env.piSessionRecording ? piSessionsRoot(env.dataDir) : undefined,
         }));
-  const pushTokens = new PrismaPushTokenStore(prisma, env.encryptionKey);
-  const notifications =
-    notificationsOverride ??
-    new ExpoPushProvider(pushTokens, {
-      sessionExpiresAt: (sessionId) => pushSessionExpiresAt(prisma, sessionId),
-      jobs,
-      accessToken: env.expoAccessToken,
-      voip: await createApnsVoipProvider(env.apnsVoip),
-    });
-  const activityPush = await createApnsActivityProvider(env.apnsVoip);
-  if (activityPush) workActivities = new WorkActivities(prisma, env.encryptionKey, activityPush);
+  const { pushTokens, notifications, workActivities } = await createPushDelivery({
+    prisma,
+    jobs,
+    encryptionKey: env.encryptionKey,
+    expoAccessToken: env.expoAccessToken,
+    apnsVoip: env.apnsVoip,
+    notifications: notificationsOverride,
+  });
+  foundation.useWorkActivities(workActivities);
+  const {
+    provider: meetingProvider,
+    media: meetingMediaConfig,
+    meetings,
+    calendar: meetingCalendar,
+  } = await createMeetingServices({ prisma, jobs, events, webOrigin: env.webOrigin });
+  // Every Space deletion, from account deletion, the organization sweep or an import rollback,
+  // tears down the same bots, computers, meetings and secrets.
+  const spaceDeletionDeps: SpaceDeletionDeps = {
+    prisma,
+    sandbox,
+    home,
+    jobs,
+    memoryProviders,
+    artifacts,
+    dataDir: env.dataDir,
+    messagingInstallations,
+    secrets,
+    meetings,
+    meetingCalendar,
+  };
   const userDeviceSecret = userDeviceForwardSecret(env.encryptionKey);
   const userDeviceHub = env.userDevicesEnabled
     ? new UserDeviceHub({ prisma, address: userDeviceInternalAddress(env.apiHost, env.port) })
@@ -514,35 +478,26 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     prisma,
     devices: userDevices ?? new UserDevices({ prisma, forwardSecret: userDeviceSecret }),
   };
-  // A SCIM request records the accounts it turned off or on; the route settles them after commit.
-  const directoryChanges = new AsyncLocalStorage<DirectoryAccountChange[]>();
-  const directory = env.scimBearerToken
-    ? await createDirectory(prisma, {
-        token: env.scimBearerToken,
-        secret: env.authSecret,
-        baseURL: env.authUrl,
-        ipAddressHeader: CLIENT_IP_HEADER,
-        logger: authLibraryLogger("directory.request.failed"),
-        onAccountChange: (change) => directoryChanges.getStore()?.push(change),
-      })
-    : undefined;
+  const directory = await scimDirectory(prisma, env);
   const auth = createAuth(prisma, {
     directoryProvisioning: Boolean(directory),
     analytics,
+    partnerProgram,
     passwordAuth: env.passwordAuth,
     breachedPasswordCheck: env.breachedPasswordCheck,
     oidc: env.oidc,
+    social: env.social,
     secret: env.authSecret,
     baseURL: env.authUrl,
     webOrigin: env.webOrigin,
     signupsEnabled: env.signupsEnabled,
     signupAllowlist: env.signupAllowlist,
-    singleAccount: Boolean(env.desktopStackToken),
+    admitsSignup: env.desktopStackToken ? localSignupAdmitter(env.desktopStackToken) : undefined,
     email,
     logger: authLibraryLogger("auth.request.failed"),
     onEmailError,
     afterSignIn:
-      email && env.welcomeEmailEnabled
+      email && emailCopyAvailable("welcome")
         ? (userId, headers) =>
             sendWelcomeEmail(
               {
@@ -550,64 +505,22 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
                 email,
                 origin: env.authUrl,
                 secret: env.authSecret,
-                onError: (error) => getLogger().error("welcome email delivery failed", error),
+                onError: emailErrorLogger("welcome email delivery failed"),
               },
               userId,
               headers,
             )
         : undefined,
-    extraOrigins: [...MOBILE_AUTH_ORIGINS, ...env.extraAuthOrigins],
+    extraOrigins: [...mobileAuthOrigins(env.nodeEnv), ...env.extraAuthOrigins],
     androidAppCertFingerprints: env.passkeyAndroidCertFingerprints,
-    beforeDeleteUser: async (userId) => {
-      // Billing cancels inside, after the account's spaces are claimed and before anything is
-      // destroyed, so a provider failure aborts deletion with the account as it was.
-      await deleteAccountContent(
-        {
-          prisma,
-          sandbox,
-          home,
-          jobs,
-          artifacts,
-          dataDir: env.dataDir,
-          messagingInstallations,
-          secrets,
-          events,
-          billing,
-        },
-        userId,
-      );
-      await removePiUserSessions(env.dataDir, userId);
-      await pushTokens
-        .remove(userId)
-        .catch((error) => getLogger().error("push token removal failed", error));
-      // Before the rows go with the account, so its phones' cards end too.
-      await workActivities
-        ?.endUser(userId)
-        .catch((error) => getLogger().error("live status card removal failed", error));
-    },
-    // The session change already happened, so a registration cleanup failure must not fail sign-out.
-    afterDeleteSession: async (session) => {
-      await pushTokens
-        .endSession(session.userId, session.id)
-        .catch((error) => getLogger().error("push token removal failed", error));
-      await workActivities
-        ?.endSession(session.userId, session.id)
-        .catch((error) => getLogger().error("live status card removal failed", error));
-      await endUserDeviceSession(deviceSessions, session).catch((error) =>
-        getLogger().error("user device revocation failed", error),
-      );
-    },
-    afterReplaceSession: async (previous, session) => {
-      await pushTokens
-        .endSession(session.userId, previous.id, session.id)
-        .catch((error) => getLogger().error("push token session update failed", error));
-      await workActivities
-        ?.endSession(session.userId, previous.id, session.id)
-        .catch((error) => getLogger().error("live status card session update failed", error));
-      await endUserDeviceSession(deviceSessions, previous, session).catch((error) =>
-        getLogger().error("user device session update failed", error),
-      );
-    },
+    ...accountLifecycleHooks({
+      spaceDeletion: spaceDeletionDeps,
+      events,
+      billing,
+      pushTokens,
+      workActivities,
+      deviceSessions,
+    }),
   });
   const oauthTokenUpgrade = auth
     .encryptStoredOAuthTokens()
@@ -632,79 +545,107 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   // One cache serves models.list, selection validation, and run-time model
   // resolution alike, so a list call warms the run path in this process.
   const codexCatalog = new CodexCatalogCache();
-  // One instance: chat runs submit videos and, in single-process mode, background polls finish them.
-  const mediaGeneration = createMediaGenerationProvider();
-  const { executor, jobHandlers } = createRunRuntime(runtimeEnv, connectors, {
-    billingEnabled: modelCreditsEnabled,
-    mediaGeneration,
-    contextStrategy,
-    prisma,
-    runtime,
-    codexCatalog,
-    sandbox,
-    memory,
-    memoryProviders,
-    home,
-    artifacts,
-    secretStore: secrets,
-    secretHttp: remoteConnectors,
-    notifications,
-    jobs,
-    events,
-    onTicketChange: ticketChanges,
-    email,
-    messaging,
-    cloudAgent,
-    userDevices: userDevicesOverride ?? userDevices,
-    paymentWallet,
-    daemonRuns: createDaemonRunGateway(daemonMachines, prisma, events),
-    shutdownSignal: shutdown.signal,
-    now,
-  });
+  // The computers bots may reach: paired desktops, and this server's own screen when it has one.
+  const botUserDevices =
+    userDevicesOverride ??
+    withHostComputerScreen(userDevices, {
+      prisma,
+      sandboxKind: env.sandboxProvider,
+      url: env.sandboxOptions.hostComputerUrl,
+      token: env.sandboxOptions.hostComputerToken,
+    });
+  const daemonMachines = startDaemonMachines(env.dataDir, prisma, events, artifacts, jobs);
+  bindDaemonMachines(daemonMachines);
+
+  const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
+    createRunRuntime(runtimeEnv, connectors, {
+      billingEnabled: modelCreditsEnabled,
+      mediaGeneration,
+      meetingWork: meetingProvider && meetings.work.bind(meetings),
+      meetingCalendarSync:
+        meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
+      contextStrategy,
+      prisma,
+      runtime: baseRuntime,
+      pageRevisionRuntime: runtimeOverride ?? new PiAgentRuntime(),
+      codexCatalog,
+      sandbox,
+      memory,
+      memoryProviders,
+      home,
+      artifacts,
+      secretStore: secrets,
+      secretHttp: remoteConnectors,
+      notifications,
+      jobs,
+      events,
+      onTicketChange: ticketChanges,
+      email: botEmail,
+      // Single-process mode answers the job here; otherwise the worker does.
+      lifecycleEmail:
+        email && lifecycleEmailKinds.length > 0
+          ? createLifecycleEmailSender({
+              kinds: lifecycleEmailKinds,
+              prisma,
+              email,
+              jobs,
+              analytics,
+            })
+          : undefined,
+      messaging,
+      isMessagingInstallationActive: messagingInstallations
+        ? (id: string) => messagingInstallations.isActive(id)
+        : undefined,
+      cloudAgent,
+      userDevices: botUserDevices,
+      paymentWallet,
+      daemonRuns: createDaemonRunGateway(daemonMachines, prisma, events),
+      realtime,
+      web,
+      browser,
+      stoppingSignal: shutdown.signal,
+      shutdownSignal: runDrain.signal,
+      now,
+    });
 
   const jobHost =
     inMemoryJobs ??
     withRunWorker(
       new RunWorkerHost(prisma, realtime, runs!, { pool: jobPool }),
-      createReservedGraphileJobWorkerHost(jobPool!, {
-        concurrency: parsePositiveInteger(process.env.GRAPHILE_WORKER_CONCURRENCY, 4),
-      }),
+      createReservedGraphileJobWorkerHost(
+        jobPool ??
+          (() => {
+            throw new Error("Graphile job worker requires a PostgreSQL pool");
+          })(),
+        {
+          concurrency: parsePositiveInteger(process.env.GRAPHILE_WORKER_CONCURRENCY, 4),
+        },
+      ),
     );
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await jobHost.start(jobHandlers);
-      break;
-    } catch (error) {
-      if (!isTooManyDatabaseConnections(error)) throw error;
-      logger.error("job host start waiting on database capacity", error);
-      await sleep(databaseCapacityBackoffMs(attempt));
-    }
-  }
-  const reconciler = createRunReconciler(
-    {
-      prisma,
-      jobs,
-      events,
-      notifications,
-      cloudAgent,
-      paymentWallet,
-      mediaGeneration,
-      billingEnabled: modelCreditsEnabled,
-    },
-    jobPool && !inMemoryJobs
-      ? {
-          leadership: createPostgresReconciliationLeadership(jobPool),
-          reconcileRoutineRetryNotices: createRoutineRetryNoticeReconciler(jobPool, (runId) =>
-            executor.notifyRoutineRetryAttemptsExhausted(runId),
-          ),
-          reconcileHomeStorage: homeStorageSweeper(home),
-          reconcileDeadJobs: createDeadJobPruner(jobPool),
-        }
-      : {},
-  );
-  reconciler.start();
+  await jobHost.start(jobHandlers);
+  runs?.attach(jobHandlers);
+  attachDaemonRuns(jobs, prisma, daemonMachines, events);
+  const reconciler = inMemoryJobs
+    ? createRunReconciler(
+        {
+          prisma,
+          secretStore: secrets,
+          jobs,
+          events,
+          notifications,
+          cloudAgent,
+          userCloudAgents,
+          paymentWallet,
+          mediaGeneration,
+          billingEnabled: modelCreditsEnabled,
+        },
+        {},
+        { messagingDelivery, teamChat },
+      )
+    : undefined;
+  reconciler?.start();
   const stopReferralEmails =
-    email && env.welcomeEmailEnabled && billing?.referralsEnabled
+    email && billing?.referralsEnabled && emailCopyAvailable("referral")
       ? startHourlySweep(
           sendReferralEmails({
             prisma,
@@ -719,35 +660,60 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       : undefined;
 
   // Self-hosted deployments without billing keep every saved home.
+  const onRetentionError = emailErrorLogger("saved home retention failed");
   const stopHomeRetention =
-    email && billingProvider && home instanceof ObjectAgentHomeStore
+    email && billing && home instanceof ObjectAgentHomeStore
       ? startHourlySweep(
           homeRetentionSweep({
             prisma,
             email,
             appUrl: new URL("/app", env.webOrigin).href,
-            onError: (error) => getLogger().error("saved home retention failed", error),
+            syncBilling: (customerId) => billing.sync(customerId),
+            onError: onRetentionError,
           }),
-          (error) => getLogger().error("saved home retention failed", error),
+          onRetentionError,
         )
       : undefined;
 
   const stopOrganizationDeletions = startHourlySweep(
     finishStalledOrganizationDeletions({
-      prisma,
-      sandbox,
-      home,
-      jobs,
-      artifacts,
-      dataDir: env.dataDir,
-      messagingInstallations,
-      secrets,
+      ...spaceDeletionDeps,
       billing,
+      connectors: stack.connector,
     }),
     (error) => getLogger().error("stalled organization deletion failed", error),
   );
+  const meetingRuntime = new PiAgentRuntime();
+  const meetingMedia =
+    meetingMediaConfig &&
+    meetingProvider &&
+    (await import("./meetings/media/app-meeting-media.js")).appMeetingMedia({
+      prisma,
+      secrets,
+      env,
+      runtime: meetingRuntime,
+      resolveModel: executor.resolveModel,
+      config: meetingMediaConfig,
+      billingEnabled: modelCreditsEnabled,
+      providerId: meetingProvider.describe().id,
+      enabled: (spaceId) => meetings.enabled(spaceId),
+    });
 
-  const router = createRouter({
+  const routerDeps: RouterDeps = {
+    organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
+    // Only computers people paired: nothing clears a routine's "Use my computer" when this
+    // server's own screen is turned off and on again.
+    userDevices: userDevicesOverride ?? userDevices,
+    pageRevisions,
+    meetings,
+    meetingCalendar,
+    meetingAnswers: createMeetingAnswers({
+      prisma,
+      runtime: meetingRuntime,
+      resolveModel: executor.resolveModel,
+      offline: meetingProvider?.describe().capabilities.offline === true,
+      billingEnabled: modelCreditsEnabled,
+    }),
     speechSummary:
       env.voiceSummaryMinChars === undefined
         ? undefined
@@ -763,6 +729,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     pluginRepoFetcher,
     pluginMarketplaceRead,
     cloudAgent,
+    userCloudAgents,
     paymentWallet,
     codexCatalog,
     prisma,
@@ -783,7 +750,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     integrationSettings,
     mcpOAuth,
     mcp,
-    composio: stack.composio,
     connectors: stack.connector,
     remoteConnectors,
     modelConnectionFetch,
@@ -795,49 +761,21 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     dataDir: env.dataDir,
     billing,
     messagingInstallations,
+    messagingDelivery,
     messaging: {
       enabled: Boolean(messaging),
       providers: messaging?.platforms().map((platform) => platform.provider) ?? [],
-      addresses: Object.fromEntries(
-        (messaging?.platforms() ?? []).flatMap((platform) =>
-          platform.address ? [[platform.provider, platform.address]] : [],
-        ),
-      ),
+      get addresses() {
+        return messagingAddresses(messaging?.platforms() ?? []);
+      },
+      resolveAddresses: messaging?.resolveAddresses?.bind(messaging),
       openSignup: env.messagingOpenSignup,
     },
-    env: {
-      inboundEmailDomain: env.inboundEmail?.domain,
-      phoneCallsEnabled: env.phoneCallsEnabled,
-      phoneCallRingSeconds: env.phoneCallRingSeconds,
-      ticketBoardEnabled,
-      navLinks: env.navLinks,
-      adminEmails: env.adminEmails,
-      maxUploadSizeBytes: env.maxUploadSizeBytes,
-      maxAttachmentsPerMessage: env.maxAttachmentsPerMessage,
-      agentRuntime: env.agentRuntime,
-      defaultProvider: env.defaultProvider,
-      defaultModel: env.defaultModel,
-      teamChatJudgeProvider: env.teamChatJudgeProvider,
-      teamChatJudgeModel: env.teamChatJudgeModel,
-      deploymentModelConfigured: env.deploymentModelConfigured,
-      deploymentModelHostCredentials: env.deploymentModelHostCredentials,
-      webOrigin: env.webOrigin,
-      privacyPolicyUrl: env.privacyPolicyUrl,
-      screenProxySecret: env.screenProxySecret,
-      sandboxProvider: env.sandboxProvider,
-      gitSha: env.gitSha,
-      integrationsCatalogUrl: env.integrationsCatalogUrl,
-      mcpAllowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
-      desktopHostChoiceEnabled: Boolean(env.desktopStackToken),
-      computerSettingsEnabled: env.computerSettingsEnabled,
-      mcpStdioEnabled: env.mcpStdioEnabled,
-      mcpStdioAllowedCommands: env.mcpStdioAllowedCommands,
-    },
-  });
-  const rpc = new RPCHandler(router, {
-    clientInterceptors: [onError((error, { path, signal }) => handleRpcError(error, path, signal))],
-  });
+    env: routerEnv(env),
+  };
+  const router = createRouter(routerDeps);
   const app = new Hono();
+  app.onError(handleHttpError);
   const inFlight = trackInFlightRequests();
   app.use("*", inFlight.middleware);
   app.use("*", requestLogging(logger));
@@ -852,9 +790,14 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         return isTrustedOrigin(origin, env) ? origin : "";
       },
       credentials: true,
-      exposeHeaders: [SERVER_BUILD_HEADER],
+      exposeHeaders: [SERVER_BUILD_HEADER, "x-voice-id"],
     }),
   );
+  const { readSession, sendRenewedCookies, requestSession, sessionActor } = requestSessions({
+    auth,
+    prisma,
+  });
+  app.use("*", sendRenewedCookies);
   // Session and account replies must never be stored by a client or an HTTP cache.
   for (const path of ["/api/auth/*", "/rpc/*"]) {
     app.use(path, async (c, next) => {
@@ -862,22 +805,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       c.header("cache-control", "no-store");
     });
   }
-  app.get("/api/auth/capabilities", (c) => {
-    return c.json({
-      sso: env.oidc
-        ? { name: env.oidc.name, availability: auth.ssoAvailability() ?? "checking" }
-        : null,
-      passwordAuth: env.passwordAuth !== false,
-      passwordReset: env.passwordAuth !== false && Boolean(email),
-      resetUrl:
-        env.passwordAuth !== false && email ? new URL("/reset-password", env.webOrigin).href : null,
-      emailCode: auth.emailCodeSignIn,
-      billing: Boolean(billing),
-      passkeyRpId: auth.passkeyRpId,
-      nativePasskeys: nativePasskeys(env, auth.passkeyRpId),
-      crispWebsiteId: billing ? (env.crispWebsiteId ?? null) : null,
-    } satisfies AuthCapabilities);
-  });
+  mountAuthCapabilities(app, { env, auth, email, billing });
   mountAppAssociation(app, env);
   if (localEmailEmulator && env.nodeEnv === "development") {
     app.get(
@@ -893,7 +821,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     monitoringRoutes(
       env.browserMonitoring,
       fetch,
-      async (request) => (await auth.api.getSession({ headers: request.headers }))?.user.id,
+      async (request) => (await readSession(request))?.user.id,
     ),
   );
   app.route("/", cspReportRoutes(requestClientIp));
@@ -912,69 +840,34 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   mountApiRequestBodyLimits(app);
   mountScreenTarget(app, prisma, env.screenProxySecret);
   mountScriptAssets(app);
-  mountSharedPages(app, prisma, requestClientIp);
+  mountSharedPages(app, { prisma, artifacts }, requestClientIp);
+  mountPageAppRoutes(app, { ...routerDeps, sessionActor }, requestClientIp);
   const auditAuthResponse = createAuthResponseAudit();
-  // Account and session tables, signup bootstrap and account deletion span tenants;
-  // webhooks authenticate a bot or provider, then resolve the tenant from it.
-  for (const [path, reason] of [
-    ["/api/auth/*", "authentication"],
-    ["/api/v1/bots/*", "bot webhook"],
-    ["/api/v1/email/*", "inbound email"],
-    ["/api/v1/messaging/*", "messaging webhook"],
-    ["/api/v1/phone/*", "messaging webhook"],
-  ] as const) {
+  for (const [path, reason] of SYSTEM_CONTEXT_PATHS) {
     app.use(path, (_c, next) => runAsSystem(reason, next));
   }
-  if (directory) {
-    app.on(["GET", "POST", "PUT", "PATCH", "DELETE"], "/api/auth/scim/v2/*", async (c) => {
-      const changes: DirectoryAccountChange[] = [];
-      const response = await directoryChanges.run(changes, () =>
-        directory.handler(withClientIp(c.req.raw, requestClientIp(c))),
-      );
-      // A retried write reports an account again; the last report per account stands.
-      const latest = new Map(changes.map((change) => [change.userId, change]));
-      let unfinished = false;
-      for (const change of latest.values())
-        await settleDirectoryChange(
-          {
-            prisma,
-            pushTokens,
-            devices: deviceSessions,
-            events,
-            afterDeparture: (actor, departure) =>
-              afterSpaceDeparture({ prisma, sandbox, jobs, events }, actor, departure),
-          },
-          change,
-        ).catch((error) => {
-          unfinished = true;
-          // Sign-in and runs are already refused. A retried update finishes the rest; after a
-          // delete, the operator's `account-status.js deactivate` does.
-          getLogger().error("directory.account_change.unfinished", error, {
-            "user.id": change.userId,
-          });
-        });
-      if (unfinished) {
-        // The directory change committed. Failing the request makes the provider retry it.
-        return c.json(
-          {
-            schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"],
-            status: "500",
-            detail: "Could not finish the change; retry it",
-          },
-          500,
-          { "content-type": "application/scim+json" },
-        );
-      }
-      return response;
-    });
-  }
+  directory?.mount(app, {
+    prisma,
+    pushTokens,
+    devices: deviceSessions,
+    events,
+    meetingCalendar,
+    afterDeparture: (actor, departure) =>
+      afterSpaceDeparture(
+        { prisma, sandbox, jobs, events, meetings, meetingCalendar },
+        actor,
+        departure,
+      ),
+  });
   app.on(["GET", "POST"], "/api/auth/*", async (c) => {
     const path = new URL(c.req.url).pathname.replace("/api/auth", "");
     if (isBlockedAuthPath(path)) {
       return c.json({ error: "Not available in version 1" }, 404);
     }
     const ip = requestClientIp(c);
-    const response = await auth.handler(withClientIp(emptyAuthBodyAsJson(c.req.raw), ip));
+    const response = await withAuthLibraryFailures(() =>
+      auth.handler(withClientIp(emptyAuthBodyAsJson(c.req.raw), ip)),
+    );
     await auditAuthResponse(path, ip, response);
     return response;
   });
@@ -983,26 +876,11 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     sandboxProvider: env.sandboxProvider,
     prisma,
   });
-  const requestSession = async (request: Request) => {
-    // The bearer plugin turns a signed `Authorization: Bearer` into the session cookie.
-    const session = await auth.api.getSession({ headers: request.headers });
-    if (!session?.user) return null;
-    const actor = await actorFromMembership(
-      requireMembership(
-        prisma,
-        session.user.id,
-        request.headers.get("x-rakazo-space-id"),
-        session.session.id,
-      ),
-    );
-    return actor && { actor, sessionId: session.session.id };
-  };
-  const sessionActor = async (request: Request) => (await requestSession(request))?.actor ?? null;
   mountDaemonMachines(
     app,
     daemonMachines,
     async (request) => {
-      const found = await auth.api.getSession({ headers: request.headers });
+      const found = await readSession(request);
       return found ? { userId: found.user.id, sessionId: found.session.id } : null;
     },
     prisma,
@@ -1013,8 +891,11 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       hub: userDeviceHub,
       devices: userDevices,
       forwardSecret: userDeviceSecret,
+      pairingSecret: createHmac("sha256", env.encryptionKey)
+        .update("rakazo:user-device-pair:v1")
+        .digest("hex"),
       session: async (request) => {
-        const found = await auth.api.getSession({ headers: request.headers });
+        const found = await readSession(request);
         return found ? { userId: found.user.id, sessionId: found.session.id } : null;
       },
       trustedOrigin: (origin) => isTrustedOrigin(origin, env),
@@ -1028,62 +909,19 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       return c.redirect(target.toString());
     });
   }
-  app.use(
-    "/rpc/*",
-    clientBuildMiddleware({
-      webBuild: readDeployedWebBuild(),
-      minimums: env.minimumClientBuilds ?? {},
-    }),
-  );
-  const limitRpcBody = rpcBodyLimit(env.maxUploadSizeBytes);
-  app.use("/rpc/*", async (c, next) => {
-    const session = await requestSession(c.req.raw);
-    const actor = session?.actor ?? null;
-    const tooLarge = await limitRpcBody(c, actor !== null);
-    if (tooLarge) return tooLarge;
-    if (actor) {
-      enrichLogContext({ "user.id": actor.userId, "space.id": actor.spaceId });
-    }
-    const { matched, response } = await rpc.handle(c.req.raw, {
-      prefix: "/rpc",
-      context: {
-        actor,
-        sessionId: session?.sessionId,
-        signal: c.req.raw.signal,
-        // Same user in the same space, so leaving the space also ends a stream.
-        // A database failure rejects this check; only a missing membership is unauthorized.
-        stillAuthorized: async () => {
-          const current = await sessionActor(c.req.raw);
-          return Boolean(
-            actor && current?.userId === actor.userId && current.spaceId === actor.spaceId,
-          );
-        },
-      },
-    });
-    if (matched) return c.newResponse(response.body, response);
-    await next();
-  });
+  mountRpcRoute(app, router, requestSession, env);
+  mountBotAccess(app, { prisma, auth, router, jobs, encryptionKey: env.encryptionKey });
   mountAccountExportRoute(app, { prisma, auth, artifacts, home });
   mountAuditExportRoute(app, { prisma, sessionActor });
-  mountVoiceHttpRoutes(app, { prisma, secrets, env }, async (c) => {
-    const actor = await sessionActor(c.req.raw);
-    if (actor) enrichLogContext({ "user.id": actor.userId, "space.id": actor.spaceId });
-    return actor;
-  });
+  mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw), env);
   mountAccountImportRoute(
     app,
-    {
-      prisma,
-      sandbox,
-      home,
-      jobs,
-      artifacts,
-      dataDir: env.dataDir,
-      messagingInstallations,
-      maxArtifactBytes: env.maxUploadSizeBytes,
-    },
+    { ...spaceDeletionDeps, maxArtifactBytes: env.maxUploadSizeBytes },
     sessionActor,
   );
+  if (meetingProvider) mountMeetingWebhook(app, meetings);
+  meetingMedia?.mount(app);
+  if (meetingCalendar) mountMeetingCalendarHttp(app, meetingCalendar, sessionActor);
   mountWebhookHttpRoutes(app, { prisma, secrets, events, jobs });
   if (env.inboundEmail) {
     mountEmailInboundRoute(app, {
@@ -1107,21 +945,23 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       authenticate: sessionActor,
     });
   }
-  const messagingRuntime = messaging
-    ? await startMessagingRuntime({
-        app,
-        prisma,
-        events,
-        jobs,
-        sandbox,
-        secrets,
-        artifacts,
-        runtime,
-        env,
-        messaging,
-        messagingInstallations,
-      })
-    : undefined;
+  const messagingRuntime =
+    messaging && messagingDelivery && teamChat
+      ? await startMessagingRuntime({
+          app,
+          prisma,
+          events,
+          jobs,
+          sandbox,
+          secrets,
+          artifacts,
+          env,
+          messaging,
+          messagingInstallations,
+          delivery: messagingDelivery,
+          teamChat,
+        })
+      : undefined;
 
   app.route(
     "/",
@@ -1141,15 +981,11 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         degraded: secrets.describe().capabilities.degraded ?? false,
         revision: env.gitSha ?? null,
       }),
-      // The statement timeout ends a stuck probe on the server too, freeing its connection.
-      () =>
-        prisma.$transaction([
-          prisma.$executeRaw`SET LOCAL statement_timeout = 1500`,
-          prisma.$queryRaw`SELECT 1`,
-        ]),
+      databaseProbe(prisma),
     ),
   );
 
+  let stopped: Promise<void> | undefined;
   return {
     app,
     prisma,
@@ -1168,102 +1004,42 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       if (acceptDaemonUpgrade(daemonMachines, request, socket, head)) return;
       userDeviceHub?.handleUpgrade(request, socket, head);
     },
-    stop: async () => {
-      // Handlers still running would otherwise query the pool after it ends.
-      const requestsSettled = settleWithTimeout(inFlight.settled(), REQUEST_DRAIN_MS);
-      // Abort in-flight continueRun boot waits before draining jobs so stop() cannot sit
-      // on waitForComputerReady for the full boot-wait window during shared Postgres journeys.
-      auth.disposeOidcDiscovery();
-      const jobsStopped = beginJobDrain(shutdown, jobHost);
-      // Keep messaging, device sockets and providers available to the jobs draining above.
-      oauthLogins.abortAll();
-      await Promise.all([jobsStopped, reconciler.stop()]);
-      await stopReferralEmails?.();
-      await stopHomeRetention?.();
-      await stopOrganizationDeletions();
-      await userDeviceHub?.close();
-      await messagingRuntime?.stop();
-      await oauthTokenUpgrade;
-      await mcpArgsMove;
-      await requestsSettled;
-      await email?.drain?.();
-      await jobs.close();
-      await secrets.close();
-      await realtime.close();
-      await mcp.close();
-      await installed.close();
-      await prisma.$disconnect().catch(() => undefined);
-      await created.pool?.end().catch(() => undefined);
-      await ownedJobPool?.end().catch(() => undefined);
-      await analytics?.flush();
-      await logger.flush({ timeoutMs: 2_000 });
+    stop: (options = {}) => {
+      if (!options.letRunsFinish) runDrain.end();
+      stopped ??= (async () => {
+        // Abort in-flight continueRun boot waits before draining jobs so stop() cannot sit
+        // on waitForComputerReady for the full boot-wait window during shared Postgres journeys.
+        // It also ends run claims at once, while ordinary requests still finish.
+        const jobsStopped = beginJobDrain(shutdown, jobHost);
+        // Aborted runs hand themselves back while realtime is still open to announce them.
+        const runsStopped = runs?.stop();
+        await jobsStopped;
+        // The next release polls for chat messages now; replies from turns still running send.
+        await messagingRuntime?.stopReceiving();
+        await options.connectionsClosed;
+        // Handlers still running would otherwise query the pool after it ends.
+        const requestsSettled = settleWithTimeout(inFlight.settled(), REQUEST_DRAIN_MS);
+        auth.disposeOidcDiscovery();
+        await userDeviceHub?.close();
+        await oauthLogins.abortAll();
+        await stopReferralEmails?.();
+        await stopHomeRetention?.();
+        await stopOrganizationDeletions();
+        await reconciler?.stop();
+        await oauthTokenUpgrade;
+        await mcpArgsMove;
+        await runsStopped;
+        await messagingRuntime?.stop();
+        await requestsSettled;
+        await botEmail?.drain?.();
+        await email?.drain?.();
+        await closeServerFoundation(foundation, { jobs, connectors });
+        await bestEffort("close database pool", created.pool?.end());
+        await bestEffort("close job database pool", ownedJobPool?.end());
+        await analytics?.flush();
+        await logger.flush({ timeoutMs: 2_000 });
+      })();
+      return stopped;
     },
   };
-}
-
-export function isTrustedOrigin(
-  origin: string,
-  env: Pick<AppEnv, "webOrigin" | "apiUrl" | "authUrl"> & { extraAuthOrigins?: string[] },
-) {
-  if (!origin) return true;
-  if (origin.startsWith("rakazo://")) return true;
-  return new Set(trustedRequestOrigins(env)).has(origin);
-}
-
-export function trustedRequestOrigins(
-  env: Pick<AppEnv, "webOrigin" | "apiUrl" | "authUrl"> & { extraAuthOrigins?: string[] },
-) {
-  return buildTrustedOrigins({
-    origins: [env.webOrigin, env.apiUrl, env.authUrl, ...MOBILE_AUTH_ORIGINS],
-    // Exactly as configured, like Better Auth's extraOrigins: no loopback twins.
-    extraOrigins: env.extraAuthOrigins,
-    requestOrigins: true,
-  });
-}
-
-/**
- * No membership is no actor, which the RPC layer answers as 401. A database
- * failure, including the deployment-settings lookup, must stay a server error
- * so a blip does not look like a rejected session.
- */
-export async function actorFromMembership(membership: Promise<Actor>): Promise<Actor | null> {
-  try {
-    return await membership;
-  } catch (error) {
-    if (error instanceof IsolationError) return null;
-    throw error;
-  }
-}
-
-/**
- * The auth library repeats each failure as a bare message after logging it with its error. That
- * echo stays out of the collector; the request's completion reports a failure nothing else did.
- */
-function authLibraryLogger(event: string) {
-  return {
-    level: "error" as const,
-    log: (_level: string, _message: string, ...args: unknown[]) =>
-      getLogger().error(
-        event,
-        args.find((arg) => arg instanceof Error) ?? { "error.report": false },
-      ),
-  };
-}
-
-/**
- * Some clients POST auth actions with an empty body (older phone sign-out, the web deletion code);
- * Better Auth rejects that before the endpoint runs.
- */
-function emptyAuthBodyAsJson(request: Request) {
-  if (
-    request.method !== "POST" ||
-    request.headers.get("content-length") !== "0" ||
-    request.headers.has("transfer-encoding")
-  ) {
-    return request;
-  }
-  const headers = new Headers(request.headers);
-  headers.set("content-type", "application/json");
-  headers.delete("content-length");
-  return new Request(request, { headers, body: "{}" });
 }

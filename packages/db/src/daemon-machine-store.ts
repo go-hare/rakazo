@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { PrismaClient } from "./client.js";
-import { Prisma } from "./client.js";
-import { encryptText, sealJson } from "./content-crypto.js";
-import { contentEncryptionOf } from "./content-encryption.js";
-import { spaceTakesWork } from "./spaces.js";
+import type { PrismaClient } from "./database/client.js";
+import { Prisma } from "./database/client.js";
+import { encryptText, sealJson } from "./encryption/content-crypto.js";
+import { contentEncryptionOf } from "./encryption/content-encryption.js";
+import { spaceTakesWork } from "./spaces/spaces.js";
 
 export type DaemonCommandType = "turn" | "answer" | "cancel";
 export interface DaemonCommandInput {

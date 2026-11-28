@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { boundedSandboxCommandTimeoutMs } from "@rakazo/core";
+import { boundedSandboxCommandTimeoutMs } from "@rakazo/core/node/sandbox-command";
 import { getLogger } from "@rakazo/logging";
 import { requestLogging } from "@rakazo/logging/hono";
 import type Docker from "dockerode";
@@ -9,6 +9,7 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
 import { computerControlEndpoint, controlDesktop } from "./computer-control.js";
+import { computerGpuMatches, resolveComputerGpu } from "./computer-gpu.js";
 import {
   computerLocaleFields,
   computerLocaleMatches,
@@ -22,6 +23,8 @@ import {
   COMPUTER_UID,
   COMPUTER_USER,
   computerBridgeNameFor,
+  computerBrowserProxyPacMatches,
+  computerComputeGpusMatch,
   computerDnsMatches,
   computerHomeStorage,
   computerMountsMatch,
@@ -38,17 +41,19 @@ import {
   xdotoolCommand,
 } from "./computer-spec.js";
 import {
+  computerBrowserProxyPacUrl,
+  computerComputeGpus,
   computerDns,
+  computerGpu,
   computerMounts,
   controlViaLoopback,
   dataDir,
   docker,
-  ensureComputerImage,
   inspectSupervisorContainer,
   screenNetworkMode,
   supervisorToken,
 } from "./context.js";
-import { computerEgressMode, ensureRestrictedEgressEnforced } from "./egress.js";
+import { computerEgressMode, computerEgressReport, ensureComputerEgress } from "./egress.js";
 import {
   applyContainerActions,
   observeContainer,
@@ -64,7 +69,7 @@ import {
   isRakazoContainer,
   managedContainer,
 } from "./identity.js";
-import { withBotLifecycleLock, withComputerScreenLock, withSpaceComputerLock } from "./locks.js";
+import { withBotLifecycleLock, withSpaceComputerLock } from "./locks.js";
 import {
   computerNetworkName,
   ensureBotNetwork,
@@ -75,6 +80,7 @@ import {
   removeUnusedComputerNetwork,
 } from "./networks.js";
 import { publishedScreenUrl } from "./readiness.js";
+import { logRequestFailure } from "./request-failures.js";
 import { limitSupervisorRequestBody, supervisorFileWriteSchema } from "./request-limits.js";
 import {
   computerScreenBoots,
@@ -82,6 +88,7 @@ import {
   ensureManagedScreen,
   managedScreen,
   setInteractiveScreen,
+  withComputerScreenLock,
 } from "./screens.js";
 import {
   assertRequestIdentity,
@@ -127,20 +134,22 @@ function identityHeaders(c: Context) {
   };
 }
 
-app.get("/health", (c) => c.json({ ok: true, image: COMPUTER_IMAGE }));
+/** The only paths that answer without the service token. */
+export const SUPERVISOR_PUBLIC_PATHS: ReadonlySet<string> = new Set(["/health"]);
 
-app.use("/computers", async (c, next) => {
-  if (!hasValidBearerToken(c.req.header("authorization"), supervisorToken)) {
+app.use("*", async (c, next) => {
+  if (
+    !SUPERVISOR_PUBLIC_PATHS.has(c.req.path) &&
+    !hasValidBearerToken(c.req.header("authorization"), supervisorToken)
+  ) {
     return c.json({ error: "unauthorized" }, 401);
   }
   await next();
 });
-app.use("/computers/*", async (c, next) => {
-  if (!hasValidBearerToken(c.req.header("authorization"), supervisorToken)) {
-    return c.json({ error: "unauthorized" }, 401);
-  }
-  await next();
-});
+
+app.get("/health", (c) => c.json({ ok: true, image: COMPUTER_IMAGE }));
+app.get("/diagnostics/egress", (c) => c.text(computerEgressReport()));
+
 app.use("/computers", limitSupervisorRequestBody);
 app.use("/computers/*", limitSupervisorRequestBody);
 
@@ -161,8 +170,9 @@ app.post("/computers", async (c) => {
       spaceId: body.spaceId,
     });
     return await withBotLifecycleLock(body.botId, async () => {
-      await ensureComputerImage();
-      await ensureRestrictedEgressEnforced();
+      await ensureComputerEgress();
+      // Docker resolves the render node anew on every start, so check it again now.
+      const gpu = computerGpu && resolveComputerGpu();
       const runtimeInfo = await inspectSupervisorContainer();
       // A containerized supervisor's host paths (data directory, Docker socket) are known only now.
       assertComputerMountSources(
@@ -255,8 +265,14 @@ app.post("/computers", async (c) => {
           computerDnsMatches(info.HostConfig.Dns, computerDns) &&
           // So are host mounts: an added, changed or removed one replaces the computer.
           computerMountsMatch(info, computerMounts) &&
+          // So is the render node with its group.
+          computerGpuMatches(info, gpu) &&
+          // And GPUs: turning them on or off, or changing the count, replaces it too.
+          computerComputeGpusMatch(info.HostConfig.DeviceRequests, computerComputeGpus) &&
           // So are the owner's time zone and language.
           computerLocaleMatches(info.Config.Env, locale) &&
+          // And the bot browser's proxy auto-config.
+          computerBrowserProxyPacMatches(info.Config.Env, computerBrowserProxyPacUrl) &&
           controlPublishOk &&
           (!storage.homeVolume || homeVolumeMatches(info.HostConfig.Mounts, storage.homeVolume)) &&
           // A computer that cannot rejoin its network is replaced below instead.
@@ -320,6 +336,9 @@ app.post("/computers", async (c) => {
           publishControlPort: controlViaLoopback,
           dns: computerDns,
           mounts: computerMounts,
+          gpu,
+          computeGpus: computerComputeGpus,
+          browserProxyPacUrl: computerBrowserProxyPacUrl,
           locale,
         });
         let container: Docker.Container | undefined;
@@ -371,6 +390,7 @@ app.post("/computers", async (c) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 500);
   }
 });
@@ -387,9 +407,12 @@ app.get("/computers/:id", async (c) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 404);
   }
 });
+
+const EXEC_KEEP_ALIVE_MS = 15_000;
 
 app.post("/computers/:id/exec", async (c) => {
   const headers = identityHeaders(c);
@@ -404,21 +427,28 @@ app.post("/computers/:id/exec", async (c) => {
     .parse(await c.req.json());
   const timeoutMs = boundedSandboxCommandTimeoutMs(body.timeoutMs);
   let container: Docker.Container;
-  let layout: ReturnType<typeof screenPorts>;
+  let layout: ReturnType<typeof screenPorts> | undefined;
   try {
     const managed = await managedContainer(id, headers.botId, headers.spaceId);
     // Docker would fail the exec inside the stream; answer up front so the caller can boot it.
     if (!managed.info.State.Running) return c.json({ error: "computer is not running" }, 409);
     container = managed.container;
     const screenId = headers.screenId || headers.botId || id;
-    const screenIndex = computerScreens.get(id)?.get(screenId)?.index ?? 0;
-    layout = screenPorts(screenIndex);
+    // Only the bot's own screen: without one, a graphical command fails instead of using another's.
+    const screenIndex = computerScreens.get(id)?.get(screenId)?.index;
+    layout = screenIndex === undefined ? undefined : screenPorts(screenIndex);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ stdout: "", stderr: message, code: 1 }, 200);
   }
   const encoder = new TextEncoder();
+  let stopKeepAlive = () => {};
   const stream = new ReadableStream({
+    // A caller that stops reading may leave a stuck command running; its keep-alive ends now.
+    cancel() {
+      stopKeepAlive();
+    },
     async start(controller) {
       let closed = false;
       const send = (event: {
@@ -432,6 +462,19 @@ app.post("/computers/:id/exec", async (c) => {
         } catch {
           closed = true;
         }
+      };
+      // A silent command sends nothing for minutes, and the caller's HTTP client drops a
+      // response that stays quiet for 5 minutes. Readers skip blank lines.
+      const keepAlive = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode("\n"));
+        } catch {
+          stopKeepAlive();
+        }
+      }, EXEC_KEEP_ALIVE_MS);
+      stopKeepAlive = () => {
+        closed = true;
+        clearInterval(keepAlive);
       };
       try {
         let streamedStderr = "";
@@ -465,7 +508,7 @@ app.post("/computers/:id/exec", async (c) => {
         send({ type: "stderr", data: message });
         send({ type: "exit", code: 1 });
       } finally {
-        closed = true;
+        stopKeepAlive();
         try {
           controller.close();
         } catch {
@@ -592,8 +635,7 @@ app.post("/computers/:id/browser", async (c) => {
     ])
     .safeParse(await c.req.json());
   // Refused here, before anything reaches the computer: the caller learns by this code alone that
-  // nothing ran, and may keep a one-time code for another try. Keep in step with the adapters'
-  // INVALID_BROWSER_REQUEST.
+  // nothing ran, and may keep a one-time code for another try.
   if (!parsed.success) {
     return c.json(
       { ok: false, code: "invalid_browser_request", error: "Invalid page browser request" },
@@ -671,6 +713,7 @@ app.post("/computers/:id/browser", async (c) => {
     return c.json(JSON.parse(result.stdout));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({
       ok: false,
       fallback: "computer_act",
@@ -714,6 +757,7 @@ app.post("/computers/:id/observe", async (c) => {
     return c.json(observation);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 500);
   }
 });
@@ -768,6 +812,7 @@ app.post("/computers/:id/actions", async (c) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 500);
   }
 });
@@ -827,6 +872,7 @@ app.get("/computers/:id/files", async (c) => {
     return c.json(JSON.parse(result.stdout));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 400);
   }
 });
@@ -846,6 +892,7 @@ app.post("/computers/:id/files", async (c) => {
     return c.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 400);
   }
 });
@@ -864,7 +911,8 @@ app.get("/computers/:id/screen", async (c) => {
     );
     const screenUrl = await publishedScreenUrl(container, info, layout.viewPort);
     return c.redirect(screenUrlWithToken(screenUrl, viewToken));
-  } catch {
+  } catch (error) {
+    logRequestFailure(error);
     return c.json({ error: "computer not found" }, 404);
   }
 });
@@ -911,6 +959,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
           } else {
             delete slot.controlled;
             delete slot.controlToken;
+            if (slot.idleAt !== undefined) slot.idleAt = Date.now();
           }
         }
       }
@@ -926,6 +975,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 400);
   }
 });
@@ -972,6 +1022,7 @@ app.post("/computers/:id/terminal", async (c) => {
       return c.json({ error: "screen control is not active" }, 409);
     }
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message }, 400);
   }
 });
@@ -1016,6 +1067,7 @@ app.post("/computers/:id/input", async (c) => {
     return c.json({ ok: true, leaseId: body.leaseId ?? null });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ ok: false, error: message }, 500);
   }
 });
@@ -1104,35 +1156,61 @@ app.delete("/computers/:id/screen", async (c) => {
     )
       return c.json({ error: "computer not found" }, 404);
     const message = error instanceof Error ? error.message : String(error);
+    logRequestFailure(error);
     return c.json({ error: message || "computer screen failed to stop" }, 500);
   }
 });
+
+const KILL_WAIT_ATTEMPTS = 30;
+const KILL_WAIT_MS = 1_000;
+
+/** A container too starved to exit when asked is killed, so a stop always ends it. */
+async function stopOrKill(container: Docker.Container): Promise<void> {
+  try {
+    await container.stop();
+  } catch (error) {
+    await container.kill().catch(() => undefined);
+    for (let attempt = 0; attempt < KILL_WAIT_ATTEMPTS; attempt += 1) {
+      if (!(await container.inspect()).State.Running) return;
+      await new Promise((resolve) => setTimeout(resolve, KILL_WAIT_MS));
+    }
+    throw error;
+  }
+}
 
 app.post("/computers/:id/stop", async (c) => {
   const id = c.req.param("id");
   const { botId, spaceId } = identityHeaders(c);
   try {
     const { container } = await managedContainer(id, botId, spaceId);
-    await withComputerScreenLock(id, async () => {
-      const info = await container.inspect();
-      if (info.State.Running) {
-        try {
-          // Every profile on the home volume, not only screens still held in memory.
-          const checkpoint = await runContainerCommand(container, [
-            "bash",
-            "-c",
-            quiesceBrowserProfilesCommand(),
-          ]);
-          if (checkpoint.code !== 0)
-            throw new Error(checkpoint.stderr || "bot browsers failed to stop");
-        } finally {
-          // Failed profiles remain on the durable home for recovery after restart.
-          await container.stop();
-          clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
-        }
-      }
+    // The caller gave up on what is running: the computer may be unable to run the checkpoint.
+    const discardUnsaved = c.req.header("x-rakazo-discard-unsaved") === "1";
+    if (discardUnsaved) {
+      // A screen command on a stuck computer can hold the screen lock forever, so this stop
+      // does not wait for it. Stopping the container ends that command and frees the lock.
+      if ((await container.inspect()).State.Running) await stopOrKill(container);
       clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
-    });
+    } else
+      await withComputerScreenLock(id, async () => {
+        const info = await container.inspect();
+        if (info.State.Running) {
+          try {
+            // Every profile on the home volume, not only screens still held in memory.
+            const checkpoint = await runContainerCommand(container, [
+              "bash",
+              "-c",
+              quiesceBrowserProfilesCommand(),
+            ]);
+            if (checkpoint.code !== 0)
+              throw new Error(checkpoint.stderr || "bot browsers failed to stop");
+          } finally {
+            // Failed profiles remain on the durable home for recovery after restart.
+            await stopOrKill(container);
+            clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+          }
+        }
+        clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+      });
     if (botId && screenNetworkMode !== "internal") {
       await reclaimComputerNetwork(container, botId).catch((error) => {
         getLogger().error("computer network reclaim failed", error);
@@ -1144,6 +1222,7 @@ app.post("/computers/:id/stop", async (c) => {
       return c.json({ error: "invalid computer identity" }, 403);
     if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404)
       return c.json({ error: "computer not found" }, 404);
+    logRequestFailure(error);
     return c.json({ error: "computer failed to stop" }, 500);
   }
 });
@@ -1172,6 +1251,7 @@ app.delete("/computers/:id", async (c) => {
       return c.json({ error: "invalid computer identity" }, 403);
     if ((error as { statusCode?: number })?.statusCode === 404)
       return c.json({ error: "computer not found" }, 404);
+    logRequestFailure(error);
     return c.json({ error: "computer failed to delete" }, 500);
   }
 });

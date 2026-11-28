@@ -1,69 +1,118 @@
-import { useNavigation, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { ph } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
+import { useTimeout } from "@rakazo/chat-ui/hooks";
+import { useIsFocused, useNavigation, usePreventRemove } from "expo-router";
+import { StackActions } from "expo-router/react-navigation";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { Image, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { GlassIconButton } from "../components/glass-icon-button";
-import { NativeSymbol } from "../components/native-symbol";
-import { useI18n } from "../lib/i18n";
+import { GlassIconButton } from "../components/native/glass-icon-button";
+import { NativeSymbol } from "../components/native/native-symbol";
+import type { MobileBot } from "../lib/api/mobile-types";
 import {
   cancelIncomingShare,
+  chooseIncomingShareThread,
   getIncomingShare,
   subscribeIncomingShare,
-} from "../lib/incoming-share";
-import type { MobileBot } from "../lib/mobile-types";
-import { useMobileTokens } from "../lib/native";
-import { sharePreview } from "../lib/share-preview";
+} from "../lib/composer/incoming-share";
+import { sharePreview } from "../lib/composer/share-preview";
+import { useMobileTokens } from "../lib/native/native";
+import { recordMobileShareAction, reportMobileError } from "../lib/platform/monitoring";
 import { HomeSession } from "./index";
 
+type LeaveAttempt = {
+  action: "select" | "close" | "sign_in";
+  navigate: () => void;
+  releaseChoice?: () => void;
+};
+
+const TRANSITION_TIMEOUT_MS = 2_000;
+
 export default function ShareRoute() {
-  const router = useRouter();
   const navigation = useNavigation();
+  const focused = useIsFocused();
   const share = useSyncExternalStore(subscribeIncomingShare, getIncomingShare);
-  const selected = useRef(false);
-  const closing = useRef(false);
+  const leaving = useRef(false);
+  const [attempt, setAttempt] = useState<LeaveAttempt | null>(null);
   const tokens = useMobileTokens();
   const insets = useSafeAreaInsets();
-  const { t } = useI18n();
-  const close = useCallback(() => {
-    closing.current = true;
-    cancelIncomingShare();
-    router.dismissTo("/");
-  }, [router]);
-
-  useEffect(
-    () =>
-      navigation.addListener("beforeRemove", (event) => {
-        const payload = event.data.action.payload;
-        // Authentication temporarily replaces the picker; sign-in returns here with the share.
-        if (payload && "name" in payload && payload.name === "sign-in") return;
-        if (selected.current || closing.current) return;
-        event.preventDefault();
-        close();
-      }),
-    [navigation, close],
-  );
+  const { t } = useLingui();
+  const allowRemoval = usePreventRemove(!attempt, ({ data, repeat }) => {
+    const payload = data.action.payload;
+    // Authentication temporarily replaces the picker; sign-in returns here with the share.
+    if (payload && "name" in payload && payload.name === "sign-in") {
+      leave({ action: "sign_in", navigate: repeat });
+      return;
+    }
+    close();
+  });
+  const leave = (next: LeaveAttempt) => {
+    if (leaving.current) return;
+    leaving.current = true;
+    setAttempt(next);
+    allowRemoval();
+  };
+  // The prevention registry is React state too: same-tick navigation still sees the guard.
   useEffect(() => {
-    if (!share && !selected.current && !closing.current) close();
-  }, [share, close]);
-
-  const open = useCallback(
-    (bot: Pick<MobileBot, "id" | "name">) => {
-      // Removal must preserve the share for thread.tsx to claim it.
-      if (!getIncomingShare()) return;
-      selected.current = true;
-      navigation.dispatch({
-        type: "RESET",
-        payload: {
-          index: 1,
-          routes: [
-            { name: "index" },
-            { name: "thread", params: { botId: bot.id, name: bot.name } },
-          ],
-        },
+    if (!attempt) return;
+    recordMobileShareAction(attempt.action);
+    attempt.navigate();
+  }, [attempt]);
+  useTimeout(
+    () => {
+      // The picker can still be mounted when the destination already owns focus.
+      if (!attempt || !navigation.isFocused()) return;
+      attempt.releaseChoice?.();
+      leaving.current = false;
+      setAttempt(null);
+      reportMobileError(new Error("Share picker navigation did not complete"), "mobile.share", {
+        screen: "share",
+        action: attempt.action,
       });
     },
-    [navigation],
+    attempt && focused ? TRANSITION_TIMEOUT_MS : null,
+    attempt,
   );
+  const close = () => {
+    if (leaving.current) return;
+    cancelIncomingShare();
+    leave({
+      action: "close",
+      navigate: () => {
+        const stack = navigation.getState();
+        if (!stack) return;
+        // Dismiss just this picker. A screen underneath may have an unsaved draft.
+        const action = stack.index > 0 ? StackActions.pop() : StackActions.replace("index");
+        navigation.dispatch({ ...action, target: stack.key });
+      },
+    });
+  };
+  const closeOnce = useEffectEvent(close);
+
+  useEffect(() => {
+    if (!share && focused) closeOnce();
+  }, [share, focused]);
+
+  const open = (bot: Pick<MobileBot, "id" | "name">) => {
+    if (leaving.current) return;
+    const releaseChoice = chooseIncomingShareThread(bot.id);
+    if (!releaseChoice) return;
+    leave({
+      action: "select",
+      releaseChoice,
+      navigate: () => {
+        const stack = navigation.getState();
+        if (!stack) return;
+        const previous = stack.routes[stack.index - 1];
+        const params = previous?.params;
+        const action =
+          previous?.name === "thread" && params && "botId" in params && params.botId === bot.id
+            ? StackActions.pop()
+            : StackActions.replace("thread", { botId: bot.id, name: bot.name });
+        navigation.dispatch({ ...action, target: stack.key });
+      },
+    });
+  };
   const preview = share ? sharePreview(share) : null;
 
   return (
@@ -85,7 +134,7 @@ export default function ShareRoute() {
       >
         <GlassIconButton
           testID="share-close"
-          accessibilityLabel={t("Close")}
+          accessibilityLabel={t`Close`}
           ios="xmark"
           android="close"
           size={44}
@@ -97,7 +146,7 @@ export default function ShareRoute() {
           accessibilityRole="header"
           style={{ fontSize: 20, fontWeight: "600", color: tokens.foreground }}
         >
-          {t("Share to")}
+          {t`Share to`}
         </Text>
       </View>
       {preview ? (
@@ -135,7 +184,7 @@ export default function ShareRoute() {
                 numberOfLines={1}
                 style={{ flex: 1, fontSize: 15, color: tokens.mutedForeground }}
               >
-                {preview.fileName ?? t("{count} files", { count: preview.fileCount })}
+                {preview.fileName ?? t`${ph({ count: preview.fileCount })} files`}
               </Text>
             </View>
           ) : null}

@@ -1,10 +1,11 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 /**
- * The api container gets an explicit environment allowlist instead of the whole
+ * The api and worker containers get an explicit environment allowlist instead of the whole
  * `.env`, so a process (and every command it spawns) only sees the settings it reads. These
  * tests derive what each process reads from its source and fail when a compose file forgets a
  * key it needs, or passes one it does not.
@@ -19,7 +20,7 @@ interface ComposeService {
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const composeDir = path.join(repoRoot, "infra/compose");
 
-/** Server packages the api loads. UI and test-only packages are not scanned. */
+/** Server packages the api and worker both load. UI and test-only packages are not scanned. */
 const SHARED_SOURCES = [
   "packages/adapter-kit/src",
   "packages/adapters/src",
@@ -33,28 +34,53 @@ const SHARED_SOURCES = [
 
 const SOURCES = {
   api: ["apps/api/src", ...SHARED_SOURCES],
+  worker: ["apps/worker/src", ...SHARED_SOURCES],
 } as const;
 
-const KUBERNETES_SANDBOX = "SANDBOX_PROVIDER=kubernetes runs the api in a cluster, not Compose";
+const KUBERNETES_SANDBOX =
+  "SANDBOX_PROVIDER=kubernetes runs the api and worker in a cluster, not Compose";
 
-/** Read by code but never passed to the api container, with the reason. */
+/** Read by code but never passed to the api or worker containers, with the reason. */
+const LOCAL_VM = "Mac VM computers, which only the desktop app's native stack runs";
+const PROTECTED_BROWSER_HOST =
+  "the protected sign-in launcher uses host paths and runs on the container engine host";
 const NOT_PASSED: Record<string, string> = {
   VITEST: "set by the test runner",
   OWNER_EMAIL: "bootstrap-owner CLI input, passed on its own command line",
   OWNER_PASSWORD: "bootstrap-owner CLI input, passed on its own command line",
+  DEMO_ACCOUNT_EMAIL: "publishes a shared login; only throwaway pull request previews set it",
+  DEMO_ACCOUNT_PASSWORD: "publishes a shared login; only throwaway pull request previews set it",
   PM2_HOME: "restart-supervisor detection for PM2 hosts; Compose restarts containers",
   INVOCATION_ID: "restart-supervisor detection for systemd hosts; Compose restarts containers",
   RAKAZO_ALLOW_DEV_SECRETS: "development-only escape hatch for placeholder secrets",
+  RAKAZO_CLAUDE_CODE_SETUP_TOKEN:
+    "the Claude Code CLI runs only from a source checkout; the images do not include it",
   EMAIL_EMULATOR: "ignored when NODE_ENV=production",
+  BILLING_EMULATOR: "ignored when NODE_ENV=production",
+  NODE_USE_ENV_PROXY:
+    "Node's own proxy switch, read to match it; Compose sends proxied traffic through HTTP_PROXY",
+  NODE_OPTIONS: "Node's own startup flags, read to match its proxy switch; never set by Compose",
+  NODE_TLS_REJECT_UNAUTHORIZED:
+    "Node's own switch, read so a hostname CONNECT stays off while verification is disabled",
   AWS_KMS_PROFILE: "for maintainer laptops; servers use AWS_KMS_ACCESS_KEY_ID and its secret",
   GIT_SHA: "baked into the image at build time; a pass-through entry would unset it",
+  SHELL: "host shell for the desktop computer, which only the Electron app runs",
   CLOUDFLARE_ACCOUNT_ID: "written into Pi's environment from stored gateway settings",
   CLOUDFLARE_GATEWAY_ID: "written into Pi's environment from stored gateway settings",
   COMPOSE_PROJECT_NAME: "read by the updater sidecar, which has its own environment",
   RAKAZO_COMPOSE_PROJECT_NAME: "read by the updater sidecar, which has its own environment",
+  RAKAZO_COMPUTER_PROXY_CONFIG: "built by the API and passed only to the computer prepare command",
   RAKAZO_IMAGE_TAG: "read by deployment tooling and the updater sidecar, not app processes",
   RAKAZO_DEPLOYED_MIGRATIONS: "passed only to the migration CLI by the production deploy script",
   RAKAZO_IMAGE_TAG_PREVIOUS: "read by the updater sidecar, which has its own environment",
+  RAKAZO_DB_PACKAGE_DIR: "passed only to the migration CLI by the desktop app's native stack",
+  RAKAZO_ENV_FILE: "set by the desktop app's native stack so no stray .env is read",
+  PROTECTED_BROWSER_IMAGE: PROTECTED_BROWSER_HOST,
+  PROTECTED_BROWSER_SECCOMP_PROFILE: PROTECTED_BROWSER_HOST,
+  LOCAL_VM_CLI: LOCAL_VM,
+  LOCAL_VM_COMPUTER_IMAGE: LOCAL_VM,
+  LOCAL_VM_CPUS: LOCAL_VM,
+  LOCAL_VM_MEMORY: LOCAL_VM,
   KUBERNETES_SANDBOX_COMPUTER_IMAGE: KUBERNETES_SANDBOX,
   KUBERNETES_SANDBOX_HOME_CLAIM: KUBERNETES_SANDBOX,
   KUBERNETES_SANDBOX_HOME_COLOCATE_LABELS: KUBERNETES_SANDBOX,
@@ -70,11 +96,12 @@ const NOT_PASSED: Record<string, string> = {
 
 /**
  * Shared-package reads a process must not receive. Only the API signs sessions and talks to
- * the identity provider. Only the migrate container
- * gets the owner database login, so the API holds none that bypasses row-level security.
+ * the identity provider, so the worker resolves no auth secret. Only the migrate container
+ * gets the owner database login, so neither process holds one that bypasses row-level security.
  */
 const DENIED = {
   api: ["DATABASE_MIGRATION_URL"],
+  worker: ["BETTER_AUTH_SECRET", "DATABASE_MIGRATION_URL"],
 } as const;
 
 /** Reads a source scan cannot see: names held in constants or read by third-party SDKs. */
@@ -82,6 +109,7 @@ const INDIRECT = {
   shared: [
     // core/secrets-guard.ts resolves these by name.
     "SANDBOX_SUPERVISOR_TOKEN",
+    "MEETING_SIGNING_KEY",
     // pi-local-provider.ts reads these through a small helper.
     "RAKAZO_LOCAL_CONTEXT_WINDOW",
     "RAKAZO_LOCAL_MAX_TOKENS",
@@ -106,6 +134,7 @@ const INDIRECT = {
     // core/secrets-guard.ts resolves these by name.
     "SCREEN_PROXY_SECRET",
   ],
+  worker: [],
 } as const;
 
 const ENV_NAME = "[A-Z][A-Z0-9_]+";
@@ -131,8 +160,35 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+type EnvRegistry = Record<string, { env?: Record<string, { name?: string }> }>;
+
+async function registryEnv(file: string, exportName: string): Promise<string[]> {
+  const module = (await import(pathToFileURL(path.join(repoRoot, file)).href)) as Record<
+    string,
+    EnvRegistry
+  >;
+  return Object.values(module[exportName] ?? {}).flatMap(({ env = {} }) =>
+    Object.values(env).flatMap((binding) => (binding.name ? [binding.name] : [])),
+  );
+}
+
+/**
+ * Computer providers and messaging platforms declare their settings as env bindings, read by
+ * name through their registries. Bindings that gather a prefix family have no single name.
+ */
+const REGISTRY_ENV = [
+  ...(await registryEnv(
+    "packages/adapters/src/computers/computer-providers.ts",
+    "computerProviders",
+  )),
+  ...(await registryEnv(
+    "packages/adapters/src/messaging/messaging-platforms.ts",
+    "messagingPlatforms",
+  )),
+];
+
 function scanEnvReads(dirs: readonly string[]): Set<string> {
-  const names = new Set<string>();
+  const names = new Set<string>(dirs.includes("packages/adapters/src") ? REGISTRY_ENV : []);
   for (const dir of dirs) {
     for (const file of sourceFiles(path.join(repoRoot, dir))) {
       const text = readFileSync(file, "utf8");
@@ -157,7 +213,7 @@ function piEnvKeys(): string[] {
   return names.map((match) => match[1] ?? "");
 }
 
-function expectedKeys(service: "api"): string[] {
+function expectedKeys(service: "api" | "worker"): string[] {
   const keys = new Set([
     ...scanEnvReads(SOURCES[service]),
     ...piEnvKeys(),
@@ -189,29 +245,34 @@ function stackEnvironment(files: string[], service: string): Record<string, unkn
   return Object.assign({}, ...files.map((file) => loadServices(file)[service]?.environment ?? {}));
 }
 
-describe("api environment allowlist", () => {
+describe("api and worker environment allowlists", () => {
   it("finds the reads it is meant to find", () => {
     const api = expectedKeys("api");
+    const worker = expectedKeys("worker");
     for (const key of ["DATABASE_URL", "ENCRYPTION_KEY", "OPENROUTER_API_KEY", "E2B_API_KEY"]) {
       expect(api).toContain(key);
+      expect(worker).toContain(key);
     }
     for (const key of ["BETTER_AUTH_SECRET", "OIDC_CLIENT_SECRET", "SCREEN_PROXY_SECRET"]) {
       expect(api).toContain(key);
+      expect(worker).not.toContain(key);
     }
     expect(api).toContain("OPENAI_API_KEY");
+    expect(worker).toContain("AWS_BEARER_TOKEN_BEDROCK");
+    expect(worker).toContain("GRAPHILE_WORKER_CONCURRENCY");
     expect(api).not.toContain("GRAPHILE_WORKER_CONCURRENCY");
   });
 
   it("only excludes settings the code still reads", () => {
-    const read = scanEnvReads([...SOURCES.api]);
+    const read = scanEnvReads([...SOURCES.api, ...SOURCES.worker]);
     expect(Object.keys(NOT_PASSED).filter((key) => !read.has(key))).toEqual([]);
-    expect([...DENIED.api].filter((key) => !read.has(key))).toEqual([]);
+    expect([...DENIED.api, ...DENIED.worker].filter((key) => !read.has(key))).toEqual([]);
   });
 
   it.each(STACKS.map((files) => [files.join(" + "), files] as const))(
     "%s passes each process exactly the settings it reads",
     (_name, files) => {
-      for (const service of ["api"] as const) {
+      for (const service of ["api", "worker"] as const) {
         for (const file of files) expect(loadServices(file)[service]?.env_file).toBeUndefined();
         const keys = Object.keys(stackEnvironment(files, service)).sort();
         expect({ service, keys }).toEqual({ service, keys: expectedKeys(service) });
@@ -220,8 +281,19 @@ describe("api environment allowlist", () => {
   );
 
   it.each(STACKS.map((files) => [files.join(" + "), files] as const))(
-    "%s keeps updater and database owner secrets out of the API",
+    "%s keeps auth and database owner secrets out of the worker and API",
     (_name, files) => {
+      const worker = stackEnvironment(files, "worker");
+      for (const key of [
+        "BETTER_AUTH_SECRET",
+        "OIDC_CLIENT_SECRET",
+        "SCREEN_PROXY_SECRET",
+        "RAKAZO_UPDATER_TOKEN",
+        "STRIPE_SECRET_KEY",
+        "POSTGRES_PASSWORD",
+      ]) {
+        expect(worker).not.toHaveProperty(key);
+      }
       expect(stackEnvironment(files, "api")).not.toHaveProperty("RAKAZO_UPDATER_TOKEN");
       // The database password reaches both processes only inside DATABASE_URL.
       expect(stackEnvironment(files, "api")).not.toHaveProperty("POSTGRES_PASSWORD");
@@ -243,7 +315,7 @@ describe("api environment allowlist", () => {
         (match) => match[1] ?? "",
       );
       expect(baked).toContain("GIT_SHA");
-      for (const service of ["api"]) {
+      for (const service of ["api", "worker"]) {
         const environment = stackEnvironment(files, service);
         for (const key of baked) {
           if (key in environment)
@@ -252,4 +324,37 @@ describe("api environment allowlist", () => {
       }
     },
   );
+});
+
+describe("supervisor environment", () => {
+  /** SANDBOX_* settings the supervisor reads for computers, found in its computer spec. */
+  const NOT_OPERATOR_SETTINGS = new Set(["SANDBOX_SCREEN_HOST"]);
+  const supervisorSettings = [
+    ...new Set(
+      readFileSync(
+        path.join(repoRoot, "infra/sandboxes/supervisor/src/computer-spec.ts"),
+        "utf8",
+      ).match(/\bSANDBOX_[A-Z0-9_]+/g),
+    ),
+  ]
+    .filter((name) => !NOT_OPERATOR_SETTINGS.has(name))
+    .sort();
+
+  it("finds the settings it is meant to find", () => {
+    expect(supervisorSettings).toContain("SANDBOX_TEAM_SCREEN_LIMIT");
+    expect(supervisorSettings).toContain("SANDBOX_MAX_COMPUTERS_PER_SPACE");
+  });
+
+  it.each(
+    [
+      ["docker-compose.images.yml"],
+      ["docker-compose.yml"],
+      ["docker-compose.prod.yml", "docker-compose.prod.docker.yml"],
+    ].map((files) => [files.join(" + "), files] as const),
+  )("%s passes the supervisor every setting it reads", (_name, files) => {
+    const environment = stackEnvironment(files, "supervisor");
+    expect(Object.keys(environment).length).toBeGreaterThan(0);
+    const missing = supervisorSettings.filter((name) => !(name in environment));
+    expect(missing).toEqual([]);
+  });
 });

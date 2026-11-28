@@ -1,5 +1,6 @@
 import { messageBot } from "@rakazo/adapters";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { JobPublisher } from "@rakazo/adapter-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleDaemonTeam } from "./daemon-team.js";
 
@@ -10,7 +11,7 @@ vi.mock("@rakazo/adapters", () => ({
 
 const push = vi.fn();
 const events = { append: vi.fn(), notify: vi.fn() } as unknown as ThreadEvents;
-const jobs = { enqueue: vi.fn(), cancel: vi.fn(), close: vi.fn() };
+const jobs = { enqueue: vi.fn(), cancel: vi.fn(), close: vi.fn() } as unknown as JobPublisher;
 
 const run = {
   id: "run",

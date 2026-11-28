@@ -1,12 +1,11 @@
-import { ORPCError } from "@orpc/server";
-import type { UsageOperationKind } from "@rakazo/adapter-kit";
-import { resolveBotWorkspacePath } from "@rakazo/adapters";
-import type { ExportManifest } from "@rakazo/contracts";
+import { planLimitsReader, readMemberPlanLimits, resolveBotWorkspacePath } from "@rakazo/adapters";
+import type { ExportManifest, UsageRecord } from "@rakazo/contracts";
 import { attachmentMaxBytes, resolveBotAvatarSet } from "@rakazo/contracts";
-import { AttachmentValidationError } from "@rakazo/core";
+import { AttachmentValidationError, ClientError } from "@rakazo/core";
 import { IsolationError, LISTED_ARTIFACT, parseComputerMode } from "@rakazo/db";
+import { requireIdentityConfirmation } from "../auth/identity-confirmation.js";
+import { MEDIA_OPERATION_KINDS, readUsageBreakdown } from "../billing/usage-breakdown.js";
 import {
-  ArtifactListCursorError,
   createOwnedArtifact,
   deleteArtifactFamily,
   getOwnedArtifact,
@@ -14,17 +13,16 @@ import {
   getSpaceArtifactById,
   listArtifactVersions,
   listSpaceArtifacts,
-} from "../artifacts.js";
-import { requireIdentityConfirmation } from "../identity-confirmation.js";
-import { listSpaceRuns } from "../runs.js";
-import { querySpaceSearch } from "../search.js";
-import { loadAllMessages } from "../thread-message-pages.js";
+} from "../content/artifacts.js";
+import { querySpaceSearch } from "../content/search.js";
+import { listSpaceRuns } from "../threads/runs.js";
+import { loadAllMessages } from "../threads/thread-message-pages.js";
 import type { RouterContext } from "./context.js";
 
 const EXPORT_MESSAGE_PAGE_SIZE = 500;
 
 export function contentRoutes(ctx: RouterContext) {
-  const { deps, repos, favicons, groupRepos, authed } = ctx;
+  const { deps, repos, favicons, groupRepos, authed, refreshExpiredCredential } = ctx;
   return {
     artifacts: {
       list: authed.artifacts.list.handler(async ({ context, input }) => {
@@ -52,14 +50,7 @@ export function contentRoutes(ctx: RouterContext) {
       }),
       listSpace: authed.artifacts.listSpace.handler(async ({ context, input }) => {
         if (input.botId) await repos.getBot(context.actor, input.botId);
-        try {
-          return await listSpaceArtifacts(deps, context.actor, input);
-        } catch (error) {
-          if (error instanceof ArtifactListCursorError) {
-            throw new ORPCError("BAD_REQUEST", { message: error.message });
-          }
-          throw error;
-        }
+        return listSpaceArtifacts(deps, context.actor, input);
       }),
       listVersions: authed.artifacts.listVersions.handler(async ({ context, input }) => {
         return listArtifactVersions(deps, context.actor, input);
@@ -77,7 +68,7 @@ export function contentRoutes(ctx: RouterContext) {
           );
         } catch (error) {
           if (error instanceof AttachmentValidationError) {
-            throw new ORPCError("BAD_REQUEST", { message: error.message });
+            throw new ClientError("BAD_REQUEST", error.message);
           }
           throw error;
         }
@@ -114,7 +105,11 @@ export function contentRoutes(ctx: RouterContext) {
     usage: {
       list: authed.usage.list.handler(async ({ context }) => {
         const rows = await deps.prisma.usageRecord.findMany({
-          where: { spaceId: context.actor.spaceId, userId: context.actor.userId },
+          where: {
+            spaceId: context.actor.spaceId,
+            userId: context.actor.userId,
+            fundingSource: "customer",
+          },
           orderBy: { createdAt: "desc" },
           take: 100,
         });
@@ -137,14 +132,27 @@ export function contentRoutes(ctx: RouterContext) {
           usageSource: row.usageSource,
           callId: row.callId,
           operationId: row.operationId,
-          operationKind: row.operationKind as UsageOperationKind,
+          operationKind: row.operationKind as UsageRecord["operationKind"],
           parentRunId: row.parentRunId,
           agentId: row.agentId,
           createdAt: row.createdAt.toISOString(),
         }));
       }),
+      limits: authed.usage.limits.handler(({ context }) =>
+        readMemberPlanLimits(
+          deps.prisma,
+          deps.secrets,
+          context.actor.userId,
+          deps.planLimits ?? planLimitsReader,
+          (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
+        ),
+      ),
       summary: authed.usage.summary.handler(async ({ context }) => {
-        const where = { spaceId: context.actor.spaceId, userId: context.actor.userId };
+        const where = {
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          fundingSource: "customer",
+        };
         const sums = {
           inputTokens: true,
           outputTokens: true,
@@ -152,7 +160,7 @@ export function contentRoutes(ctx: RouterContext) {
           costUsd: true,
         } as const;
         const counts = { _all: true, ...sums } as const;
-        const [result, modelGroups, runGroups] = await Promise.all([
+        const [result, modelGroups, runGroups, mediaGroups] = await Promise.all([
           deps.prisma.usageRecord.aggregate({ where, _sum: sums, _count: counts }),
           deps.prisma.usageRecord.groupBy({
             by: ["provider", "model"],
@@ -161,16 +169,32 @@ export function contentRoutes(ctx: RouterContext) {
             _count: counts,
           }),
           deps.prisma.usageRecord.groupBy({ by: ["runId", "parentRunId"], where }),
+          deps.prisma.usageRecord.groupBy({
+            by: ["provider", "model"],
+            where: { ...where, operationKind: { in: MEDIA_OPERATION_KINDS } },
+            _count: { _all: true },
+          }),
         ]);
+        const mediaCalls = (group?: { provider: string; model: string }) =>
+          mediaGroups
+            .filter(
+              (row) => !group || (row.provider === group.provider && row.model === group.model),
+            )
+            .reduce((total, row) => total + row._count._all, 0);
         const runs = new Set(runGroups.map((row) => row.parentRunId ?? row.runId).filter(Boolean))
           .size;
         // A total that skips rows without a count would understate spend, so it reads as unknown.
-        const completeSums = (group: {
-          _sum: Record<keyof typeof sums, number | null>;
-          _count: Record<keyof typeof counts, number>;
-        }) => {
+        const completeSums = (
+          group: {
+            _sum: Record<keyof typeof sums, number | null>;
+            _count: Record<keyof typeof counts, number>;
+          },
+          media: number,
+        ) => {
           const complete = (field: keyof typeof sums) =>
-            group._count[field] === group._count._all ? (group._sum[field] ?? 0) : null;
+            group._count[field] + (field === "costUsd" ? 0 : media) === group._count._all
+              ? (group._sum[field] ?? 0)
+              : null;
           return {
             inputTokens: complete("inputTokens"),
             outputTokens: complete("outputTokens"),
@@ -180,19 +204,22 @@ export function contentRoutes(ctx: RouterContext) {
           };
         };
         return {
-          ...completeSums(result),
+          ...completeSums(result, mediaCalls()),
           runs,
           models: modelGroups
             .map((group) => ({
               provider: group.provider,
               model: group.model,
-              ...completeSums(group),
+              ...completeSums(group, mediaCalls(group)),
             }))
             .sort(
               (a, b) => (b.totalTokens ?? 0) - (a.totalTokens ?? 0) || b.modelCalls - a.modelCalls,
             ),
         };
       }),
+      breakdown: authed.usage.breakdown.handler(({ context, input }) =>
+        readUsageBreakdown(deps.prisma, context.actor, input),
+      ),
     },
     export: {
       bot: authed.export.bot.handler(async ({ context, input }) => {
@@ -256,7 +283,7 @@ export function contentRoutes(ctx: RouterContext) {
     },
     search: {
       query: authed.search.query.handler(async ({ context, input }) => ({
-        hits: await querySpaceSearch(deps.prisma, context.actor, input.q),
+        hits: await querySpaceSearch(deps.prisma, context.actor, input.q, context.signal),
       })),
     },
     links: {
@@ -264,7 +291,7 @@ export function contentRoutes(ctx: RouterContext) {
     },
     runs: {
       list: authed.runs.list.handler(async ({ context, input }) => ({
-        runs: await listSpaceRuns(deps.prisma, context.actor, input.filter),
+        runs: await listSpaceRuns(deps.prisma, context.actor, input.filter, input.status),
       })),
     },
   };

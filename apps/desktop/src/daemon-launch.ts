@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { secureHttpOrigin } from "@rakazo/contracts/network-host";
-import { readDeviceConsent } from "./user-device.js";
+import { readDeviceConsent } from "./main/auth/user-device.js";
 
 export interface DaemonConfig {
   server: string;
