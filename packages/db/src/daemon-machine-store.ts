@@ -260,6 +260,91 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         return true;
       });
     },
+    async holdConnectionForGrace(machineId: string, connectionId: string, graceMs: number) {
+      if (!connectionId || !Number.isSafeInteger(graceMs) || graceMs <= 0) return false;
+      return prisma.$transaction(async (tx) => {
+        const rows = await tx.$queryRaw<
+          Array<{ id: string }>
+        >`UPDATE daemon_machines m SET "leaseExpiresAt" = clock_timestamp() + ${graceMs} * interval '1 millisecond' WHERE m.id = ${machineId} AND m."revokedAt" IS NULL AND m."connectionId" = ${connectionId} AND ${validSession} RETURNING m.id`;
+        if (rows.length !== 1) return false;
+        await extendMachineBarriers(tx, machineId);
+        return true;
+      });
+    },
+    async reattachConnection(
+      machineId: string,
+      previousConnectionId: string,
+      newConnectionId: string,
+      leaseMs: number,
+      keepTurnIds: string[],
+    ) {
+      if (!newConnectionId || !Number.isSafeInteger(leaseMs) || leaseMs <= 0)
+        throw new Error("Invalid daemon connection lease");
+      return prisma.$transaction(async (tx) => {
+        const rows = await tx.$queryRaw<
+          Array<{ connectionId: string | null }>
+        >`SELECT m."connectionId" FROM daemon_machines m WHERE m.id = ${machineId} AND m."revokedAt" IS NULL AND ${validSession} AND (m."connectionId" = ${previousConnectionId} OR m."connectionId" IS NULL OR m."leaseExpiresAt" <= clock_timestamp()) FOR UPDATE`;
+        if (!rows.length) return null;
+        const previous = rows[0]?.connectionId;
+        const keepSet = new Set(keepTurnIds);
+        const existingTurns = previous
+          ? await tx.daemonCommand.findMany({
+              where: {
+                machineId,
+                connectionId: previous,
+                type: "turn",
+                status: { in: ["sending", "acknowledged"] },
+              },
+              select: { turnId: true },
+            })
+          : [];
+        const droppedTurnIds: string[] = [];
+        const keptTurnIds: string[] = [];
+        for (const row of existingTurns) {
+          if (previous === previousConnectionId && keepSet.has(row.turnId)) {
+            keptTurnIds.push(row.turnId);
+          } else {
+            droppedTurnIds.push(row.turnId);
+          }
+        }
+        if (previous && keptTurnIds.length) {
+          await tx.daemonCommand.updateMany({
+            where: {
+              machineId,
+              connectionId: previous,
+              turnId: { in: keptTurnIds },
+              status: { in: ["sending", "acknowledged"] },
+            },
+            data: { connectionId: newConnectionId },
+          });
+          await tx.daemonLiveAsk.updateMany({
+            where: {
+              machineId,
+              connectionId: previous,
+              turnId: { in: keptTurnIds },
+              answeredAt: null,
+            },
+            data: { connectionId: newConnectionId },
+          });
+        }
+        if (previous) {
+          await tx.daemonCommand.updateMany({
+            where: {
+              machineId,
+              connectionId: previous,
+              ...(keptTurnIds.length ? { turnId: { notIn: keptTurnIds } } : {}),
+              status: { in: ["sending", "acknowledged"] },
+            },
+            data: { status: "uncertain" },
+          });
+        }
+        await tx.$executeRaw`UPDATE daemon_machines SET "connectionId" = ${newConnectionId}, "leaseExpiresAt" = clock_timestamp() + ${leaseMs} * interval '1 millisecond' WHERE id = ${machineId}`;
+        if (keptTurnIds.length) {
+          await extendMachineBarriers(tx, machineId);
+        }
+        return droppedTurnIds;
+      });
+    },
     async releaseConnection(machineId: string, connectionId: string, expiredOnly = false) {
       return prisma.$transaction(async (tx) => {
         const rows = await tx.$queryRaw<

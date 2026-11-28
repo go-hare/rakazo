@@ -22,10 +22,16 @@ function token(userId = "user", sessionId = "session") {
 }
 
 describe("desktop daemon launch", () => {
-  it("points a packaged app at its platform executable and dev at the repo", () => {
+  it("points a packaged app at its platform executable and dev at the compiled Go binary", () => {
     expect(
-      daemonEntry({ appPath: "/app/apps/desktop", packaged: false, resourcesPath: "/r" }),
-    ).toBe(path.resolve("/app/apps/desktop", "..", "..", "daemon", "src", "main.ts"));
+      daemonEntry({
+        appPath: "/app/apps/desktop",
+        packaged: false,
+        resourcesPath: "/r",
+        platform: "darwin",
+        arch: "arm64",
+      }),
+    ).toBe(path.resolve("/app/apps/desktop", "build", "daemon", "rakazo-daemon-darwin-arm64"));
     expect(
       daemonEntry({
         appPath: "/app",

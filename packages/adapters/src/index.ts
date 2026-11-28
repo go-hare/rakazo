@@ -73,8 +73,12 @@ export * from "./connector-registry.js";
 export * from "./createos-sandbox.js";
 export * from "./current-time.js";
 export * from "./cursor-cloud-agent.js";
-export type { MachineTurn } from "./daemon-machines-hub.js";
-export { createMachines } from "./daemon-machines-hub.js";
+export type { DaemonAgentId, DaemonMachineAgent, MachineTurn } from "./daemon-machines-hub.js";
+export {
+  createMachines,
+  isSupportedDaemonAgent,
+  SUPPORTED_DAEMON_AGENTS,
+} from "./daemon-machines-hub.js";
 export * from "./decision-models.js";
 export * from "./deployment-model.js";
 export * from "./desktop-sandbox.js";

@@ -657,7 +657,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     cloudAgent,
     userDevices: userDevicesOverride ?? userDevices,
     paymentWallet,
-    daemonRuns: createDaemonRunGateway(daemonMachines, prisma),
+    daemonRuns: createDaemonRunGateway(daemonMachines, prisma, events),
     shutdownSignal: shutdown.signal,
     now,
   });

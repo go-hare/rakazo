@@ -1,11 +1,19 @@
 import { t } from "@lingui/core/macro";
 import { readBoundedJsonResponse } from "@rakazo/core";
 
+export interface DaemonMachineAgent {
+  id: string;
+  command?: string;
+  version?: string;
+  model?: string;
+}
+
 export interface DaemonMachine {
   id: string;
   name: string;
   online: boolean;
   cwd: string;
+  agents?: DaemonMachineAgent[];
 }
 
 export interface DaemonPin {
@@ -23,10 +31,10 @@ export async function listDaemonMachines(): Promise<{
     signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new Error(t`Could not load`);
-  const body = await readBoundedJsonResponse<{ machines?: DaemonMachine[]; pins?: Record<string, DaemonPin> }>(
-    response,
-    64 * 1024,
-  );
+  const body = await readBoundedJsonResponse<{
+    machines?: DaemonMachine[];
+    pins?: Record<string, DaemonPin>;
+  }>(response, 64 * 1024);
   return { machines: body.machines ?? [], pins: body.pins ?? {} };
 }
 

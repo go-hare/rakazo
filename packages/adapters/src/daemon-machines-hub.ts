@@ -14,6 +14,57 @@ import { WebSocketServer } from "ws";
 
 const LEASE_MS = 30_000;
 const SCAN_MS = 1_000;
+const DISCONNECT_GRACE_MS = 60_000;
+
+export const SUPPORTED_DAEMON_AGENTS = [
+  "claude",
+  "codex",
+  "grok",
+  "cursor",
+  "opencode",
+  "copilot",
+  "hermes",
+  "pi",
+  "omp",
+  "kimi",
+  "kiro",
+  "codebuddy",
+  "codearts",
+  "deveco",
+  "openclaw",
+  "reasonix",
+  "dsh",
+  "antigravity",
+  "qoder",
+  "qoderclicn",
+  "traecli",
+  "qwen",
+  "qwenpaw",
+  "droid",
+  "amp",
+  "mcode",
+  "muse",
+  "dim",
+  "devin",
+  "zeroclaw",
+  "museapp",
+  "zcode",
+] as const;
+
+export type DaemonAgentId = (typeof SUPPORTED_DAEMON_AGENTS)[number];
+
+const SUPPORTED_DAEMON_AGENT_SET: ReadonlySet<string> = new Set(SUPPORTED_DAEMON_AGENTS);
+
+export function isSupportedDaemonAgent(value: unknown): value is DaemonAgentId {
+  return typeof value === "string" && SUPPORTED_DAEMON_AGENT_SET.has(value);
+}
+
+export interface DaemonMachineAgent {
+  id: string;
+  command?: string;
+  version?: string;
+  model?: string;
+}
 
 export interface MachineTurn {
   botId: string;
@@ -45,13 +96,32 @@ type Turn = {
   spaceId?: string;
   botId?: string;
 };
-type LiveMachine = { socket: WebSocket; connectionId: string; turns: Map<string, Turn> };
+type LiveMachine = {
+  socket: WebSocket;
+  connectionId: string;
+  turns: Map<string, Turn>;
+  agents: DaemonMachineAgent[];
+};
+type DisconnectedGrace = {
+  connectionId: string;
+  turns: Map<string, Turn>;
+  timer: ReturnType<typeof setTimeout>;
+  release: () => Promise<void>;
+};
 
 export interface MachineHub {
   store: Store;
   loginPage(callback: string, name: string): string;
   issue(name: string, userId: string, sessionId?: string): ReturnType<Store["issue"]>;
-  list(userId: string): Promise<Array<{ id: string; name: string; online: boolean; cwd: string }>>;
+  list(userId: string): Promise<
+    Array<{
+      id: string;
+      name: string;
+      online: boolean;
+      cwd: string;
+      agents?: DaemonMachineAgent[];
+    }>
+  >;
   pin(
     botId: string,
     machineId: string,
@@ -79,6 +149,7 @@ export function createMachines(
 ): MachineHub {
   const store = createDaemonMachineStore(prisma);
   const live = new Map<string, LiveMachine>();
+  const gracefulDisconnects = new Map<string, DisconnectedGrace>();
   const server = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
   const report = (error: unknown) => getLogger().error("daemon machine", error);
   const failing = new Map<string, Map<string, Promise<void>>>();
@@ -158,12 +229,44 @@ export function createMachines(
     const awaitingAck = new Map<string, number>();
     const helloTimeout = setTimeout(() => client.terminate(), 10_000);
     helloTimeout.unref();
-    const release = () =>
+    const releaseNow = () =>
       runAsSystem("release a daemon connection and recover its turns", async () => {
         if (!active) return;
         active = false;
         if (live.get(record.id)?.connectionId === connectionId) live.delete(record.id);
         await failTurns(record.id, await store.releaseConnection(record.id, connectionId));
+      });
+    const scheduleReleaseOrGrace = () =>
+      runAsSystem("hold or release a disconnected daemon connection", async () => {
+        if (!active) return;
+        if (live.get(record.id)?.connectionId === connectionId) live.delete(record.id);
+        const liveTurnEntries = [...turns.entries()].filter(([, t]) => !t.done);
+        if (!liveTurnEntries.length) {
+          await releaseNow();
+          return;
+        }
+        const held =
+          typeof store.holdConnectionForGrace === "function"
+            ? await store.holdConnectionForGrace(record.id, connectionId, DISCONNECT_GRACE_MS)
+            : false;
+        if (!held) {
+          await releaseNow();
+          return;
+        }
+        const preserved = new Map<string, Turn>(liveTurnEntries);
+        const graceTimer = setTimeout(() => {
+          const current = gracefulDisconnects.get(record.id);
+          if (current?.connectionId !== connectionId) return;
+          gracefulDisconnects.delete(record.id);
+          void releaseNow().catch(report);
+        }, DISCONNECT_GRACE_MS);
+        graceTimer.unref();
+        gracefulDisconnects.set(record.id, {
+          connectionId,
+          turns: preserved,
+          timer: graceTimer,
+          release: releaseNow,
+        });
       });
     const pump = () =>
       runAsSystem("dispatch commands to an authenticated daemon", async () => {
@@ -256,7 +359,32 @@ export function createMachines(
                 client.terminate();
                 return;
               }
-              const oldTurns = await store.acquireConnection(record.id, connectionId, LEASE_MS);
+              const reportedAgents = parseReportedAgents(frame.agents);
+              const reportedActiveTurnIds = parseStringList(frame.activeTurnIds);
+              const pendingGrace = gracefulDisconnects.get(record.id);
+              let oldTurns: string[] | null;
+              if (pendingGrace && typeof store.reattachConnection === "function") {
+                clearTimeout(pendingGrace.timer);
+                gracefulDisconnects.delete(record.id);
+                const keepTurnIds = reportedActiveTurnIds.filter((id) =>
+                  pendingGrace.turns.has(id),
+                );
+                oldTurns = await store.reattachConnection(
+                  record.id,
+                  pendingGrace.connectionId,
+                  connectionId,
+                  LEASE_MS,
+                  keepTurnIds,
+                );
+                if (oldTurns !== null && !closed) {
+                  for (const id of keepTurnIds) {
+                    const preserved = pendingGrace.turns.get(id);
+                    if (preserved) turns.set(id, preserved);
+                  }
+                }
+              } else {
+                oldTurns = await store.acquireConnection(record.id, connectionId, LEASE_MS);
+              }
               if (oldTurns === null || closed) {
                 client.terminate();
                 if (oldTurns !== null) await store.releaseConnection(record.id, connectionId);
@@ -266,7 +394,12 @@ export function createMachines(
               active = true;
               lastRenew = Date.now();
               client.send(JSON.stringify({ type: "lease_heartbeat" }));
-              live.set(record.id, { socket: client, connectionId, turns });
+              live.set(record.id, {
+                socket: client,
+                connectionId,
+                turns,
+                agents: reportedAgents,
+              });
               await failTurns(record.id, oldTurns);
               await pump();
               return;
@@ -288,7 +421,14 @@ export function createMachines(
             }
             const turnId = typeof frame.turnId === "string" ? frame.turnId : "";
             const turn = turns.get(turnId);
-            if (!turn || turn.done || frame.threadId !== turn.threadId) return;
+            if (!turn || turn.done || frame.threadId !== turn.threadId) {
+              // Idempotently acknowledge replayed done frames for already-settled turns
+              // so the daemon clears its durable outbox.
+              if (frame.type === "done" && turnId && client.readyState === 1) {
+                client.send(JSON.stringify({ type: "done_ack", turnId }));
+              }
+              return;
+            }
             if (frame.type === "delta" && typeof frame.text === "string") turn.text += frame.text;
             if (frame.type === "done") {
               turn.done = true;
@@ -308,6 +448,9 @@ export function createMachines(
             if (frame.type === "done") {
               await store.finishTurn(record.id, connectionId, turnId);
               turns.delete(turnId);
+              if (client.readyState === 1) {
+                client.send(JSON.stringify({ type: "done_ack", turnId }));
+              }
             }
           }),
         )
@@ -320,7 +463,7 @@ export function createMachines(
       closed = true;
       clearTimeout(helloTimeout);
       clearInterval(timer);
-      void sequence.then(release).catch(report);
+      void sequence.then(scheduleReleaseOrGrace).catch(report);
     });
     client.on("error", report);
   };
@@ -339,12 +482,16 @@ const result = await response.json(); if (result.callback) location.href = resul
     issue: (name, userId, sessionId) => store.issue(userId, name, sessionId),
     async list(userId) {
       const [machines, pins] = await Promise.all([store.list(userId), store.assignments(userId)]);
-      return machines.map((machine) => ({
-        id: machine.id,
-        name: machine.name,
-        online: !!machine.leaseExpiresAt && machine.leaseExpiresAt.getTime() > Date.now(),
-        cwd: pins.find((pin) => pin.machineId === machine.id)?.cwd ?? "",
-      }));
+      return machines.map((machine) => {
+        const agents = live.get(machine.id)?.agents;
+        return {
+          id: machine.id,
+          name: machine.name,
+          online: !!machine.leaseExpiresAt && machine.leaseExpiresAt.getTime() > Date.now(),
+          cwd: pins.find((pin) => pin.machineId === machine.id)?.cwd ?? "",
+          ...(agents?.length ? { agents } : {}),
+        };
+      });
     },
     pin: (botId, machineId, cwd, agent, userId) => store.pin(userId, botId, machineId, cwd, agent),
     unpin: (botId, userId) => store.unpin(userId, botId),
@@ -435,4 +582,31 @@ function parse(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function parseReportedAgents(value: unknown): DaemonMachineAgent[] {
+  if (!Array.isArray(value)) return [];
+  const agents: DaemonMachineAgent[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (agents.length >= 64) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    if (!isSupportedDaemonAgent(record.id) || seen.has(record.id)) continue;
+    seen.add(record.id);
+    agents.push({
+      id: record.id,
+      ...(typeof record.command === "string" && record.command ? { command: record.command } : {}),
+      ...(typeof record.version === "string" && record.version ? { version: record.version } : {}),
+      ...(typeof record.model === "string" && record.model ? { model: record.model } : {}),
+    });
+  }
+  return agents;
+}
+
+function parseStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string" && item.length > 0)
+    .slice(0, 256);
 }

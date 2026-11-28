@@ -1,0 +1,860 @@
+package rakazo
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/go-hare/rakazo/daemon/internal/probe"
+	"github.com/go-hare/rakazo/daemon/internal/selfexec"
+	"github.com/go-hare/rakazo/daemon/pkg/agent"
+)
+
+const (
+	teamActionTimeout = 45 * time.Second
+)
+
+type EmitFunc func(frame any)
+
+type activeTurn struct {
+	botID      string
+	threadID   string
+	turnID     string
+	agentKind  string
+	sessionKey string
+
+	cancel  context.CancelFunc
+	broker  *Broker
+	session *agent.Session
+
+	mu         sync.Mutex
+	settled    bool
+	unsentText strings.Builder
+	team       map[string]chan TeamToolResult
+}
+
+// Runner executes Rakazo turns using team's Go pkg/agent backends.
+//
+// Directories (cwd) are shared across bots on this machine — there is NO
+// repocache, NO git worktree creation, and NO exclusive cwd lock. Multiple bots
+// sharing the same cwd run concurrently and are isolated strictly by session
+// (botId + agent + threadId).
+type Runner struct {
+	logger   *slog.Logger
+	sessions *SessionStore
+	reports  *ReportQueue
+	warmPool *agent.WarmSessionPool
+
+	sinkMu sync.RWMutex
+	sink   EmitFunc
+
+	mu             sync.Mutex
+	byTurn         map[string]*activeTurn // turnID -> activeTurn
+	bySessionKey   map[string]*activeTurn // sessionKey -> currently running turn for that session
+	byThread       map[string]*activeTurn // threadID -> latest active turn (for steer fallback)
+	sessionLocks   map[string]*sync.Mutex // per-session mutex so two turns on the same (bot,agent,thread) serialize cleanly
+	sessionBrokers map[string]*Broker     // per-session persistent MCP broker so WarmSessionPool keeps a stable MCP config
+}
+
+func NewRunner(logger *slog.Logger, sessions *SessionStore) *Runner {
+	return NewRunnerWithReports(logger, sessions, NewReportQueue(""))
+}
+
+func NewRunnerWithReports(logger *slog.Logger, sessions *SessionStore, reports *ReportQueue) *Runner {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if sessions == nil {
+		sessions = NewSessionStore("")
+	}
+	if reports == nil {
+		reports = NewReportQueue("")
+	}
+	return &Runner{
+		logger:         logger,
+		sessions:       sessions,
+		reports:        reports,
+		warmPool:       agent.NewWarmSessionPoolFromEnv(logger),
+		byTurn:         make(map[string]*activeTurn),
+		bySessionKey:   make(map[string]*activeTurn),
+		byThread:       make(map[string]*activeTurn),
+		sessionLocks:   make(map[string]*sync.Mutex),
+		sessionBrokers: make(map[string]*Broker),
+	}
+}
+
+// SetSink swaps the active WebSocket frame emitter. Setting nil detaches the
+// transport during transient disconnects without cancelling running turns.
+// Attaching a non-nil sink immediately flushes any buffered text on active
+// turns and replays queued terminal reports.
+func (r *Runner) SetSink(emit EmitFunc) {
+	r.sinkMu.Lock()
+	r.sink = emit
+	r.sinkMu.Unlock()
+
+	if emit == nil {
+		return
+	}
+
+	r.mu.Lock()
+	active := make([]*activeTurn, 0, len(r.byTurn))
+	for _, t := range r.byTurn {
+		active = append(active, t)
+	}
+	r.mu.Unlock()
+
+	for _, t := range active {
+		t.mu.Lock()
+		if !t.settled && t.unsentText.Len() > 0 {
+			buffered := t.unsentText.String()
+			t.unsentText.Reset()
+			t.mu.Unlock()
+			emit(DeltaFrame{
+				Type:     "delta",
+				ThreadID: t.threadID,
+				TurnID:   t.turnID,
+				Text:     buffered,
+			})
+			continue
+		}
+		t.mu.Unlock()
+	}
+
+	if r.reports != nil {
+		r.reports.Flush(emit)
+	}
+}
+
+func (r *Runner) currentSink() EmitFunc {
+	r.sinkMu.RLock()
+	defer r.sinkMu.RUnlock()
+	return r.sink
+}
+
+func (r *Runner) emitFrame(fallback EmitFunc, frame any) bool {
+	if s := r.currentSink(); s != nil {
+		s(frame)
+		return true
+	}
+	if fallback != nil {
+		fallback(frame)
+		return true
+	}
+	return false
+}
+
+func (r *Runner) emitDelta(t *activeTurn, fallback EmitFunc, text, kind string) {
+	frame := DeltaFrame{
+		Type:     "delta",
+		ThreadID: t.threadID,
+		TurnID:   t.turnID,
+		Text:     text,
+		Kind:     kind,
+	}
+	if s := r.currentSink(); s != nil {
+		s(frame)
+		return
+	}
+	if fallback != nil {
+		fallback(frame)
+		return
+	}
+	if kind != "reasoning" {
+		t.mu.Lock()
+		t.unsentText.WriteString(text)
+		t.mu.Unlock()
+	}
+}
+
+// ActiveTurnIDs returns all currently running turn IDs plus any queued
+// unacknowledged terminal reports so the server preserves them on reconnect.
+func (r *Runner) ActiveTurnIDs() []string {
+	seen := make(map[string]struct{})
+	var ids []string
+
+	r.mu.Lock()
+	for id, t := range r.byTurn {
+		if !t.isSettled() {
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	r.mu.Unlock()
+
+	if r.reports != nil {
+		for _, id := range r.reports.PendingTurnIDs() {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+func (r *Runner) AckTurnReport(turnID string) {
+	if r.reports != nil {
+		r.reports.Ack(turnID)
+	}
+}
+
+func (r *Runner) Close() {
+	r.CancelAll()
+	if r.warmPool != nil {
+		r.warmPool.Close()
+	}
+	r.mu.Lock()
+	brokers := make([]*Broker, 0, len(r.sessionBrokers))
+	for key, b := range r.sessionBrokers {
+		delete(r.sessionBrokers, key)
+		brokers = append(brokers, b)
+	}
+	r.mu.Unlock()
+	for _, b := range brokers {
+		b.Close()
+	}
+}
+
+func (r *Runner) ensureSessionBroker(key string) (*Broker, error) {
+	r.mu.Lock()
+	if existing, ok := r.sessionBrokers[key]; ok {
+		r.mu.Unlock()
+		return existing, nil
+	}
+	r.mu.Unlock()
+
+	broker, err := OpenBroker(nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	if existing, ok := r.sessionBrokers[key]; ok {
+		r.mu.Unlock()
+		broker.Close()
+		return existing, nil
+	}
+	r.sessionBrokers[key] = broker
+	r.mu.Unlock()
+	return broker, nil
+}
+
+func (r *Runner) sessionMutex(key string) *sync.Mutex {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m, ok := r.sessionLocks[key]
+	if !ok {
+		m = &sync.Mutex{}
+		r.sessionLocks[key] = m
+	}
+	return m
+}
+
+// RunTurn launches one turn asynchronously for the given CloudFrame.
+func (r *Runner) RunTurn(parentCtx context.Context, frame *CloudFrame, emit EmitFunc) {
+	go r.runTurnSync(parentCtx, frame, emit)
+}
+
+func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit EmitFunc) {
+	sKey := SessionKey(frame.BotID, frame.Agent, frame.ThreadID)
+	sLock := r.sessionMutex(sKey)
+	sLock.Lock()
+	defer sLock.Unlock()
+
+	if parentCtx.Err() != nil {
+		return
+	}
+
+	turnCtx, cancel := context.WithCancel(parentCtx)
+	turn := &activeTurn{
+		botID:      frame.BotID,
+		threadID:   frame.ThreadID,
+		turnID:     frame.TurnID,
+		agentKind:  frame.Agent,
+		sessionKey: sKey,
+		cancel:     cancel,
+		team:       make(map[string]chan TeamToolResult),
+	}
+
+	r.registerTurn(turn)
+	defer func() {
+		cancel()
+		r.finishTurn(turn)
+	}()
+
+	// Verify shared working directory exists (never create worktrees or clone repos).
+	if info, err := os.Stat(frame.Cwd); err != nil || !info.IsDir() {
+		r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Working directory is unavailable: %s", frame.Cwd))
+		return
+	}
+
+	// Reuse a per-session persistent MCP broker so WarmSessionPool processes
+	// keep an identical MCP config across turns (warm_hit=true) while each turn
+	// binds its own ask/present/team callbacks and detaches cleanly on exit.
+	broker, err := r.ensureSessionBroker(sKey)
+	if err != nil {
+		r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to open MCP broker: %v", err))
+		return
+	}
+	broker.SetHandlers(
+		func(ask BrokerAsk) {
+			if turn.isSettled() {
+				return
+			}
+			r.emitFrame(emit, AskFrame{
+				Type:      "ask",
+				ThreadID:  turn.threadID,
+				TurnID:    turn.turnID,
+				RequestID: ask.RequestID,
+				Kind:      ask.Kind,
+				Tool:      ask.Tool,
+				Summary:   ask.Summary,
+				Choices:   ask.Choices,
+				Command:   ask.Command,
+				Cwd:       ask.Cwd,
+			})
+		},
+		func(itemID string, presentation map[string]any) error {
+			if turn.isSettled() {
+				return fmt.Errorf("No active turn")
+			}
+			if !r.emitFrame(emit, PresentationFrame{
+				Type:         "presentation",
+				ThreadID:     turn.threadID,
+				TurnID:       turn.turnID,
+				ItemID:       itemID,
+				Presentation: presentation,
+			}) {
+				return fmt.Errorf("Connection offline")
+			}
+			return nil
+		},
+		func(tool string, input map[string]any) TeamToolResult {
+			return r.requestTeam(turn, emit, tool, input)
+		},
+	)
+	turn.broker = broker
+	defer broker.DetachTurn("turn ended")
+
+	// Resolve local CLI executable via team's prober (PATH + login shell + Desktop bundles).
+	execPath, _ := probe.ResolveExecutable(frame.Agent)
+
+	// Prepare per-session isolated state files under daemon's own state tree
+	// (NEVER writing CLAUDE.md / settings into the shared user cwd).
+	sessionDir := SessionStateDir(sKey)
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to prepare session state dir: %v", err))
+		return
+	}
+
+	var appendSystemFile string
+	if frame.System != "" {
+		sysPath := filepath.Join(sessionDir, "system.md")
+		if err := os.WriteFile(sysPath, []byte(frame.System), 0o600); err != nil {
+			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to write session system prompt: %v", err))
+			return
+		}
+		appendSystemFile = sysPath
+	}
+
+	var claudeSettingsPath string
+	if len(frame.Settings) > 0 {
+		raw, err := json.Marshal(frame.Settings)
+		if err != nil {
+			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to serialize settings: %v", err))
+			return
+		}
+		settingsPath := filepath.Join(sessionDir, "settings.json")
+		if err := os.WriteFile(settingsPath, raw, 0o600); err != nil {
+			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to write settings file: %v", err))
+			return
+		}
+		claudeSettingsPath = settingsPath
+	}
+
+	mcpConfig, allowedMCPTools, err := buildTurnMCPConfig(frame.MCP, frame.ToolScope, broker.Address())
+	if err != nil {
+		r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to build MCP config: %v", err))
+		return
+	}
+
+	env := map[string]string{
+		"RAKAZO_BOT_ID":    frame.BotID,
+		"RAKAZO_THREAD_ID": frame.ThreadID,
+	}
+	if engineHome := strings.TrimSpace(os.Getenv("RAKAZO_DAEMON_ENGINE_HOME")); engineHome != "" {
+		env["HOME"] = engineHome
+	}
+	if frame.Agent == "codex" {
+		codexHome, err := prepareSessionCodexHome(sessionDir)
+		if err != nil {
+			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to prepare Codex session home: %v", err))
+			return
+		}
+		env["CODEX_HOME"] = codexHome
+	}
+
+	backend, err := agent.ResolveBackend(frame.Agent, agent.Config{
+		ExecutablePath: execPath,
+		Env:            env,
+		Logger:         r.logger,
+		TaskID:         frame.TurnID,
+		BuiltinRuntime: true,
+		WarmPool:       r.warmPool,
+	})
+	if err != nil {
+		r.settleAndEmitDone(turn, emit, false, err.Error())
+		return
+	}
+
+	savedSessionID := r.sessions.Lookup(frame.BotID, frame.Agent, frame.ThreadID)
+	prompt := composePrompt(frame.Text, frame.Volatile)
+
+	opts := agent.ExecOptions{
+		Cwd:                    frame.Cwd,
+		Model:                  frame.Model,
+		ThinkingLevel:          frame.Effort,
+		SystemPrompt:           frame.System,
+		AppendSystemPromptFile: appendSystemFile,
+		ClaudeSettingsPath:     claudeSettingsPath,
+		ResumeSessionID:        savedSessionID,
+		ResumeExpected:         savedSessionID != "",
+		McpConfig:              mcpConfig,
+		WarmPoolBriefHash:      agent.HashWarmBrief(frame.System),
+		EnableTaskSupplement:   true,
+		PermissionMode:         frame.Permission,
+		Tools:                  frame.Tools,
+		AllowedTools:           allowedMCPTools,
+		DisallowedTools:        frame.DisallowedTools,
+		AddDirs:                frame.AddDirs,
+		OnUsage: func(usage map[string]agent.TokenUsage) {
+			if turn.isSettled() {
+				return
+			}
+			var inTok, outTok int64
+			for _, u := range usage {
+				inTok += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+				outTok += u.OutputTokens
+			}
+			if inTok > 0 || outTok > 0 {
+				r.emitFrame(emit, UsageFrame{
+					Type:     "usage",
+					ThreadID: turn.threadID,
+					TurnID:   turn.turnID,
+					Input:    inTok,
+					Output:   outTok,
+				})
+			}
+		},
+	}
+
+	// Hook Claude Code's permission prompt tool into our local MCP proxy unless bypassing permissions.
+	if frame.Agent == "claude" && frame.Permission != "bypassPermissions" {
+		opts.PermissionPromptTool = "mcp__rakazo__approve"
+	}
+
+	// Wire supplement hook relay command for Cursor / Antigravity mid-run steering.
+	if selfPath, err := selfexec.Resolve(); err == nil && selfPath != "" {
+		switch frame.Agent {
+		case "cursor":
+			opts.SupplementHookCommand = []string{selfPath, agent.CursorHookHelperArg}
+		case "antigravity":
+			opts.SupplementHookCommand = []string{selfPath, agent.AntigravityHookHelperArg}
+		}
+	}
+
+	sess, err := backend.Execute(turnCtx, prompt, opts)
+	if err != nil {
+		r.settleAndEmitDone(turn, emit, false, err.Error())
+		return
+	}
+	turn.mu.Lock()
+	turn.session = sess
+	turn.mu.Unlock()
+
+	streamedText := false
+	for msg := range sess.Messages {
+		if turn.isSettled() {
+			continue
+		}
+		switch msg.Type {
+		case agent.MessageStatus:
+			if msg.SessionID != "" {
+				_ = r.sessions.Remember(frame.BotID, frame.Agent, frame.ThreadID, msg.SessionID)
+			}
+		case agent.MessageText:
+			if msg.Content != "" {
+				streamedText = true
+				r.emitDelta(turn, emit, msg.Content, "")
+			}
+		case agent.MessageThinking:
+			if msg.Content != "" {
+				r.emitDelta(turn, emit, msg.Content, "reasoning")
+			}
+		case agent.MessageToolUse:
+			itemID := msg.CallID
+			if itemID == "" {
+				itemID = uuid.NewString()
+			}
+			title := msg.Tool
+			if title == "" {
+				title = "tool"
+			}
+			r.emitFrame(emit, ToolFrame{
+				Type:     "tool",
+				ThreadID: turn.threadID,
+				TurnID:   turn.turnID,
+				ItemID:   itemID,
+				Title:    title,
+				Phase:    "started",
+			})
+		case agent.MessageToolResult:
+			itemID := msg.CallID
+			if itemID == "" {
+				itemID = uuid.NewString()
+			}
+			title := msg.Tool
+			if title == "" {
+				title = "tool"
+			}
+			ok := true
+			r.emitFrame(emit, ToolFrame{
+				Type:     "tool",
+				ThreadID: turn.threadID,
+				TurnID:   turn.turnID,
+				ItemID:   itemID,
+				Title:    title,
+				Phase:    "completed",
+				OK:       &ok,
+			})
+		}
+	}
+
+	res, ok := <-sess.Result
+	if !ok {
+		r.settleAndEmitDone(turn, emit, false, "Agent exited without result")
+		return
+	}
+
+	if res.ResumeRejected && !res.ResumeRejectedTransient {
+		_ = r.sessions.Forget(frame.BotID, frame.Agent, frame.ThreadID)
+	} else if res.SessionID != "" {
+		_ = r.sessions.Remember(frame.BotID, frame.Agent, frame.ThreadID, res.SessionID)
+	}
+
+	if len(res.Usage) > 0 {
+		var inTok, outTok int64
+		for _, u := range res.Usage {
+			inTok += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+			outTok += u.OutputTokens
+		}
+		if inTok > 0 || outTok > 0 {
+			r.emitFrame(emit, UsageFrame{
+				Type:     "usage",
+				ThreadID: turn.threadID,
+				TurnID:   turn.turnID,
+				Input:    inTok,
+				Output:   outTok,
+			})
+		}
+	}
+
+	// Some backends emit their final answer only in Result.Output rather than incremental MessageText.
+	if !streamedText && res.Output != "" {
+		r.emitDelta(turn, emit, res.Output, "")
+	}
+
+	success := res.Status == "completed"
+	errMsg := res.Error
+	if !success && errMsg == "" {
+		errMsg = fmt.Sprintf("Agent finished with status %q", res.Status)
+	}
+	r.settleAndEmitDone(turn, emit, success, errMsg)
+}
+
+func (r *Runner) CancelTurn(threadID, turnID string) bool {
+	r.mu.Lock()
+	t := r.byTurn[turnID]
+	if t == nil || (threadID != "" && t.threadID != threadID) || t.isSettled() {
+		r.mu.Unlock()
+		return false
+	}
+	r.mu.Unlock()
+	t.cancel()
+	return true
+}
+
+func (r *Runner) CancelAll() {
+	r.mu.Lock()
+	turns := make([]*activeTurn, 0, len(r.byTurn))
+	for _, t := range r.byTurn {
+		turns = append(turns, t)
+	}
+	r.mu.Unlock()
+	for _, t := range turns {
+		t.cancel()
+	}
+}
+
+func (r *Runner) AnswerTurn(threadID, turnID, requestID, behavior, message string) bool {
+	r.mu.Lock()
+	t := r.byTurn[turnID]
+	r.mu.Unlock()
+	if t == nil || t.threadID != threadID || t.isSettled() || t.broker == nil {
+		return false
+	}
+	return t.broker.Answer(requestID, BrokerAnswer{Behavior: behavior, Message: message})
+}
+
+func (r *Runner) SteerTurn(threadID, turnID, text string) bool {
+	r.mu.Lock()
+	t := r.byTurn[turnID]
+	if t == nil {
+		t = r.byThread[threadID]
+	}
+	r.mu.Unlock()
+	if t == nil || t.isSettled() {
+		return false
+	}
+	t.mu.Lock()
+	sess := t.session
+	t.mu.Unlock()
+	if sess == nil || sess.Supplement == nil {
+		return false
+	}
+	if sess.SupplementReady != nil && !sess.SupplementReady() {
+		return false
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := sess.Supplement(ctx, text); err != nil {
+			r.logger.Warn("steer supplement failed", "thread_id", threadID, "turn_id", turnID, "error", err)
+		}
+	}()
+	return true
+}
+
+func (r *Runner) CompleteTeam(threadID, turnID, requestID string, ok bool, text string) bool {
+	r.mu.Lock()
+	t := r.byTurn[turnID]
+	if t == nil {
+		t = r.byThread[threadID]
+	}
+	r.mu.Unlock()
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	ch, exists := t.team[requestID]
+	if exists {
+		delete(t.team, requestID)
+	}
+	t.mu.Unlock()
+	if !exists {
+		return false
+	}
+	ch <- TeamToolResult{OK: ok, Message: text}
+	close(ch)
+	return true
+}
+
+func (r *Runner) requestTeam(t *activeTurn, emit EmitFunc, tool string, input map[string]any) TeamToolResult {
+	if t.isSettled() {
+		return TeamToolResult{OK: false, Message: "No active turn"}
+	}
+	reqID := uuid.NewString()
+	ch := make(chan TeamToolResult, 1)
+
+	t.mu.Lock()
+	if t.settled {
+		t.mu.Unlock()
+		return TeamToolResult{OK: false, Message: "No active turn"}
+	}
+	t.team[reqID] = ch
+	t.mu.Unlock()
+
+	if !r.emitFrame(emit, TeamFrame{
+		Type:      "team",
+		ThreadID:  t.threadID,
+		TurnID:    t.turnID,
+		RequestID: reqID,
+		Tool:      tool,
+		Input:     input,
+	}) {
+		t.mu.Lock()
+		delete(t.team, reqID)
+		t.mu.Unlock()
+		return TeamToolResult{OK: false, Message: "Connection offline"}
+	}
+
+	timer := time.NewTimer(teamActionTimeout)
+	defer timer.Stop()
+	select {
+	case res, ok := <-ch:
+		if !ok {
+			return TeamToolResult{OK: false, Message: "Turn ended"}
+		}
+		return res
+	case <-timer.C:
+		t.mu.Lock()
+		delete(t.team, reqID)
+		t.mu.Unlock()
+		return TeamToolResult{OK: false, Message: "Team action timed out"}
+	}
+}
+
+func (r *Runner) registerTurn(t *activeTurn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byTurn[t.turnID] = t
+	r.bySessionKey[t.sessionKey] = t
+	r.byThread[t.threadID] = t
+}
+
+func (r *Runner) finishTurn(t *activeTurn) {
+	t.mu.Lock()
+	t.settled = true
+	for id, ch := range t.team {
+		delete(t.team, id)
+		ch <- TeamToolResult{OK: false, Message: "Turn ended"}
+		close(ch)
+	}
+	t.mu.Unlock()
+
+	if t.broker != nil {
+		t.broker.DenyAll("Turn ended")
+	}
+
+	r.mu.Lock()
+	delete(r.byTurn, t.turnID)
+	if r.bySessionKey[t.sessionKey] == t {
+		delete(r.bySessionKey, t.sessionKey)
+	}
+	if r.byThread[t.threadID] == t {
+		delete(r.byThread, t.threadID)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Runner) settleAndEmitDone(t *activeTurn, emit EmitFunc, ok bool, errMsg string) {
+	t.mu.Lock()
+	if t.settled {
+		t.mu.Unlock()
+		return
+	}
+	t.settled = true
+	unsent := t.unsentText.String()
+	t.unsentText.Reset()
+	t.mu.Unlock()
+
+	if t.broker != nil {
+		t.broker.DenyAll("Turn ended")
+	}
+
+	// Persist terminal outcome to disk before emitting so transient disconnects
+	// replay cleanly after reconnect until the server sends done_ack.
+	if r.reports != nil {
+		_ = r.reports.Enqueue(TurnReport{
+			ThreadID:   t.threadID,
+			TurnID:     t.turnID,
+			OK:         ok,
+			Error:      errMsg,
+			UnsentText: unsent,
+		})
+	}
+
+	if unsent != "" {
+		r.emitFrame(emit, DeltaFrame{
+			Type:     "delta",
+			ThreadID: t.threadID,
+			TurnID:   t.turnID,
+			Text:     unsent,
+		})
+	}
+	r.emitFrame(emit, DoneFrame{
+		Type:     "done",
+		ThreadID: t.threadID,
+		TurnID:   t.turnID,
+		OK:       ok,
+		Error:    errMsg,
+	})
+}
+
+func (t *activeTurn) isSettled() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.settled
+}
+
+func composePrompt(text, volatile string) string {
+	text = strings.TrimSpace(text)
+	volatile = strings.TrimSpace(volatile)
+	if volatile == "" {
+		return text
+	}
+	if text == "" {
+		return volatile
+	}
+	return text + "\n\n" + volatile
+}
+
+func buildTurnMCPConfig(
+	cloudMCP map[string]json.RawMessage,
+	toolScope []string,
+	brokerAddr string,
+) (json.RawMessage, []string, error) {
+	servers := make(map[string]any)
+
+	var scopeSet map[string]bool
+	if len(toolScope) > 0 {
+		scopeSet = make(map[string]bool, len(toolScope))
+		for _, name := range toolScope {
+			scopeSet[name] = true
+		}
+	}
+
+	for name, raw := range cloudMCP {
+		if scopeSet != nil && !scopeSet[name] {
+			continue
+		}
+		var parsed any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			continue
+		}
+		servers[name] = parsed
+	}
+
+	if brokerAddr != "" {
+		if selfPath, err := selfexec.Resolve(); err == nil && selfPath != "" {
+			servers["rakazo"] = map[string]any{
+				"command": selfPath,
+				"args":    []string{"--permission-proxy", brokerAddr},
+			}
+		}
+	}
+
+	if len(servers) == 0 {
+		return nil, nil, nil
+	}
+	allowed := make([]string, 0, len(servers))
+	for name := range servers {
+		allowed = append(allowed, "mcp__"+name)
+	}
+	sort.Strings(allowed)
+
+	raw, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		return nil, nil, err
+	}
+	return raw, allowed, nil
+}

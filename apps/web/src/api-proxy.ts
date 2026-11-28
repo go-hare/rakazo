@@ -5,6 +5,7 @@ import { appendForwardedFor } from "./forwarded-for.js";
 
 /** Vite treats a proxy key starting with `^` as a pattern for the request's path and query. */
 export const DEVICE_SOCKET = `^${USER_DEVICE_CONNECT_PATH}(?:\\?|$)`;
+export const DAEMON_MACHINE_SOCKET = "^/api/machines/connect(?:\\?|$)";
 
 /**
  * What the web server forwards to the API, in development and in `vite preview` deployments.
@@ -42,9 +43,11 @@ export function apiProxy(
   });
   return {
     "/api": options(false),
-    // A user's own computer keeps its device socket open here, the API's only upgrade. Vite
-    // matches other keys as prefixes, so this one is anchored to the exact path.
+    // A user's own computer keeps its device socket open here, the API's only upgrades. Vite
+    // matches other keys as prefixes, so these are anchored to their exact paths.
     [DEVICE_SOCKET]: options(true),
+    [DAEMON_MACHINE_SOCKET]: options(true),
+    "/daemon": options(false),
     "/rpc": options(false),
     // Native app domain association, served by the API from deployment settings.
     "/.well-known/apple-app-site-association": options(false),

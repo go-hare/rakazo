@@ -90,3 +90,30 @@ it("pins a bot to a machine and directory", async () => {
   await act(async () => host.querySelector("form")?.requestSubmit());
   expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "m1", "/work/scout", "claude");
 });
+
+it("displays discovered CLIs from a connected daemon and lets bots pin any supported agent", async () => {
+  vi.mocked(listDaemonMachines).mockResolvedValue({
+    machines: [
+      {
+        ...laptop,
+        agents: [
+          { id: "antigravity", version: "1.4.12" },
+          { id: "opencode", version: "1.2.20" },
+        ],
+      },
+    ],
+    pins: { "bot-1": { machineId: "m1", cwd: "/work/shared", agent: "opencode" } },
+  });
+  vi.mocked(rpc.bots.list).mockResolvedValue([{ id: "bot-1", name: "Scout" }] as Awaited<
+    ReturnType<typeof rpc.bots.list>
+  >);
+  vi.mocked(pinDaemonMachine).mockResolvedValue();
+  await act(async () => root.render(<ComputerDeviceSettings />));
+  expect(host.textContent).toContain("antigravity, opencode");
+  const selects = host.querySelectorAll("select");
+  expect(selects[1]?.textContent).toContain("antigravity (1.4.12)");
+  expect(selects[1]?.textContent).toContain("opencode (1.2.20)");
+  if (selects[1]) selects[1].value = "antigravity";
+  await act(async () => host.querySelector("form")?.requestSubmit());
+  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "m1", "/work/shared", "antigravity");
+});

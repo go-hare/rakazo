@@ -1,0 +1,156 @@
+package rakazo
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func Start(foreground, configStdin bool) error {
+	if configStdin {
+		if !foreground {
+			return fmt.Errorf("--config-stdin requires --foreground")
+		}
+		cfg, err := ReadStdinConfig(os.Stdin)
+		if err != nil {
+			return err
+		}
+		return serve(*cfg, false)
+	}
+
+	cfg, err := ReadConfig()
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return fmt.Errorf("还没登录。先运行：rakazo-daemon login <云端地址>")
+	}
+
+	if pid, ok := readPID(); ok && pid != os.Getpid() && processAlive(pid) {
+		fmt.Println("已经在跑，pid", pid)
+		return nil
+	}
+
+	if foreground {
+		return serve(*cfg, true)
+	}
+
+	if err := os.MkdirAll(StateDir(), 0o700); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := detachProcess(exe, []string{"start", "--foreground"}); err != nil {
+		return err
+	}
+	pid, err := waitForChildPID()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("rakazo-daemon 已在后台启动，pid %d 机器 %s\n", pid, cfg.Name)
+	return nil
+}
+
+func serve(cfg DaemonConfig, persistState bool) error {
+	var logOut io.Writer = os.Stderr
+	var logFile *os.File
+	if persistState {
+		if err := os.MkdirAll(StateDir(), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(PIDFile(), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			return err
+		}
+		defer func() { _ = os.WriteFile(PIDFile(), nil, 0o600) }()
+
+		f, err := os.OpenFile(LogFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			logFile = f
+			defer logFile.Close()
+			logOut = io.MultiWriter(os.Stderr, logFile)
+		}
+	}
+
+	logger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger.Info("rakazo-daemon starting", "pid", os.Getpid(), "machine", cfg.Name, "server", cfg.Server)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	runner := NewRunner(logger, NewSessionStore(SessionsFile()))
+	defer runner.Close()
+
+	return Connect(ctx, cfg, runner, logger)
+}
+
+func Status() error {
+	cfg, _ := ReadConfig()
+	pid, ok := readPID()
+	if cfg != nil {
+		fmt.Println("云端：", cfg.Server)
+		fmt.Println("机器：", cfg.Name)
+	} else {
+		fmt.Println("云端：未登录")
+		fmt.Println("机器：—")
+	}
+	if ok && processAlive(pid) {
+		fmt.Printf("daemon：在跑（pid %d）\n", pid)
+	} else {
+		fmt.Println("daemon：没在跑")
+	}
+	return nil
+}
+
+func Stop() error {
+	pid, ok := readPID()
+	if !ok || !processAlive(pid) {
+		fmt.Println("没在跑")
+		_ = os.WriteFile(PIDFile(), nil, 0o600)
+		return nil
+	}
+	if err := terminateProcess(pid); err != nil {
+		return err
+	}
+	for i := 0; i < 30; i++ {
+		if !processAlive(pid) {
+			_ = os.WriteFile(PIDFile(), nil, 0o600)
+			fmt.Println("已停止")
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	fmt.Println("已发出停止，进程还在", pid)
+	return nil
+}
+
+func readPID() (int, bool) {
+	raw, err := os.ReadFile(PIDFile())
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+func waitForChildPID() (int, error) {
+	self := os.Getpid()
+	for i := 0; i < 50; i++ {
+		if pid, ok := readPID(); ok && pid != self && processAlive(pid) {
+			return pid, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return 0, fmt.Errorf("后台进程没有写 pid")
+}

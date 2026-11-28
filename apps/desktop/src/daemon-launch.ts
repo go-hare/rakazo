@@ -17,22 +17,17 @@ export function daemonEntry(input: {
   platform?: NodeJS.Platform;
   arch?: string;
 }): string {
+  const platform = input.platform ?? process.platform;
+  const target = `${platform === "win32" ? "windows" : platform}-${input.arch ?? process.arch}`;
+  const binary = `rakazo-daemon-${target}${platform === "win32" ? ".exe" : ""}`;
   if (input.packaged) {
-    const platform = input.platform ?? process.platform;
-    const target = `${platform === "win32" ? "windows" : platform}-${input.arch ?? process.arch}`;
-    return path.join(
-      input.resourcesPath,
-      "daemon",
-      `rakazo-daemon-${target}${platform === "win32" ? ".exe" : ""}`,
-    );
+    return path.join(input.resourcesPath, "daemon", binary);
   }
-  return path.resolve(input.appPath, "..", "..", "daemon", "src", "main.ts");
+  return path.resolve(input.appPath, "build", "daemon", binary);
 }
 
-export function daemonStartArgs(entry: string): string[] {
-  return entry.endsWith(".ts")
-    ? [entry, "start", "--foreground", "--config-stdin"]
-    : ["start", "--foreground", "--config-stdin"];
+export function daemonStartArgs(_entry?: string): string[] {
+  return ["start", "--foreground", "--config-stdin"];
 }
 
 export interface DaemonProcess {
@@ -170,10 +165,7 @@ export function createDesktopDaemon(input: {
           choice.userId !== session.userId
         )
           return;
-        const child = launch(
-          input.entry.endsWith(".ts") ? "bun" : input.entry,
-          daemonStartArgs(input.entry),
-        );
+        const child = launch(input.entry, daemonStartArgs(input.entry));
         if (!child.stdin) {
           child.kill();
           return;

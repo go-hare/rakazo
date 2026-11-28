@@ -1,0 +1,488 @@
+package rakazo
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-hare/rakazo/daemon/pkg/agent"
+)
+
+func TestSessionIsolationSharedDirectoryTwoBots(t *testing.T) {
+	store := NewSessionStore(filepath.Join(t.TempDir(), "sessions.json"))
+
+	// Two bots sharing the same machine, same cwd, same agent CLI, and even the same group threadId.
+	if err := store.Remember("bot-a", "claude", "thread-shared", "sess-aaa"); err != nil {
+		t.Fatalf("remember bot-a: %v", err)
+	}
+	if err := store.Remember("bot-b", "claude", "thread-shared", "sess-bbb"); err != nil {
+		t.Fatalf("remember bot-b: %v", err)
+	}
+
+	if got := store.Lookup("bot-a", "claude", "thread-shared"); got != "sess-aaa" {
+		t.Fatalf("bot-a session = %q, want sess-aaa", got)
+	}
+	if got := store.Lookup("bot-b", "claude", "thread-shared"); got != "sess-bbb" {
+		t.Fatalf("bot-b session = %q, want sess-bbb", got)
+	}
+
+	// Reload from disk to verify persistence and isolation.
+	reloaded := NewSessionStore(store.path)
+	if got := reloaded.Lookup("bot-a", "claude", "thread-shared"); got != "sess-aaa" {
+		t.Fatalf("reloaded bot-a session = %q, want sess-aaa", got)
+	}
+	if got := reloaded.Lookup("bot-b", "claude", "thread-shared"); got != "sess-bbb" {
+		t.Fatalf("reloaded bot-b session = %q, want sess-bbb", got)
+	}
+
+	// Session state directories must also be distinct for two bots in the same thread.
+	dirA := SessionStateDir(SessionKey("bot-a", "claude", "thread-shared"))
+	dirB := SessionStateDir(SessionKey("bot-b", "claude", "thread-shared"))
+	if dirA == dirB {
+		t.Fatalf("expected distinct session state dirs, got identical %q", dirA)
+	}
+
+	// Forgetting bot-a must not disturb bot-b.
+	if err := reloaded.Forget("bot-a", "claude", "thread-shared"); err != nil {
+		t.Fatalf("forget bot-a: %v", err)
+	}
+	if got := reloaded.Lookup("bot-a", "claude", "thread-shared"); got != "" {
+		t.Fatalf("bot-a should be empty after forget, got %q", got)
+	}
+	if got := reloaded.Lookup("bot-b", "claude", "thread-shared"); got != "sess-bbb" {
+		t.Fatalf("bot-b should survive forget of bot-a, got %q", got)
+	}
+}
+
+func TestParseCloudFrameSupportsAllTeamAgentBackends(t *testing.T) {
+	for _, agentKind := range []string{"claude", "codex", "grok", "cursor", "opencode", "hermes", "qwen", "pi", "omp", "kiro", "antigravity"} {
+		raw := `{"type":"turn","botId":"b1","threadId":"t1","turnId":"u1","text":"hi","cwd":"/tmp","agent":"` + agentKind + `"}`
+		frame, ok := ParseCloudFrame([]byte(raw))
+		if !ok {
+			t.Fatalf("expected agent %q to be accepted by ParseCloudFrame", agentKind)
+		}
+		if frame.Agent != agentKind {
+			t.Fatalf("agent = %q, want %q", frame.Agent, agentKind)
+		}
+		if frame.Permission != "default" {
+			t.Fatalf("default permission = %q, want default", frame.Permission)
+		}
+	}
+
+	if _, ok := ParseCloudFrame([]byte(`{"type":"turn","botId":"b1","threadId":"t1","turnId":"u1","text":"hi","cwd":"/tmp","agent":"nonexistent-cli"}`)); ok {
+		t.Fatalf("expected unknown agent to be rejected")
+	}
+
+	// Every supported type and built-in runtime must construct cleanly via ResolveBackend.
+	for _, kind := range agent.SupportedTypes {
+		if _, err := agent.ResolveBackend(kind, agent.Config{}); err != nil {
+			t.Fatalf("ResolveBackend(%q) failed: %v", kind, err)
+		}
+	}
+	for _, desc := range agent.BuiltinRuntimes {
+		if _, err := agent.ResolveBackend(desc.ID, agent.Config{}); err != nil {
+			t.Fatalf("ResolveBackend(%q) failed: %v", desc.ID, err)
+		}
+	}
+}
+
+func TestBrokerAndPermissionProxyRoundTrip(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		gotAsk   *BrokerAsk
+		gotPres  map[string]any
+		gotTeam  string
+		broker   *Broker
+		askReady = make(chan struct{}, 1)
+	)
+
+	var err error
+	broker, err = OpenBroker(
+		func(ask BrokerAsk) {
+			mu.Lock()
+			gotAsk = &ask
+			mu.Unlock()
+			askReady <- struct{}{}
+			// Answer permission immediately on a goroutine.
+			go func() {
+				if ask.Kind == "permission" {
+					broker.Answer(ask.RequestID, BrokerAnswer{Behavior: "allow"})
+				} else {
+					broker.Answer(ask.RequestID, BrokerAnswer{Behavior: "answer", Message: "blue"})
+				}
+			}()
+		},
+		func(_ string, pres map[string]any) error {
+			mu.Lock()
+			gotPres = pres
+			mu.Unlock()
+			return nil
+		},
+		func(tool string, _ map[string]any) TeamToolResult {
+			mu.Lock()
+			gotTeam = tool
+			mu.Unlock()
+			return TeamToolResult{OK: true, Message: `[{"id":"bot-2","name":"Reviewer"}]`}
+		},
+	)
+	if err != nil {
+		t.Fatalf("OpenBroker: %v", err)
+	}
+	defer broker.Close()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+
+	proxyDone := make(chan error, 1)
+	go func() {
+		proxyDone <- RunPermissionProxy(broker.Address(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	reader := bufio.NewReader(outR)
+	call := func(req map[string]any) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(req)
+		if _, err := inW.Write(append(raw, '\n')); err != nil {
+			t.Fatalf("write rpc: %v", err)
+		}
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read rpc: %v", err)
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(line, &resp); err != nil {
+			t.Fatalf("unmarshal rpc: %v", err)
+		}
+		return resp
+	}
+
+	// 1. initialize
+	initResp := call(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+	if initResp["result"] == nil {
+		t.Fatalf("initialize failed: %#v", initResp)
+	}
+
+	// 2. approve
+	approveResp := call(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "approve",
+			"arguments": map[string]any{"tool_name": "Bash", "input": map[string]any{"command": "ls -la"}},
+		},
+	})
+	<-askReady
+	resObj := approveResp["result"].(map[string]any)
+	content := resObj["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(content, `"behavior":"allow"`) {
+		t.Fatalf("expected allow decision, got %s", content)
+	}
+
+	// 3. present
+	_ = call(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "present",
+			"arguments": map[string]any{"presentation": map[string]any{"kind": "page", "title": "Summary", "source": "<div/>"}},
+		},
+	})
+	mu.Lock()
+	if gotPres == nil || gotPres["title"] != "Summary" {
+		t.Fatalf("unexpected presentation: %#v", gotPres)
+	}
+	mu.Unlock()
+
+	// 4. list_fleet
+	fleetResp := call(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "list_fleet", "arguments": map[string]any{}},
+	})
+	mu.Lock()
+	if gotTeam != "list_fleet" {
+		t.Fatalf("gotTeam = %q, want list_fleet", gotTeam)
+	}
+	if gotAsk == nil {
+		t.Fatalf("expected ask callback to have been invoked")
+	}
+	mu.Unlock()
+	fleetText := fleetResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(fleetText, "Reviewer") {
+		t.Fatalf("unexpected fleet response: %s", fleetText)
+	}
+
+	_ = inW.Close()
+	select {
+	case err := <-proxyDone:
+		if err != nil {
+			t.Fatalf("proxy exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("proxy did not exit after stdin close")
+	}
+}
+
+func TestLeaseWatchdogExpiresAndResets(t *testing.T) {
+	expired := make(chan struct{}, 1)
+	w := NewLeaseWatchdog(60*time.Millisecond, func() {
+		expired <- struct{}{}
+	})
+	defer w.Close()
+
+	time.Sleep(35 * time.Millisecond)
+	w.ReceiveHeartbeat()
+	if !w.CanReceive() {
+		t.Fatalf("watchdog should still accept frames after heartbeat")
+	}
+
+	select {
+	case <-expired:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatalf("watchdog failed to expire")
+	}
+	if w.CanReceive() {
+		t.Fatalf("watchdog should block frames after expiry")
+	}
+}
+
+func TestReportQueuePersistenceReplayAndAck(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "reports")
+	q := NewReportQueue(dir)
+
+	if err := q.Enqueue(TurnReport{
+		ThreadID:   "thread-1",
+		TurnID:     "turn-1",
+		OK:         true,
+		UnsentText: "final answer generated while offline",
+	}); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	// Simulate restart / reload from disk.
+	q2 := NewReportQueue(dir)
+	ids := q2.PendingTurnIDs()
+	if len(ids) != 1 || ids[0] != "turn-1" {
+		t.Fatalf("PendingTurnIDs = %v, want [turn-1]", ids)
+	}
+
+	var emitted []any
+	count := q2.Flush(func(frame any) { emitted = append(emitted, frame) })
+	if count != 1 {
+		t.Fatalf("Flush count = %d, want 1", count)
+	}
+	if len(emitted) != 2 {
+		t.Fatalf("expected delta + done frames, got %d: %#v", len(emitted), emitted)
+	}
+	delta, ok := emitted[0].(DeltaFrame)
+	if !ok || delta.Text != "final answer generated while offline" {
+		t.Fatalf("unexpected delta frame: %#v", emitted[0])
+	}
+	done, ok := emitted[1].(DoneFrame)
+	if !ok || !done.OK || done.TurnID != "turn-1" {
+		t.Fatalf("unexpected done frame: %#v", emitted[1])
+	}
+
+	// Still persisted until done_ack arrives.
+	if len(q2.PendingTurnIDs()) != 1 {
+		t.Fatalf("report should remain until Ack")
+	}
+	q2.Ack("turn-1")
+	if len(q2.PendingTurnIDs()) != 0 {
+		t.Fatalf("report should be removed after Ack")
+	}
+}
+
+func TestPrepareSessionCodexHomeIsolatesConfigAndSharesAuth(t *testing.T) {
+	sharedHome := t.TempDir()
+	t.Setenv("CODEX_HOME", sharedHome)
+
+	if err := os.WriteFile(filepath.Join(sharedHome, "auth.json"), []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedHome, "local-model-instructions.md"), []byte("be concise"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origConfig := "model = \"gpt-5.4\"\nmodel_instructions_file = \"./local-model-instructions.md\"\n\n[[skills.config]]\nname = \"desktop-plugin\"\nenabled = true\n\n[mcp_servers.user]\ncommand = \"echo\"\n"
+	if err := os.WriteFile(filepath.Join(sharedHome, "config.toml"), []byte(origConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionDir := t.TempDir()
+	codexHome, err := prepareSessionCodexHome(sessionDir)
+	if err != nil {
+		t.Fatalf("prepareSessionCodexHome: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(codexHome, "sessions")); err != nil {
+		t.Fatalf("expected isolated sessions dir: %v", err)
+	}
+	authBytes, err := os.ReadFile(filepath.Join(codexHome, "auth.json"))
+	if err != nil || !strings.Contains(string(authBytes), "secret") {
+		t.Fatalf("expected shared auth.json readable, got %q err=%v", string(authBytes), err)
+	}
+	instrBytes, err := os.ReadFile(filepath.Join(codexHome, "local-model-instructions.md"))
+	if err != nil || string(instrBytes) != "be concise" {
+		t.Fatalf("expected referenced instructions file copied, got %q err=%v", string(instrBytes), err)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatalf("read copied config.toml: %v", err)
+	}
+	if strings.Contains(string(cfgBytes), "[[skills.config]]") {
+		t.Fatalf("expected [[skills.config]] stripped, got:\n%s", string(cfgBytes))
+	}
+	if !strings.Contains(string(cfgBytes), `model = "gpt-5.4"`) {
+		t.Fatalf("expected model setting preserved, got:\n%s", string(cfgBytes))
+	}
+}
+
+func TestSessionBrokerReusesAddressAndRebindsHandlersAcrossTurns(t *testing.T) {
+	runner := NewRunner(nil, NewSessionStore(filepath.Join(t.TempDir(), "sessions.json")))
+	defer runner.Close()
+
+	sKey := SessionKey("bot-1", "claude", "thread-1")
+	b1, err := runner.ensureSessionBroker(sKey)
+	if err != nil {
+		t.Fatalf("ensureSessionBroker 1: %v", err)
+	}
+	b2, err := runner.ensureSessionBroker(sKey)
+	if err != nil {
+		t.Fatalf("ensureSessionBroker 2: %v", err)
+	}
+	if b1 != b2 || b1.Address() != b2.Address() {
+		t.Fatalf("expected same broker instance and address across turns")
+	}
+
+	mcp1, allowed1, err := buildTurnMCPConfig(
+		map[string]json.RawMessage{"github": json.RawMessage(`{"command":"npx"}`)},
+		nil,
+		b1.Address(),
+	)
+	if err != nil {
+		t.Fatalf("buildTurnMCPConfig 1: %v", err)
+	}
+	mcp2, allowed2, err := buildTurnMCPConfig(
+		map[string]json.RawMessage{"github": json.RawMessage(`{"command":"npx"}`)},
+		nil,
+		b2.Address(),
+	)
+	if err != nil {
+		t.Fatalf("buildTurnMCPConfig 2: %v", err)
+	}
+	if string(mcp1) != string(mcp2) {
+		t.Fatalf("expected byte-identical MCP config for warm pool reuse:\n1=%s\n2=%s", mcp1, mcp2)
+	}
+	if strings.Join(allowed1, ",") != "mcp__github,mcp__rakazo" || strings.Join(allowed2, ",") != "mcp__github,mcp__rakazo" {
+		t.Fatalf("expected deterministic mcp__rakazo + scoped server allowedTools, got %v / %v", allowed1, allowed2)
+	}
+
+	// Start a single persistent permission-proxy process (just like a parked warm Claude session).
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	proxyDone := make(chan error, 1)
+	go func() {
+		proxyDone <- RunPermissionProxy(b1.Address(), inR, outW)
+	}()
+
+	reader := bufio.NewReader(outR)
+	call := func(req map[string]any) map[string]any {
+		raw, _ := json.Marshal(req)
+		if _, err := inW.Write(append(raw, '\n')); err != nil {
+			t.Fatalf("write proxy req: %v", err)
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read proxy resp: %v", err)
+		}
+		var resp map[string]any
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatalf("unmarshal proxy resp %q: %v", line, err)
+		}
+		return resp
+	}
+
+	// 1. While detached, approve is denied immediately (no hang).
+	detachedResp := call(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "approve",
+			"arguments": map[string]any{"tool_name": "Bash", "input": map[string]any{"command": "ls"}},
+		},
+	})
+	detachedText := detachedResp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(detachedText, `"behavior":"deny"`) {
+		t.Fatalf("expected deny while detached, got %s", detachedText)
+	}
+
+	// 2. Bind Turn 1 handlers -> approve succeeds via Turn 1 callback.
+	turn1Saw := false
+	b1.SetHandlers(
+		func(ask BrokerAsk) {
+			turn1Saw = true
+			go b1.Answer(ask.RequestID, BrokerAnswer{Behavior: "allow"})
+		},
+		nil,
+		nil,
+	)
+	t1Resp := call(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "approve",
+			"arguments": map[string]any{"tool_name": "Write", "input": map[string]any{"file_path": "a.txt"}},
+		},
+	})
+	t1Text := t1Resp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !turn1Saw || !strings.Contains(t1Text, `"behavior":"allow"`) {
+		t.Fatalf("expected turn 1 allow, saw=%v text=%s", turn1Saw, t1Text)
+	}
+	b1.DetachTurn("turn 1 ended")
+
+	// 3. Bind Turn 2 handlers on the SAME persistent connection -> routes to Turn 2.
+	turn2Saw := false
+	b1.SetHandlers(
+		func(ask BrokerAsk) {
+			turn2Saw = true
+			go b1.Answer(ask.RequestID, BrokerAnswer{Behavior: "allow"})
+		},
+		nil,
+		nil,
+	)
+	t2Resp := call(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "approve",
+			"arguments": map[string]any{"tool_name": "Write", "input": map[string]any{"file_path": "b.txt"}},
+		},
+	})
+	t2Text := t2Resp["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !turn2Saw || !strings.Contains(t2Text, `"behavior":"allow"`) {
+		t.Fatalf("expected turn 2 allow over reused socket, saw=%v text=%s", turn2Saw, t2Text)
+	}
+
+	_ = inW.Close()
+	select {
+	case err := <-proxyDone:
+		if err != nil {
+			t.Fatalf("proxy exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("proxy did not exit after stdin close")
+	}
+}

@@ -2,15 +2,61 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot } from "@rakazo/contracts";
 import { Button, Field, FieldLabel, Input, NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
 import { useCallback, useEffect, useId, useState } from "react";
-import type { DaemonMachine, DaemonPin } from "../lib/daemon-machines";
+import type { DaemonMachine, DaemonMachineAgent, DaemonPin } from "../lib/daemon-machines";
 import { listDaemonMachines, pinDaemonMachine } from "../lib/daemon-machines";
 import { rpc } from "../lib/rpc";
 import { SettingsGroup, SettingsRow } from "./SettingsRows";
+
+const FALLBACK_AGENTS = [
+  "claude",
+  "codex",
+  "grok",
+  "cursor",
+  "opencode",
+  "antigravity",
+  "copilot",
+  "hermes",
+  "pi",
+  "omp",
+  "qwen",
+  "kimi",
+  "kiro",
+  "devin",
+] as const;
+
+function agentOptionsFor(
+  machine: DaemonMachine | undefined,
+  currentAgent: string | undefined,
+): Array<{ id: string; label: string }> {
+  const discovered: DaemonMachineAgent[] = machine?.agents ?? [];
+  const options: Array<{ id: string; label: string }> = [];
+  const seen = new Set<string>();
+  if (discovered.length > 0) {
+    for (const item of discovered) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      options.push({
+        id: item.id,
+        label: item.version ? `${item.id} (${item.version})` : item.id,
+      });
+    }
+  } else {
+    for (const id of FALLBACK_AGENTS) {
+      seen.add(id);
+      options.push({ id, label: id });
+    }
+  }
+  if (currentAgent && !seen.has(currentAgent)) {
+    options.unshift({ id: currentAgent, label: currentAgent });
+  }
+  return options;
+}
 
 export function ComputerDeviceSettings() {
   const { t } = useLingui();
   const [machines, setMachines] = useState<DaemonMachine[]>([]);
   const [pins, setPins] = useState<Record<string, DaemonPin>>({});
+  const [selectedMachines, setSelectedMachines] = useState<Record<string, string>>({});
   const [bots, setBots] = useState<Bot[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,18 +102,33 @@ export function ComputerDeviceSettings() {
         <SettingsRow
           key={machine.id}
           label={
-            <p className="flex min-w-0 items-baseline gap-2">
-              <span className="truncate">{machine.name}</span>
-              <span className="shrink-0 text-body-sm text-muted-foreground">
-                {machine.online ? <Trans>Connected</Trans> : <Trans>Offline</Trans>}
-              </span>
-            </p>
+            <div className="min-w-0">
+              <p className="flex min-w-0 items-baseline gap-2">
+                <span className="truncate">{machine.name}</span>
+                <span className="shrink-0 text-body-sm text-muted-foreground">
+                  {machine.online ? <Trans>Connected</Trans> : <Trans>Offline</Trans>}
+                </span>
+              </p>
+              {machine.agents?.length ? (
+                <p className="truncate text-body-sm text-muted-foreground">
+                  {machine.agents.map((item) => item.id).join(", ")}
+                </p>
+              ) : null}
+            </div>
           }
         />
       ))}
       {machines.length > 0
         ? bots.map((bot) => {
             const pin = pins[bot.id];
+            const activeMachineId = selectedMachines[bot.id] ?? pin?.machineId ?? "";
+            const activeMachine = machines.find((m) => m.id === activeMachineId);
+            const agentOptions = agentOptionsFor(activeMachine, pin?.agent);
+            const defaultAgent =
+              pin?.agent ??
+              (agentOptions.some((o) => o.id === "claude")
+                ? "claude"
+                : (agentOptions[0]?.id ?? "claude"));
             return (
               <SettingsRow
                 key={bot.id}
@@ -82,7 +143,7 @@ export function ComputerDeviceSettings() {
                         bot.id,
                         String(data.get("machine") ?? ""),
                         String(data.get("cwd") ?? ""),
-                        String(data.get("agent") ?? "claude"),
+                        String(data.get("agent") ?? defaultAgent),
                       );
                     }}
                   >
@@ -91,6 +152,9 @@ export function ComputerDeviceSettings() {
                       name="machine"
                       aria-label={t`${bot.name} runs on`}
                       defaultValue={pin?.machineId ?? ""}
+                      onChange={(event) =>
+                        setSelectedMachines((prev) => ({ ...prev, [bot.id]: event.target.value }))
+                      }
                       disabled={pending}
                     >
                       <NativeSelectOption value="">{t`Server`}</NativeSelectOption>
@@ -101,15 +165,18 @@ export function ComputerDeviceSettings() {
                       ))}
                     </NativeSelect>
                     <NativeSelect
+                      key={`${activeMachineId}:${agentOptions.map((o) => o.id).join(",")}`}
                       className="max-w-full min-w-24 shrink-0"
                       name="agent"
                       aria-label={t`${bot.name} agent`}
-                      defaultValue={pin?.agent ?? "claude"}
+                      defaultValue={defaultAgent}
                       disabled={pending}
                     >
-                      <NativeSelectOption value="claude">claude</NativeSelectOption>
-                      <NativeSelectOption value="codex">codex</NativeSelectOption>
-                      <NativeSelectOption value="grok">grok</NativeSelectOption>
+                      {agentOptions.map((option) => (
+                        <NativeSelectOption key={option.id} value={option.id}>
+                          {option.label}
+                        </NativeSelectOption>
+                      ))}
                     </NativeSelect>
                     <Field className="min-w-0 flex-1 basis-40">
                       <FieldLabel htmlFor={`${cwdId}-${bot.id}`} className="sr-only">

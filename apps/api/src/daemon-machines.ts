@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { ArtifactStore, JobPublisher } from "@rakazo/adapter-kit";
-import { createMachines, RunJobPublisher } from "@rakazo/adapters";
+import { createMachines, isSupportedDaemonAgent, RunJobPublisher } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { createLiveDaemonAsk, finalizeRun, runAsSystem, runAsTenant } from "@rakazo/db";
@@ -272,7 +272,10 @@ export function mountDaemonMachines(
     }
     const machineId = typeof body?.machineId === "string" ? body.machineId : "";
     const cwd = typeof body?.cwd === "string" ? body.cwd : "";
-    const agent = typeof body?.agent === "string" ? body.agent : undefined;
+    const agent = typeof body?.agent === "string" && body.agent ? body.agent : undefined;
+    if (agent !== undefined && !isSupportedDaemonAgent(agent)) {
+      return c.json({ error: "不支持这个 agent" }, 400);
+    }
     const pinned = await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, () =>
       machines.pin(bot.id, machineId, cwd, agent, user.userId),
     );
@@ -354,6 +357,7 @@ export function attachDaemonRuns(
 export function createDaemonRunGateway(
   machines: ReturnType<typeof startDaemonMachines>,
   prisma: PrismaClient,
+  events?: Pick<ThreadEvents, "append">,
 ) {
   return {
     async run(input: {
@@ -369,10 +373,7 @@ export function createDaemonRunGateway(
     }) {
       const pin = await machines.pinned(input.botId);
       if (!pin) return "unassigned" as const;
-      const agent =
-        pin.agent === "codex" || pin.agent === "grok" || pin.agent === "claude"
-          ? pin.agent
-          : "claude";
+      const agent = isSupportedDaemonAgent(pin.agent) ? pin.agent : "claude";
       const text = await loadTurnText(prisma, input.runId);
       const turnId = randomUUID();
       const submitted = await machines.store.submitTurn({
@@ -398,6 +399,16 @@ export function createDaemonRunGateway(
         },
       });
       if (!submitted) throw new Error("Daemon turn was not submitted");
+      if (events) {
+        await events.append({
+          spaceId: input.spaceId,
+          threadId: input.threadId,
+          botId: input.botId,
+          type: "run.started",
+          runId: input.runId,
+          payload: {},
+        });
+      }
       await waitWhile(
         async () =>
           (

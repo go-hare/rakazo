@@ -130,6 +130,21 @@ describe("daemon machine settings", () => {
     expect(currentDbContext()).toBeUndefined();
   });
 
+  it("accepts any supported Go daemon agent and rejects unknown agents", async () => {
+    const { save, assignments } = setup();
+    expect(
+      (await save("bot", { machineId: "machine", cwd: "/shared", agent: "opencode" })).status,
+    ).toBe(200);
+    expect(assignments.get("bot")?.agent).toBe("opencode");
+    expect(
+      (await save("bot", { machineId: "machine", cwd: "/shared", agent: "antigravity" })).status,
+    ).toBe(200);
+    expect(assignments.get("bot")?.agent).toBe("antigravity");
+    expect(
+      (await save("bot", { machineId: "machine", cwd: "/shared", agent: "unknown-cli" })).status,
+    ).toBe(400);
+  });
+
   it.each([{ machineId: "machine", cwd: "/work" }, { machineId: "" }])(
     "rejects another account's bot when saving or clearing ($machineId)",
     async (body) => {

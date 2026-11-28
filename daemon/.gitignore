@@ -1,4 +1,3 @@
-node_modules/
-dist/
-*.exe
-.smoke/
+/bin/
+/rakazo-daemon
+/rakazo-daemon.exe

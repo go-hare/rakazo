@@ -1,14 +1,36 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
-import { createMachines } from "./daemon-machines-hub.js";
+import WebSocket from "ws";
+import { createMachines, isSupportedDaemonAgent } from "./daemon-machines-hub.js";
 
 const store = vi.hoisted(() => ({
   issue: vi.fn(async () => ({ id: "machine", userId: "user", name: "computer", token: "secret" })),
+  authenticate: vi.fn(async (_token: string) => ({
+    id: "machine",
+    userId: "user",
+    name: "computer",
+  })),
+  acquireConnection: vi.fn(async () => [] as string[]),
+  renewConnection: vi.fn(async () => true),
+  holdConnectionForGrace: vi.fn(async () => true),
+  reattachConnection: vi.fn(async () => [] as string[]),
+  claimNext: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+  ack: vi.fn(async () => true),
+  reject: vi.fn(async () => true),
+  finishTurn: vi.fn(async () => true),
   pin: vi.fn(async () => true),
   unpin: vi.fn(async () => true),
   pinned: vi.fn(async () => null),
-  list: vi.fn(async () => []),
-  assignments: vi.fn(async () => []),
+  list: vi.fn(
+    async (): Promise<Array<{ id: string; name: string; leaseExpiresAt: Date | null }>> => [],
+  ),
+  assignments: vi.fn(
+    async (): Promise<
+      Array<{ botId: string; machineId: string; cwd: string; agent: string | null }>
+    > => [],
+  ),
   expiredConnections: vi.fn(async (): Promise<Array<{ id: string; connectionId: string }>> => []),
   machinesWithFailedTurns: vi.fn(async (): Promise<Array<{ machineId: string }>> => []),
   releaseConnection: vi.fn(async (_id: string, _connectionId: string, _expired?: boolean) => []),
@@ -19,6 +41,7 @@ vi.mock("@rakazo/db", () => ({
   createDaemonMachineStore: () => store,
   expireLiveDaemonAsks: vi.fn(async () => {}),
   expireOverdueLiveDaemonAsks: vi.fn(async () => {}),
+  runAsSystem: async <T>(_reason: string, fn: () => Promise<T>) => fn(),
 }));
 
 describe("daemon machine hub", () => {
@@ -95,5 +118,153 @@ describe("daemon machine hub", () => {
     const page = hub.loginPage("http://127.0.0.1:1234/", "</script><script>alert(1)</script>");
     expect(page.match(/<\/script>/g)).toHaveLength(1);
     expect(page).toContain("\\u003c/script>");
+  });
+
+  it("reports discovered agents, preserves running turns across grace reconnect, and sends done_ack", async () => {
+    const token = "a".repeat(64);
+    const receivedFrames: Array<Record<string, unknown>> = [];
+    const onFailed = vi.fn(async () => {});
+    const prisma = {
+      run: {
+        findFirst: vi.fn(async () => ({
+          id: "run-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          leaseFence: 3,
+          attempts: [{ id: "att-1", fence: 3 }],
+        })),
+      },
+    } as unknown as PrismaClient;
+
+    store.list.mockResolvedValue([
+      { id: "machine", name: "MacBook", leaseExpiresAt: new Date(Date.now() + 30_000) },
+    ]);
+    store.assignments.mockResolvedValue([
+      { botId: "bot-1", machineId: "machine", cwd: "/work/shared", agent: "opencode" },
+    ]);
+    store.claimNext.mockResolvedValueOnce({
+      id: "11111111-1111-1111-1111-111111111111",
+      machineId: "machine",
+      spaceId: "space-1",
+      threadId: "thread-1",
+      turnId: "turn-1",
+      type: "turn",
+      payload: {
+        botId: "bot-1",
+        threadId: "thread-1",
+        turnId: "turn-1",
+        text: "hi",
+        cwd: "/work/shared",
+        agent: "opencode",
+      },
+    });
+    store.claimNext.mockResolvedValue(null);
+
+    const hub = createMachines(
+      prisma,
+      async (frame) => {
+        receivedFrames.push(frame);
+      },
+      onFailed,
+    );
+    const httpServer = createServer();
+    httpServer.on("upgrade", (req, socket, head) => hub.accept(req, socket as never, head));
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const port = (httpServer.address() as AddressInfo).port;
+
+    const openSocket = () =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/api/machines/connect`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        ws.once("open", () => resolve(ws));
+        ws.once("error", reject);
+      });
+
+    const waitForMessage = (ws: WebSocket, predicate: (msg: Record<string, unknown>) => boolean) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const handler = (raw: WebSocket.RawData) => {
+          const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+          if (predicate(msg)) {
+            ws.off("message", handler);
+            resolve(msg);
+          }
+        };
+        ws.on("message", handler);
+      });
+
+    try {
+      expect(isSupportedDaemonAgent("opencode")).toBe(true);
+      expect(isSupportedDaemonAgent("antigravity")).toBe(true);
+      expect(isSupportedDaemonAgent("not-an-agent")).toBe(false);
+
+      // 1. First connection sends hello with discovered agents and receives turn-1.
+      const ws1 = await openSocket();
+      const turnReceived = waitForMessage(ws1, (m) => m.type === "turn");
+      ws1.send(
+        JSON.stringify({
+          type: "hello",
+          name: "MacBook",
+          protocolVersion: 2,
+          agents: [
+            { id: "opencode", version: "1.2.20" },
+            { id: "antigravity", version: "1.4.12" },
+            { id: "invalid-agent", version: "0.0.1" },
+          ],
+        }),
+      );
+      const turnMsg = await turnReceived;
+      expect(turnMsg.turnId).toBe("turn-1");
+
+      const machines = await hub.list("user");
+      expect(machines[0]?.agents).toEqual([
+        { id: "opencode", version: "1.2.20" },
+        { id: "antigravity", version: "1.4.12" },
+      ]);
+
+      // 2. Drop ws1 mid-turn: server holds turn in grace instead of failing it.
+      const closed1 = new Promise<void>((resolve) => ws1.once("close", () => resolve()));
+      ws1.close();
+      await closed1;
+      await new Promise((r) => setTimeout(r, 30));
+      expect(store.holdConnectionForGrace).toHaveBeenCalled();
+      expect(onFailed).not.toHaveBeenCalled();
+
+      // 3. Reconnect with activeTurnIds: ["turn-1"], replay delta + done, receive done_ack.
+      const ws2 = await openSocket();
+      const heartbeat2 = waitForMessage(ws2, (m) => m.type === "lease_heartbeat");
+      ws2.send(
+        JSON.stringify({
+          type: "hello",
+          name: "MacBook",
+          protocolVersion: 2,
+          agents: [{ id: "opencode", version: "1.2.20" }],
+          activeTurnIds: ["turn-1"],
+        }),
+      );
+      await heartbeat2;
+      expect(store.reattachConnection).toHaveBeenCalledWith(
+        "machine",
+        expect.any(String),
+        expect.any(String),
+        30_000,
+        ["turn-1"],
+      );
+
+      const doneAck = waitForMessage(ws2, (m) => m.type === "done_ack");
+      ws2.send(
+        JSON.stringify({ type: "delta", threadId: "thread-1", turnId: "turn-1", text: "done!" }),
+      );
+      ws2.send(JSON.stringify({ type: "done", threadId: "thread-1", turnId: "turn-1", ok: true }));
+      const ackMsg = await doneAck;
+      expect(ackMsg.turnId).toBe("turn-1");
+      expect(onFailed).not.toHaveBeenCalled();
+      expect(receivedFrames.some((f) => f.type === "done" && f.runId === "run-1")).toBe(true);
+
+      ws2.close();
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      vi.clearAllMocks();
+    }
   });
 });

@@ -81,7 +81,7 @@ class ChangedAreasTests(unittest.TestCase):
             ("docs/getting-started.md", expect("web")),
             ("apps/www/src/page.astro", expect("web", "e2e")),
             ("packages/adapters/src/slack.ts", expect("web", "e2e", "server")),
-            ("daemon/src/main.ts", expect(*EVERY_BROWSER_AREA, "native", "all_packages")),
+            ("daemon/cmd/rakazo-daemon/main.go", expect(*EVERY_BROWSER_AREA, "native", "all_packages")),
             ("packages/adapters/src/scripted-runtime.ts", expect("web", "e2e", "server")),
             ("packages/adapters/src/host-computer-runner.ts", expect("web", "e2e", "server", "native")),
             ("packages/adapters/src/computer-workspace.ts", expect("web", "e2e", "server", "native")),
