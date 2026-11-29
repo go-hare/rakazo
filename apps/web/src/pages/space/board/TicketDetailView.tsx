@@ -360,7 +360,7 @@ export function TicketDetailView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
+    <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
       {/* Top Breadcrumb Header (Multica style h-12) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
         <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
@@ -488,8 +488,8 @@ export function TicketDetailView({
       {/* Main 2-column body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Reading & Activity Column */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="rk-scroll min-h-0 flex-1 overflow-y-auto">
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="rk-scroll relative min-h-0 flex-1 overflow-y-auto">
             <div
               className={`mx-auto w-full ${
                 mode === "page" ? "max-w-4xl px-8 py-6" : "px-5 py-4"
@@ -1009,7 +1009,7 @@ export function TicketDetailView({
 
         {/* Right Collapsible Sidebar (320px, Multica full-page mode) */}
         {mode === "page" && sidebarOpen ? (
-          <aside className="rk-scroll w-[320px] shrink-0 overflow-y-auto border-l bg-muted/10 p-4 text-[13px]">
+          <aside className="rk-scroll relative w-[320px] shrink-0 overflow-y-auto border-l bg-muted/10 p-4 text-[13px]">
             <div className="space-y-5">
               {/* Properties Section */}
               <div className="space-y-2.5">
