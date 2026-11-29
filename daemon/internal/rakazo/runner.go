@@ -493,6 +493,20 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 	savedSessionID := r.sessions.Lookup(frame.BotID, frame.Agent, frame.ThreadID)
 	prompt := composePrompt(frame.Text, frame.Volatile)
 
+	systemHash := agent.HashWarmBrief(frame.System)
+	systemAppliedPath := filepath.Join(sessionDir, "system_applied.key")
+	if strings.TrimSpace(frame.System) != "" {
+		appliedRawBytes, _ := os.ReadFile(systemAppliedPath)
+		appliedRaw := strings.TrimSpace(string(appliedRawBytes))
+		expectedApplied := ""
+		if savedSessionID != "" && systemHash != "" {
+			expectedApplied = savedSessionID + "\n" + systemHash
+		}
+		if needsPromptSystemSync(frame.Agent, savedSessionID, appliedRaw, expectedApplied) {
+			prompt = composePromptWithSystemInstructions(prompt, frame.System, savedSessionID != "")
+		}
+	}
+
 	addDirs := append([]string(nil), frame.AddDirs...)
 	if len(frame.Images) > 0 {
 		imgDir, imgPaths, err := stageTurnImages(sessionDir, frame.TurnID, frame.Images)
@@ -633,8 +647,23 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 
 	if res.ResumeRejected && !res.ResumeRejectedTransient {
 		_ = r.sessions.Forget(frame.BotID, frame.Agent, frame.ThreadID)
+		_ = os.Remove(systemAppliedPath)
 	} else if res.SessionID != "" {
 		_ = r.sessions.Remember(frame.BotID, frame.Agent, frame.ThreadID, res.SessionID)
+	}
+
+	if res.Status == "completed" {
+		effectiveSessionID := res.SessionID
+		if effectiveSessionID == "" {
+			effectiveSessionID = savedSessionID
+		}
+		if effectiveSessionID != "" {
+			if strings.TrimSpace(frame.System) != "" && systemHash != "" {
+				_ = os.WriteFile(systemAppliedPath, []byte(effectiveSessionID+"\n"+systemHash), 0o600)
+			} else {
+				_ = os.Remove(systemAppliedPath)
+			}
+		}
 	}
 
 	if len(res.Usage) > 0 {
@@ -897,6 +926,54 @@ func composePrompt(text, volatile string) string {
 		return volatile
 	}
 	return text + "\n\n" + volatile
+}
+
+// needsPromptSystemSync reports whether Bot instructions must be synced into
+// the turn prompt for this backend/session state.
+//
+//   - claude: fresh sessions load --append-system-prompt-file natively, but
+//     resumed sessions freeze their initial system prompt and ignore subsequent
+//     --append-system-prompt-file changes, so we sync once whenever instructions
+//     are added or modified mid-thread.
+//   - codex / opencode / pi / hermes / muse / droid: their pkg/agent adapters
+//     do not pass ExecOptions.SystemPrompt on the CLI (relying on workspace
+//     AGENTS.md which Rakazo avoids writing into shared cwd), so we sync once
+//     per (sessionID, systemHash).
+func needsPromptSystemSync(agentKind, savedSessionID, appliedRaw, expectedApplied string) bool {
+	switch strings.ToLower(strings.TrimSpace(agentKind)) {
+	case "claude":
+		if savedSessionID == "" {
+			return false
+		}
+		return appliedRaw != expectedApplied
+	case "codex", "opencode", "pi", "hermes", "muse", "droid":
+		if savedSessionID == "" {
+			return true
+		}
+		return appliedRaw != expectedApplied
+	default:
+		return false
+	}
+}
+
+func composePromptWithSystemInstructions(prompt, system string, resumed bool) string {
+	system = strings.TrimSpace(system)
+	if system == "" {
+		return prompt
+	}
+	header := "[Bot Instructions — follow these instructions for this conversation:]"
+	if resumed {
+		header = "[Updated Bot Instructions — apply these instructions starting now and for all subsequent replies in this conversation:]"
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteByte('\n')
+	b.WriteString(system)
+	if trimmed := strings.TrimSpace(prompt); trimmed != "" {
+		b.WriteString("\n\n")
+		b.WriteString(trimmed)
+	}
+	return b.String()
 }
 
 func composePromptWithImages(prompt string, imagePaths []string) string {

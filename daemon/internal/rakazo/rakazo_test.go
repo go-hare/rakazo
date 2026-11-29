@@ -578,3 +578,32 @@ func TestIdleBrokerReapingAndRefCountedSessionLocks(t *testing.T) {
 		t.Fatalf("expected sessionLocks to be empty after unlock, got %d", remainingLocks)
 	}
 }
+
+func TestPromptSystemSync(t *testing.T) {
+	if needsPromptSystemSync("claude", "", "", "") {
+		t.Fatalf("fresh claude session should rely on --append-system-prompt-file")
+	}
+	if !needsPromptSystemSync("claude", "sess-1", "", "sess-1\nhash-a") {
+		t.Fatalf("resumed claude session without applied system marker should sync")
+	}
+	if needsPromptSystemSync("claude", "sess-1", "sess-1\nhash-a", "sess-1\nhash-a") {
+		t.Fatalf("resumed claude session with matching applied marker should not re-sync")
+	}
+	if !needsPromptSystemSync("claude", "sess-1", "sess-1\nhash-a", "sess-1\nhash-b") {
+		t.Fatalf("resumed claude session with updated instructions should sync once")
+	}
+	if !needsPromptSystemSync("codex", "", "", "") {
+		t.Fatalf("fresh codex session should sync instructions into prompt")
+	}
+	if needsPromptSystemSync("codex", "sess-2", "sess-2\nhash-a", "sess-2\nhash-a") {
+		t.Fatalf("resumed codex session with matching applied marker should not re-sync")
+	}
+	if needsPromptSystemSync("openclaw", "", "", "") {
+		t.Fatalf("backend that natively prepends SystemPrompt should not double-sync")
+	}
+
+	got := composePromptWithSystemInstructions("Hello", "Always append [BOT_SYS_OK].", true)
+	if !strings.Contains(got, "[Updated Bot Instructions") || !strings.Contains(got, "Always append [BOT_SYS_OK].") || !strings.HasSuffix(got, "Hello") {
+		t.Fatalf("unexpected resumed prompt composition: %q", got)
+	}
+}
