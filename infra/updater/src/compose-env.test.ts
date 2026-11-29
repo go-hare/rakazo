@@ -34,7 +34,6 @@ const SHARED_SOURCES = [
 
 const SOURCES = {
   api: ["apps/api/src", ...SHARED_SOURCES],
-  worker: ["apps/worker/src", ...SHARED_SOURCES],
 } as const;
 
 const KUBERNETES_SANDBOX =
@@ -101,7 +100,6 @@ const NOT_PASSED: Record<string, string> = {
  */
 const DENIED = {
   api: ["DATABASE_MIGRATION_URL"],
-  worker: ["BETTER_AUTH_SECRET", "DATABASE_MIGRATION_URL"],
 } as const;
 
 /** Reads a source scan cannot see: names held in constants or read by third-party SDKs. */
@@ -134,7 +132,6 @@ const INDIRECT = {
     // core/secrets-guard.ts resolves these by name.
     "SCREEN_PROXY_SECRET",
   ],
-  worker: [],
 } as const;
 
 const ENV_NAME = "[A-Z][A-Z0-9_]+";
@@ -213,7 +210,7 @@ function piEnvKeys(): string[] {
   return names.map((match) => match[1] ?? "");
 }
 
-function expectedKeys(service: "api" | "worker"): string[] {
+function expectedKeys(service: "api"): string[] {
   const keys = new Set([
     ...scanEnvReads(SOURCES[service]),
     ...piEnvKeys(),
@@ -245,34 +242,30 @@ function stackEnvironment(files: string[], service: string): Record<string, unkn
   return Object.assign({}, ...files.map((file) => loadServices(file)[service]?.environment ?? {}));
 }
 
-describe("api and worker environment allowlists", () => {
+describe("api environment allowlists", () => {
   it("finds the reads it is meant to find", () => {
     const api = expectedKeys("api");
-    const worker = expectedKeys("worker");
     for (const key of ["DATABASE_URL", "ENCRYPTION_KEY", "OPENROUTER_API_KEY", "E2B_API_KEY"]) {
       expect(api).toContain(key);
-      expect(worker).toContain(key);
     }
     for (const key of ["BETTER_AUTH_SECRET", "OIDC_CLIENT_SECRET", "SCREEN_PROXY_SECRET"]) {
       expect(api).toContain(key);
-      expect(worker).not.toContain(key);
     }
     expect(api).toContain("OPENAI_API_KEY");
-    expect(worker).toContain("AWS_BEARER_TOKEN_BEDROCK");
-    expect(worker).toContain("GRAPHILE_WORKER_CONCURRENCY");
-    expect(api).not.toContain("GRAPHILE_WORKER_CONCURRENCY");
+    expect(api).toContain("AWS_BEARER_TOKEN_BEDROCK");
+    expect(api).toContain("GRAPHILE_WORKER_CONCURRENCY");
   });
 
   it("only excludes settings the code still reads", () => {
-    const read = scanEnvReads([...SOURCES.api, ...SOURCES.worker]);
+    const read = scanEnvReads([...SOURCES.api]);
     expect(Object.keys(NOT_PASSED).filter((key) => !read.has(key))).toEqual([]);
-    expect([...DENIED.api, ...DENIED.worker].filter((key) => !read.has(key))).toEqual([]);
+    expect([...DENIED.api].filter((key) => !read.has(key))).toEqual([]);
   });
 
   it.each(STACKS.map((files) => [files.join(" + "), files] as const))(
     "%s passes each process exactly the settings it reads",
     (_name, files) => {
-      for (const service of ["api", "worker"] as const) {
+      for (const service of ["api"] as const) {
         for (const file of files) expect(loadServices(file)[service]?.env_file).toBeUndefined();
         const keys = Object.keys(stackEnvironment(files, service)).sort();
         expect({ service, keys }).toEqual({ service, keys: expectedKeys(service) });
@@ -281,21 +274,10 @@ describe("api and worker environment allowlists", () => {
   );
 
   it.each(STACKS.map((files) => [files.join(" + "), files] as const))(
-    "%s keeps auth and database owner secrets out of the worker and API",
+    "%s keeps database owner secrets out of the API",
     (_name, files) => {
-      const worker = stackEnvironment(files, "worker");
-      for (const key of [
-        "BETTER_AUTH_SECRET",
-        "OIDC_CLIENT_SECRET",
-        "SCREEN_PROXY_SECRET",
-        "RAKAZO_UPDATER_TOKEN",
-        "STRIPE_SECRET_KEY",
-        "POSTGRES_PASSWORD",
-      ]) {
-        expect(worker).not.toHaveProperty(key);
-      }
       expect(stackEnvironment(files, "api")).not.toHaveProperty("RAKAZO_UPDATER_TOKEN");
-      // The database password reaches both processes only inside DATABASE_URL.
+      // The database password reaches the API only inside DATABASE_URL.
       expect(stackEnvironment(files, "api")).not.toHaveProperty("POSTGRES_PASSWORD");
       // The owner login goes only to the migrate container, which gets nothing else.
       expect(stackEnvironment(files, "api")).not.toHaveProperty("DATABASE_MIGRATION_URL");
@@ -315,7 +297,7 @@ describe("api and worker environment allowlists", () => {
         (match) => match[1] ?? "",
       );
       expect(baked).toContain("GIT_SHA");
-      for (const service of ["api", "worker"]) {
+      for (const service of ["api"]) {
         const environment = stackEnvironment(files, service);
         for (const key of baked) {
           if (key in environment)

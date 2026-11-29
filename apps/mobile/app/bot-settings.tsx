@@ -582,15 +582,17 @@ function BotSettings() {
                 />
               ) : null}
             </SettingsGroup>
-            <SettingsGroup>
-              <SettingsSwitch
-                label={t`Own computer`}
-                value={computerMode === "dedicated"}
-                onChange={(value) => setComputerMode(value ? "dedicated" : "team")}
-              />
-              {computerMaintenanceRows}
-              {computerHomeVersionRows}
-            </SettingsGroup>
+            {me?.sandboxProvider && me.sandboxProvider !== "none" ? (
+              <SettingsGroup>
+                <SettingsSwitch
+                  label={t`Own computer`}
+                  value={computerMode === "dedicated"}
+                  onChange={(value) => setComputerMode(value ? "dedicated" : "team")}
+                />
+                {computerMaintenanceRows}
+                {computerHomeVersionRows}
+              </SettingsGroup>
+            ) : null}
             {changed?.readAloud || deviceVoiceEnabled ? (
               <SettingsGroup label={t`Voice`}>
                 {changed?.readAloud ? (

@@ -28,6 +28,7 @@ export function ShellSidePanel({
   refreshBots,
   refreshGroupThread,
   computerOpen,
+  computersAvailable = true,
   computerPanel,
   routineList,
   routineEditorProps,
@@ -51,6 +52,7 @@ export function ShellSidePanel({
   refreshBots: (includeArchived?: boolean) => Promise<void>;
   refreshGroupThread: (groupId: string) => Promise<ThreadSnapshot>;
   computerOpen: boolean;
+  computersAvailable?: boolean;
   computerPanel: ReactNode;
   routineList: Omit<ComponentProps<typeof RoutineList>, "preview">;
   routineEditorProps: ComponentProps<typeof RoutineEditor> | null;
@@ -155,7 +157,8 @@ export function ShellSidePanel({
               view={botView}
               onViewChange={setPanel}
               onClose={() => setPanel(null)}
-              computer={computerPanel}
+              computersAvailable={computersAvailable}
+              computer={computersAvailable ? computerPanel : undefined}
               routines={routineList}
               focusModel={modelFocusRequest}
               onSave={async ({ computerMode, ...patch }) => {

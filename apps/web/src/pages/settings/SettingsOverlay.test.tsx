@@ -405,11 +405,13 @@ it("says what a page is for only where its name does not", async () => {
   }
 });
 
-it("offers Computers once the Space has a cloud computer, with its sizes and paired computers", async () => {
+it("always offers Computers so local daemons can be paired alongside cloud computers", async () => {
   const none = await render({ section: "computer" });
   try {
-    expect(none.container.querySelector('[data-testid="settings-nav-computer"]')).toBeNull();
-    expect(none.container.querySelector('[data-testid="cloud-computers"]')).toBeNull();
+    expect(none.container.querySelector('[data-testid="settings-nav-computer"]')?.textContent).toBe(
+      "Computers",
+    );
+    expect(none.container.querySelector('[data-testid="computer-devices"]')).not.toBeNull();
   } finally {
     await none.cleanup();
   }

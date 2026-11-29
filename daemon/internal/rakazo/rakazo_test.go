@@ -486,3 +486,95 @@ func TestSessionBrokerReusesAddressAndRebindsHandlersAcrossTurns(t *testing.T) {
 		t.Fatalf("proxy did not exit after stdin close")
 	}
 }
+
+func TestStageTurnImagesAndComposePrompt(t *testing.T) {
+	sessionDir := t.TempDir()
+	// Minimal PNG payload + data-URL JPEG payload + invalid entry to skip gracefully.
+	imgDir, paths, err := stageTurnImages(sessionDir, "turn/with..chars", []TurnImage{
+		{Mime: "image/png", Data: "iVBORw0KGgo="},
+		{Mime: "image/jpeg", Data: "data:image/jpeg;base64,/9j/4AAQ"},
+		{Mime: "image/webp", Data: "!!!not-base64!!!"},
+	})
+	if err != nil {
+		t.Fatalf("stageTurnImages: %v", err)
+	}
+	if !strings.HasPrefix(imgDir, filepath.Join(sessionDir, "attachments")) {
+		t.Fatalf("expected attachments staged inside sessionDir, got %q", imgDir)
+	}
+	if len(paths) != 2 {
+		t.Fatalf("expected 2 valid staged images, got %d: %v", len(paths), paths)
+	}
+	if filepath.Ext(paths[0]) != ".png" || filepath.Ext(paths[1]) != ".jpg" {
+		t.Fatalf("unexpected extensions: %v", paths)
+	}
+	for _, p := range paths {
+		if info, err := os.Stat(p); err != nil || info.Size() == 0 {
+			t.Fatalf("expected non-empty file at %q: err=%v", p, err)
+		}
+	}
+
+	prompt := composePromptWithImages("Describe these screenshots.", paths)
+	if !strings.Contains(prompt, "Describe these screenshots.") {
+		t.Fatalf("missing original prompt text: %q", prompt)
+	}
+	for _, p := range paths {
+		if !strings.Contains(prompt, p) {
+			t.Fatalf("expected prompt to reference %q, got:\n%s", p, prompt)
+		}
+	}
+}
+
+func TestIdleBrokerReapingAndRefCountedSessionLocks(t *testing.T) {
+	runner := NewRunner(nil, NewSessionStore(filepath.Join(t.TempDir(), "sessions.json")))
+	defer runner.Close()
+	runner.brokerIdleTTL = 50 * time.Millisecond
+
+	activeKey := SessionKey("bot-active", "claude", "thread-1")
+	idleKey := SessionKey("bot-idle", "claude", "thread-2")
+
+	bActive, err := runner.ensureSessionBroker(activeKey)
+	if err != nil {
+		t.Fatalf("ensure active broker: %v", err)
+	}
+	bIdle, err := runner.ensureSessionBroker(idleKey)
+	if err != nil {
+		t.Fatalf("ensure idle broker: %v", err)
+	}
+	idleTempDir := bIdle.tempDir
+
+	// Mark activeKey as currently running a turn so reaper must NOT close it.
+	runner.mu.Lock()
+	runner.bySessionKey[activeKey] = &activeTurn{sessionKey: activeKey}
+	runner.mu.Unlock()
+
+	reaped := runner.reapIdleBrokers(time.Now().Add(time.Second))
+	if reaped != 1 {
+		t.Fatalf("expected 1 idle broker reaped, got %d", reaped)
+	}
+	if idleTempDir != "" {
+		if _, err := os.Stat(idleTempDir); !os.IsNotExist(err) {
+			t.Fatalf("expected idle broker tempDir %q removed after reap", idleTempDir)
+		}
+	}
+	runner.mu.Lock()
+	_, activeStillPresent := runner.sessionBrokers[activeKey]
+	_, idleStillPresent := runner.sessionBrokers[idleKey]
+	delete(runner.bySessionKey, activeKey)
+	runner.mu.Unlock()
+	if !activeStillPresent || idleStillPresent {
+		t.Fatalf("unexpected broker map state: active=%v idle=%v", activeStillPresent, idleStillPresent)
+	}
+	if bActive.closed {
+		t.Fatalf("active broker should remain open")
+	}
+
+	// Verify ref-counted session lock cleans up after release.
+	unlock := runner.acquireSessionLock(idleKey)
+	unlock()
+	runner.mu.Lock()
+	remainingLocks := len(runner.sessionLocks)
+	runner.mu.Unlock()
+	if remainingLocks != 0 {
+		t.Fatalf("expected sessionLocks to be empty after unlock, got %d", remainingLocks)
+	}
+}

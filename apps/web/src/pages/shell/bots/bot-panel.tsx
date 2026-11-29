@@ -74,6 +74,7 @@ export function BotSettings({
   view = "settings",
   onViewChange,
   onClose,
+  computersAvailable = true,
   computer,
   routines,
   onSave,
@@ -85,6 +86,7 @@ export function BotSettings({
   view?: BotPanelView;
   onViewChange?: (view: BotPanelView) => void;
   onClose?: () => void;
+  computersAvailable?: boolean;
   computer?: ReactNode;
   routines?: Omit<ComponentProps<typeof RoutineList>, "preview">;
   focusModel?: number;
@@ -681,15 +683,17 @@ export function BotSettings({
                   void enqueueSave({ notifyOnFinish: checked });
                 }}
               />
-              <SwitchRow
-                id={`${ids}-own-computer`}
-                label={<Trans>Own computer</Trans>}
-                checked={computerMode === "dedicated"}
-                disabled={saving}
-                onChange={(checked) => setComputerMode(checked ? "dedicated" : "team")}
-              />
+              {computersAvailable ? (
+                <SwitchRow
+                  id={`${ids}-own-computer`}
+                  label={<Trans>Own computer</Trans>}
+                  checked={computerMode === "dedicated"}
+                  disabled={saving}
+                  onChange={(checked) => setComputerMode(checked ? "dedicated" : "team")}
+                />
+              ) : null}
               {/* Read only once the settings are open: listing versions reads object storage. */}
-              {settingsOpen ? <ComputerHomeVersions botId={bot.id} /> : null}
+              {computersAvailable && settingsOpen ? <ComputerHomeVersions botId={bot.id} /> : null}
               {changed.readAloud ? (
                 <SwitchRow
                   id={`${ids}-auto-speak`}
@@ -758,6 +762,7 @@ export function BotSettings({
             {changed.tools ? (
               <ToolsGroup
                 ids={ids}
+                computersAvailable={computersAvailable}
                 disabledBuiltinTools={disabledBuiltinTools}
                 onDisable={disableBuiltinTool}
                 onEnable={(toolName) => {

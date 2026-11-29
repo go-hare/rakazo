@@ -692,6 +692,7 @@ describe("billing", () => {
       signupSurvey: { upsert: upsertSignupSurvey },
       userModelPreference: { findFirst: vi.fn().mockResolvedValue(null) },
       deploymentSettings: { findUnique: vi.fn().mockResolvedValue(null) },
+      bot: { findMany: vi.fn().mockResolvedValue([]) },
     } as unknown as PrismaClient;
     const deps = {
       prisma,

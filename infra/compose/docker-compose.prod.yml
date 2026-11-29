@@ -88,6 +88,7 @@ x-app-environment: &app-environment # Runtime
   # Logs, errors, traces and analytics
   LOG_LEVEL:
   GRAPHILE_LOGGER_DEBUG:
+  GRAPHILE_WORKER_CONCURRENCY:
   SECURITY_EVENT_RETENTION_DAYS:
   AUDIT_EVENT_RETENTION_DAYS:
   CHAT_HISTORY_RETENTION_DAYS:
@@ -516,6 +517,7 @@ services:
     # process before its graceful shutdown finishes in-flight requests and jobs.
     working_dir: /app/apps/api
     command: ["node", "--enable-source-maps", "dist/index.js"]
+    stop_grace_period: 50m
     init: true
     logging: *logging
     security_opt:
@@ -612,58 +614,6 @@ services:
       # Probe every second while starting, so a deploy hands traffic over as soon as it can.
       start_period: 2m
       start_interval: 1s
-
-  worker:
-    image: ${RAKAZO_IMAGE:-ghcr.io/elie222/rakazo/app}:${RAKAZO_IMAGE_TAG:-local}
-    build:
-      context: ../..
-      dockerfile: infra/compose/Dockerfile
-      args:
-        GIT_SHA: ${GIT_SHA:-}
-    restart: unless-stopped
-    # Directly, not through pnpm, so a stop reaches it (see the api command).
-    working_dir: /app/apps/worker
-    # Busy runs allocate fast; a larger young generation cuts the garbage collection that otherwise
-    # takes most of the worker's CPU.
-    command: ["node", "--enable-source-maps", "--max-semi-space-size=64", "dist/index.js"]
-    # A stop lets the running jobs finish rather than killing them mid-way, which would leave each
-    # locked for hours. Above JOB_DRAIN_TIMEOUT_MS in packages/adapters/src/runs/wakeups/wakeup.ts.
-    stop_grace_period: 50m
-    healthcheck:
-      test: ["CMD", "node", "dist/health-check.js"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 2m
-      # Probe every second while starting, so a deploy hands runs over as soon as it can.
-      start_interval: 1s
-    init: true
-    logging: *logging
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    pids_limit: 512
-    mem_limit: ${RAKAZO_WORKER_MEMORY_LIMIT:-2g}
-    deploy:
-      replicas: ${RAKAZO_WORKER_REPLICAS:-1}
-    environment:
-      <<: *app-environment
-      WEB_ORIGIN:
-      GRAPHILE_WORKER_CONCURRENCY:
-      # A stopping worker ends the turns it is running before it hands them back, which fits
-      # inside stop_grace_period. The deploy starts its replacement first, so nothing waits.
-      RUN_DRAIN_ENABLED: ${RUN_DRAIN_ENABLED:-true}
-    volumes:
-      - appdata:/data
-    networks:
-      - app
-      - data
-    depends_on:
-      postgres:
-        condition: service_healthy
-      api:
-        condition: service_healthy
 
   web:
     image: ${RAKAZO_IMAGE:-ghcr.io/elie222/rakazo/app}:${RAKAZO_IMAGE_TAG:-local}

@@ -2,6 +2,7 @@ package rakazo
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -20,8 +21,21 @@ import (
 )
 
 const (
-	teamActionTimeout = 45 * time.Second
+	teamActionTimeout     = 45 * time.Second
+	defaultBrokerIdleTTL  = 30 * time.Minute
+	brokerReapInterval    = 5 * time.Minute
+	turnAttachmentsMaxAge = 24 * time.Hour
 )
+
+type sessionLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type managedBroker struct {
+	broker   *Broker
+	lastUsed time.Time
+}
 
 type EmitFunc func(frame any)
 
@@ -49,20 +63,24 @@ type activeTurn struct {
 // sharing the same cwd run concurrently and are isolated strictly by session
 // (botId + agent + threadId).
 type Runner struct {
-	logger   *slog.Logger
-	sessions *SessionStore
-	reports  *ReportQueue
-	warmPool *agent.WarmSessionPool
+	logger        *slog.Logger
+	sessions      *SessionStore
+	reports       *ReportQueue
+	warmPool      *agent.WarmSessionPool
+	brokerIdleTTL time.Duration
+
+	closeOnce sync.Once
+	stopCh    chan struct{}
 
 	sinkMu sync.RWMutex
 	sink   EmitFunc
 
 	mu             sync.Mutex
-	byTurn         map[string]*activeTurn // turnID -> activeTurn
-	bySessionKey   map[string]*activeTurn // sessionKey -> currently running turn for that session
-	byThread       map[string]*activeTurn // threadID -> latest active turn (for steer fallback)
-	sessionLocks   map[string]*sync.Mutex // per-session mutex so two turns on the same (bot,agent,thread) serialize cleanly
-	sessionBrokers map[string]*Broker     // per-session persistent MCP broker so WarmSessionPool keeps a stable MCP config
+	byTurn         map[string]*activeTurn       // turnID -> activeTurn
+	bySessionKey   map[string]*activeTurn       // sessionKey -> currently running turn for that session
+	byThread       map[string]*activeTurn       // threadID -> latest active turn (for steer fallback)
+	sessionLocks   map[string]*sessionLockEntry // ref-counted per-session mutex so two turns on the same (bot,agent,thread) serialize cleanly
+	sessionBrokers map[string]*managedBroker    // per-session persistent MCP broker (reaped when idle past brokerIdleTTL)
 }
 
 func NewRunner(logger *slog.Logger, sessions *SessionStore) *Runner {
@@ -79,17 +97,21 @@ func NewRunnerWithReports(logger *slog.Logger, sessions *SessionStore, reports *
 	if reports == nil {
 		reports = NewReportQueue("")
 	}
-	return &Runner{
+	r := &Runner{
 		logger:         logger,
 		sessions:       sessions,
 		reports:        reports,
 		warmPool:       agent.NewWarmSessionPoolFromEnv(logger),
+		brokerIdleTTL:  defaultBrokerIdleTTL,
+		stopCh:         make(chan struct{}),
 		byTurn:         make(map[string]*activeTurn),
 		bySessionKey:   make(map[string]*activeTurn),
 		byThread:       make(map[string]*activeTurn),
-		sessionLocks:   make(map[string]*sync.Mutex),
-		sessionBrokers: make(map[string]*Broker),
+		sessionLocks:   make(map[string]*sessionLockEntry),
+		sessionBrokers: make(map[string]*managedBroker),
 	}
+	go r.brokerReaperLoop()
+	return r
 }
 
 // SetSink swaps the active WebSocket frame emitter. Setting nil detaches the
@@ -208,15 +230,18 @@ func (r *Runner) AckTurnReport(turnID string) {
 }
 
 func (r *Runner) Close() {
+	r.closeOnce.Do(func() {
+		close(r.stopCh)
+	})
 	r.CancelAll()
 	if r.warmPool != nil {
 		r.warmPool.Close()
 	}
 	r.mu.Lock()
 	brokers := make([]*Broker, 0, len(r.sessionBrokers))
-	for key, b := range r.sessionBrokers {
+	for key, entry := range r.sessionBrokers {
 		delete(r.sessionBrokers, key)
-		brokers = append(brokers, b)
+		brokers = append(brokers, entry.broker)
 	}
 	r.mu.Unlock()
 	for _, b := range brokers {
@@ -224,11 +249,49 @@ func (r *Runner) Close() {
 	}
 }
 
+func (r *Runner) brokerReaperLoop() {
+	ticker := time.NewTicker(brokerReapInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.stopCh:
+			return
+		case now := <-ticker.C:
+			r.reapIdleBrokers(now)
+		}
+	}
+}
+
+func (r *Runner) reapIdleBrokers(now time.Time) int {
+	ttl := r.brokerIdleTTL
+	if ttl <= 0 {
+		return 0
+	}
+	r.mu.Lock()
+	var expired []*Broker
+	for key, entry := range r.sessionBrokers {
+		if _, active := r.bySessionKey[key]; active {
+			continue
+		}
+		if now.Sub(entry.lastUsed) >= ttl {
+			delete(r.sessionBrokers, key)
+			expired = append(expired, entry.broker)
+		}
+	}
+	r.mu.Unlock()
+	for _, b := range expired {
+		b.Close()
+	}
+	return len(expired)
+}
+
 func (r *Runner) ensureSessionBroker(key string) (*Broker, error) {
+	now := time.Now()
 	r.mu.Lock()
 	if existing, ok := r.sessionBrokers[key]; ok {
+		existing.lastUsed = now
 		r.mu.Unlock()
-		return existing, nil
+		return existing.broker, nil
 	}
 	r.mu.Unlock()
 
@@ -239,24 +302,36 @@ func (r *Runner) ensureSessionBroker(key string) (*Broker, error) {
 
 	r.mu.Lock()
 	if existing, ok := r.sessionBrokers[key]; ok {
+		existing.lastUsed = now
 		r.mu.Unlock()
 		broker.Close()
-		return existing, nil
+		return existing.broker, nil
 	}
-	r.sessionBrokers[key] = broker
+	r.sessionBrokers[key] = &managedBroker{broker: broker, lastUsed: now}
 	r.mu.Unlock()
 	return broker, nil
 }
 
-func (r *Runner) sessionMutex(key string) *sync.Mutex {
+func (r *Runner) acquireSessionLock(key string) func() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	m, ok := r.sessionLocks[key]
+	entry, ok := r.sessionLocks[key]
 	if !ok {
-		m = &sync.Mutex{}
-		r.sessionLocks[key] = m
+		entry = &sessionLockEntry{}
+		r.sessionLocks[key] = entry
 	}
-	return m
+	entry.refs++
+	r.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		r.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && r.sessionLocks[key] == entry {
+			delete(r.sessionLocks, key)
+		}
+		r.mu.Unlock()
+	}
 }
 
 // RunTurn launches one turn asynchronously for the given CloudFrame.
@@ -266,9 +341,8 @@ func (r *Runner) RunTurn(parentCtx context.Context, frame *CloudFrame, emit Emit
 
 func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit EmitFunc) {
 	sKey := SessionKey(frame.BotID, frame.Agent, frame.ThreadID)
-	sLock := r.sessionMutex(sKey)
-	sLock.Lock()
-	defer sLock.Unlock()
+	unlockSession := r.acquireSessionLock(sKey)
+	defer unlockSession()
 
 	if parentCtx.Err() != nil {
 		return
@@ -419,6 +493,18 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 	savedSessionID := r.sessions.Lookup(frame.BotID, frame.Agent, frame.ThreadID)
 	prompt := composePrompt(frame.Text, frame.Volatile)
 
+	addDirs := append([]string(nil), frame.AddDirs...)
+	if len(frame.Images) > 0 {
+		imgDir, imgPaths, err := stageTurnImages(sessionDir, frame.TurnID, frame.Images)
+		if err != nil {
+			r.logger.Warn("failed to stage turn images", "turn_id", frame.TurnID, "error", err)
+		} else if len(imgPaths) > 0 {
+			addDirs = append(addDirs, imgDir)
+			prompt = composePromptWithImages(prompt, imgPaths)
+		}
+		pruneOldTurnAttachments(filepath.Join(sessionDir, "attachments"), time.Now().Add(-turnAttachmentsMaxAge))
+	}
+
 	opts := agent.ExecOptions{
 		Cwd:                    frame.Cwd,
 		Model:                  frame.Model,
@@ -435,7 +521,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		Tools:                  frame.Tools,
 		AllowedTools:           allowedMCPTools,
 		DisallowedTools:        frame.DisallowedTools,
-		AddDirs:                frame.AddDirs,
+		AddDirs:                addDirs,
 		OnUsage: func(usage map[string]agent.TokenUsage) {
 			if turn.isSettled() {
 				return
@@ -743,7 +829,12 @@ func (r *Runner) finishTurn(t *activeTurn) {
 	if r.byThread[t.threadID] == t {
 		delete(r.byThread, t.threadID)
 	}
+	if entry, ok := r.sessionBrokers[t.sessionKey]; ok {
+		entry.lastUsed = time.Now()
+	}
 	r.mu.Unlock()
+
+	r.reapIdleBrokers(time.Now())
 }
 
 func (r *Runner) settleAndEmitDone(t *activeTurn, emit EmitFunc, ok bool, errMsg string) {
@@ -806,6 +897,107 @@ func composePrompt(text, volatile string) string {
 		return volatile
 	}
 	return text + "\n\n" + volatile
+}
+
+func composePromptWithImages(prompt string, imagePaths []string) string {
+	if len(imagePaths) == 0 {
+		return prompt
+	}
+	var b strings.Builder
+	if trimmed := strings.TrimSpace(prompt); trimmed != "" {
+		b.WriteString(trimmed)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("[Attached images saved locally — inspect them with your file/image reading tool:]\n")
+	for _, p := range imagePaths {
+		b.WriteString("- ")
+		b.WriteString(p)
+		b.WriteByte('\n')
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func stageTurnImages(sessionDir, turnID string, images []TurnImage) (string, []string, error) {
+	if len(images) == 0 {
+		return "", nil, nil
+	}
+	safeTurn := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, strings.TrimSpace(turnID))
+	if safeTurn == "" {
+		safeTurn = uuid.NewString()
+	}
+	dir := filepath.Join(sessionDir, "attachments", safeTurn)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", nil, err
+	}
+	paths := make([]string, 0, len(images))
+	for i, img := range images {
+		rawData := strings.TrimSpace(img.Data)
+		if rawData == "" {
+			continue
+		}
+		if idx := strings.Index(rawData, ";base64,"); strings.HasPrefix(rawData, "data:") && idx >= 0 {
+			rawData = rawData[idx+len(";base64,"):]
+		}
+		decoded, err := base64.StdEncoding.DecodeString(rawData)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(rawData)
+			if err != nil {
+				continue
+			}
+		}
+		if len(decoded) == 0 {
+			continue
+		}
+		ext := imageExtForMime(img.Mime)
+		filePath := filepath.Join(dir, fmt.Sprintf("image-%d%s", i+1, ext))
+		if err := os.WriteFile(filePath, decoded, 0o600); err != nil {
+			return "", nil, err
+		}
+		paths = append(paths, filePath)
+	}
+	if len(paths) == 0 {
+		_ = os.RemoveAll(dir)
+		return "", nil, nil
+	}
+	return dir, paths, nil
+}
+
+func imageExtForMime(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0])) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/svg+xml":
+		return ".svg"
+	default:
+		return ".bin"
+	}
+}
+
+func pruneOldTurnAttachments(attachmentsRoot string, cutoff time.Time) {
+	entries, err := os.ReadDir(attachmentsRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(attachmentsRoot, entry.Name()))
+		}
+	}
 }
 
 func buildTurnMCPConfig(
