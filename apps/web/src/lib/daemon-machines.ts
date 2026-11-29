@@ -16,10 +16,13 @@ export interface DaemonMachine {
   agents?: DaemonMachineAgent[];
 }
 
+export type DaemonPermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "plan";
+
 export interface DaemonPin {
   machineId: string;
   cwd: string;
   agent?: string;
+  permission?: DaemonPermissionMode;
 }
 
 export async function listDaemonMachines(): Promise<{
@@ -43,12 +46,13 @@ export async function pinDaemonMachine(
   machineId: string,
   cwd: string,
   agent: string,
+  permission?: DaemonPermissionMode,
 ): Promise<void> {
   const response = await fetch(`/api/bots/${botId}/machine`, {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ machineId, cwd, agent }),
+    body: JSON.stringify({ machineId, cwd, agent, ...(permission ? { permission } : {}) }),
     signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new Error(t`Could not change`);

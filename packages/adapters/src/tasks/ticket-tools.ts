@@ -188,6 +188,7 @@ export async function createTicket(
     description?: string;
     status?: string;
     priority?: string;
+    permissionMode?: string | null;
     position?: number;
     dueDate?: string | null;
     labels?: string[];
@@ -238,6 +239,7 @@ export async function createTicket(
         description: data.description ?? null,
         status: data.status,
         priority: data.priority,
+        permissionMode: data.permissionMode ?? null,
         position: maxPos,
         dueDate: dueDate ?? null,
         labels: labels ?? [],
@@ -275,6 +277,7 @@ export async function updateTicket(
     description?: string | null;
     priority?: string | null;
     status?: string;
+    permissionMode?: string | null;
     position?: number;
     dueDate?: string | null;
     labels?: string[];
@@ -313,6 +316,7 @@ export async function updateTicket(
         ...(data.title !== undefined ? { title: data.title } : {}),
         ...(data.description !== undefined ? { description: data.description } : {}),
         ...(data.priority !== undefined ? { priority: data.priority ?? "normal" } : {}),
+        ...(data.permissionMode !== undefined ? { permissionMode: data.permissionMode } : {}),
         ...(data.position !== undefined ? { position: data.position } : {}),
         ...(dueDate !== undefined ? { dueDate } : {}),
         ...(labels !== undefined ? { labels } : {}),

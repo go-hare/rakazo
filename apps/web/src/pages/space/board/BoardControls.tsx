@@ -1,4 +1,10 @@
-import type { Bot, Ticket, TicketPriority, TicketStatus } from "@rakazo/contracts";
+import type {
+  Bot,
+  Ticket,
+  TicketPermissionMode,
+  TicketPriority,
+  TicketStatus,
+} from "@rakazo/contracts";
 import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
 import {
   AlertDialog,
@@ -44,6 +50,7 @@ import {
   CompactSelect,
   DueDatePicker,
   ParentTicketPicker,
+  PermissionModePicker,
   PriorityIcon,
   PriorityPicker,
   StatusIcon,
@@ -848,18 +855,18 @@ export function CreateTicketModal({
     description?: string;
     status: TicketStatus;
     priority: TicketPriority;
+    permissionMode: TicketPermissionMode | null;
     assigneeBotId: string | null;
     dueDate: string | null;
     labels: string[];
     parentTicketId: string | null;
   }) => void;
 }) {
-  const statusLabels = useTicketStatusLabels();
-  const priorityLabels = useTicketPriorityLabels();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<TicketStatus>(defaults?.status ?? "todo");
   const [priority, setPriority] = useState<TicketPriority>("normal");
+  const [permissionMode, setPermissionMode] = useState<TicketPermissionMode | null>(null);
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(
     defaults?.assigneeBotId !== undefined ? defaults.assigneeBotId : (bots[0]?.id ?? null),
   );
@@ -882,6 +889,7 @@ export function CreateTicketModal({
       description: description.trim() || undefined,
       status,
       priority,
+      permissionMode,
       assigneeBotId,
       dueDate,
       labels,
@@ -940,6 +948,11 @@ export function CreateTicketModal({
               tickets={tickets.filter((t) => !t.parentTicketId)}
               onChange={setParentTicketId}
               className="max-w-[180px] border border-border/70 bg-muted/30"
+            />
+            <PermissionModePicker
+              value={permissionMode}
+              onChange={setPermissionMode}
+              className="border-border/70 bg-muted/30"
             />
           </div>
 

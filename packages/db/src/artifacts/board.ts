@@ -1,6 +1,14 @@
-import type { Board, Ticket, TicketComment, TicketPriority, TicketStatus } from "@rakazo/contracts";
+import type {
+  Board,
+  Ticket,
+  TicketComment,
+  TicketPermissionMode,
+  TicketPriority,
+  TicketStatus,
+} from "@rakazo/contracts";
 import {
   parseTicketRef,
+  TicketPermissionModeSchema,
   TicketPrioritySchema,
   TicketStatusSchema,
   ticketRef,
@@ -90,6 +98,14 @@ function coerceTicketPriority(value: string | null | undefined): TicketPriority 
   return parsed.success ? parsed.data : "normal";
 }
 
+function coerceTicketPermissionMode(
+  value: string | null | undefined,
+): TicketPermissionMode | null {
+  if (!value) return null;
+  const parsed = TicketPermissionModeSchema.safeParse(value.trim());
+  return parsed.success ? parsed.data : null;
+}
+
 export type TicketDtoExtras = {
   subIssueCount?: number;
   subIssueDoneCount?: number;
@@ -112,6 +128,7 @@ export function toTicketDto(
     description: row.description,
     status: coerceTicketStatus(row.status),
     priority: coerceTicketPriority(row.priority),
+    permissionMode: coerceTicketPermissionMode(row.permissionMode),
     position: row.position ?? 0,
     dueDate: row.dueDate ? row.dueDate.toISOString() : null,
     labels: Array.isArray(row.labels) ? row.labels : [],

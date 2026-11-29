@@ -24,6 +24,15 @@ export const TicketPrioritySchema = z.enum(TICKET_PRIORITIES);
 export type TicketPriority = z.infer<typeof TicketPrioritySchema>;
 const DEFAULT_TICKET_PRIORITY: TicketPriority = "normal";
 
+export const TICKET_PERMISSION_MODES = [
+  "default",
+  "acceptEdits",
+  "bypassPermissions",
+  "plan",
+] as const;
+export const TicketPermissionModeSchema = z.enum(TICKET_PERMISSION_MODES);
+export type TicketPermissionMode = z.infer<typeof TicketPermissionModeSchema>;
+
 export const TICKET_TITLE_MAX_LENGTH = 200;
 export const TICKET_DESCRIPTION_MAX_LENGTH = 20_000;
 const TICKET_PREFIX_MAX_LENGTH = 12;
@@ -137,6 +146,7 @@ export const TicketSchema = z.object({
   description: z.string().nullable(),
   status: TicketStatusSchema,
   priority: TicketPrioritySchema,
+  permissionMode: TicketPermissionModeSchema.nullable().default(null),
   position: z.number().default(0),
   dueDate: z.string().nullable().default(null),
   labels: z.array(z.string()).default([]),
@@ -185,6 +195,7 @@ export const CreateTicketInput = z.object({
   description: z.string().max(TICKET_DESCRIPTION_MAX_LENGTH).optional(),
   status: TicketStatusSchema.default("todo"),
   priority: TicketPrioritySchema.default(DEFAULT_TICKET_PRIORITY),
+  permissionMode: TicketPermissionModeSchema.nullable().optional(),
   position: z.number().optional(),
   dueDate: z.string().nullable().optional(),
   labels: z.array(TicketLabelSchema).max(20).optional(),
@@ -199,6 +210,7 @@ export const UpdateTicketInput = z.object({
   description: z.string().max(TICKET_DESCRIPTION_MAX_LENGTH).nullable().optional(),
   priority: TicketPrioritySchema.nullable().optional(),
   status: TicketStatusSchema.optional(),
+  permissionMode: TicketPermissionModeSchema.nullable().optional(),
   position: z.number().optional(),
   dueDate: z.string().nullable().optional(),
   labels: z.array(TicketLabelSchema).max(20).optional(),

@@ -128,12 +128,15 @@ export interface MachineHub {
     cwd: string,
     agent: string | undefined,
     userId: string,
+    permission?: string,
   ): Promise<boolean>;
   unpin(botId: string, userId: string): Promise<boolean>;
   pinned(botId: string): ReturnType<Store["pinned"]>;
   assignments(
     userId: string,
-  ): Promise<Record<string, { machineId: string; cwd: string; agent?: string }>>;
+  ): Promise<
+    Record<string, { machineId: string; cwd: string; agent?: string; permission?: string }>
+  >;
   online(machineId: string): Promise<boolean>;
   push(machineId: string, frame: Record<string, unknown>): boolean;
   send(machineId: string, spaceId: string, turn: MachineTurn): Promise<void>;
@@ -493,14 +496,26 @@ const result = await response.json(); if (result.callback) location.href = resul
         };
       });
     },
-    pin: (botId, machineId, cwd, agent, userId) => store.pin(userId, botId, machineId, cwd, agent),
+    pin: (
+      botId: string,
+      machineId: string,
+      cwd: string,
+      agent: string | undefined,
+      userId: string,
+      permission?: string,
+    ) => store.pin(userId, botId, machineId, cwd, agent, permission),
     unpin: (botId, userId) => store.unpin(userId, botId),
     pinned: (botId) => store.pinned(botId),
     async assignments(userId) {
       return Object.fromEntries(
-        (await store.assignments(userId)).map(({ botId, machineId, cwd, agent }) => [
+        (await store.assignments(userId)).map(({ botId, machineId, cwd, agent, permission }) => [
           botId,
-          { machineId, cwd, ...(agent ? { agent } : {}) },
+          {
+            machineId,
+            cwd,
+            ...(agent ? { agent } : {}),
+            ...(permission ? { permission } : {}),
+          },
         ]),
       );
     },

@@ -3,7 +3,12 @@ import type { Bot } from "@rakazo/contracts";
 import { Button, Field, FieldLabel, Input } from "@rakazo/ui-web";
 import { queryOptions } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useState } from "react";
-import type { DaemonMachine, DaemonMachineAgent, DaemonPin } from "../../lib/daemon-machines";
+import type {
+  DaemonMachine,
+  DaemonMachineAgent,
+  DaemonPermissionMode,
+  DaemonPin,
+} from "../../lib/daemon-machines";
 import {
   listDaemonMachines,
   pinDaemonMachine,
@@ -104,13 +109,19 @@ export function ComputerDeviceSettings() {
     void load();
   }, [load]);
 
-  async function save(botId: string, machineId: string, cwd: string, agent: string) {
+  async function save(
+    botId: string,
+    machineId: string,
+    cwd: string,
+    agent: string,
+    permission?: DaemonPermissionMode,
+  ) {
     const directory = cwd.trim();
     if (machineId && !directory) return;
     setPending(true);
     setError(null);
     try {
-      await pinDaemonMachine(botId, machineId, directory, agent);
+      await pinDaemonMachine(botId, machineId, directory, agent, permission);
     } catch {
       setError(t`Could not change`);
     } finally {
@@ -208,6 +219,8 @@ export function ComputerDeviceSettings() {
                     String(data.get("machine") ?? ""),
                     String(data.get("cwd") ?? ""),
                     String(data.get("agent") ?? defaultAgent),
+                    (String(data.get("permission") ?? pin?.permission ?? "default") ||
+                      "default") as DaemonPermissionMode,
                   );
                 }}
               >
@@ -242,6 +255,19 @@ export function ComputerDeviceSettings() {
                       {option.label}
                     </option>
                   ))}
+                </select>
+                <select
+                  key={`${bot.id}:${pin?.permission ?? "default"}`}
+                  className={`${SELECT_CLASS} max-w-full min-w-28 shrink-0`}
+                  name="permission"
+                  aria-label={t`${bot.name} permission mode`}
+                  defaultValue={pin?.permission ?? "default"}
+                  disabled={pending}
+                >
+                  <option value="default">每次询问</option>
+                  <option value="acceptEdits">自动编辑</option>
+                  <option value="bypassPermissions">全自动免审批</option>
+                  <option value="plan">只读计划</option>
                 </select>
                 <Field className="min-w-0 flex-1 basis-40">
                   <FieldLabel htmlFor={`${cwdId}-${bot.id}`} className="sr-only">

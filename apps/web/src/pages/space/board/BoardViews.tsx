@@ -1,4 +1,10 @@
-import type { Bot, Ticket, TicketPriority, TicketStatus } from "@rakazo/contracts";
+import type {
+  Bot,
+  Ticket,
+  TicketPermissionMode,
+  TicketPriority,
+  TicketStatus,
+} from "@rakazo/contracts";
 import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
 import {
   Checkbox,
@@ -43,6 +49,7 @@ export type TicketPatch = {
   title?: string;
   status?: TicketStatus;
   priority?: TicketPriority;
+  permissionMode?: TicketPermissionMode | null;
   assigneeBotId?: string | null;
   dueDate?: string | null;
   labels?: string[];

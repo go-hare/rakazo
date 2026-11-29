@@ -77,7 +77,7 @@ it("switches a pinned bot back to the server", async () => {
   const select = host.querySelector("select");
   if (select) select.value = "";
   await act(async () => host.querySelector("form")?.requestSubmit());
-  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "", "/work/scout", "claude");
+  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "", "/work/scout", "claude", "default");
 });
 
 it("pins a bot to a machine and directory", async () => {
@@ -93,7 +93,7 @@ it("pins a bot to a machine and directory", async () => {
   if (select) select.value = "m1";
   if (input) input.value = "/work/scout";
   await act(async () => host.querySelector("form")?.requestSubmit());
-  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "m1", "/work/scout", "claude");
+  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "m1", "/work/scout", "claude", "default");
 });
 
 it("displays discovered CLIs from a connected daemon and lets bots pin any supported agent", async () => {
@@ -119,8 +119,15 @@ it("displays discovered CLIs from a connected daemon and lets bots pin any suppo
   expect(selects[1]?.textContent).toContain("antigravity (1.4.12)");
   expect(selects[1]?.textContent).toContain("opencode (1.2.20)");
   if (selects[1]) selects[1].value = "antigravity";
+  if (selects[2]) selects[2].value = "bypassPermissions";
   await act(async () => host.querySelector("form")?.requestSubmit());
-  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "m1", "/work/shared", "antigravity");
+  expect(pinDaemonMachine).toHaveBeenCalledWith(
+    "bot-1",
+    "m1",
+    "/work/shared",
+    "antigravity",
+    "bypassPermissions",
+  );
 });
 
 it("removes a connected computer and still lets a bot pinned to it switch back to Server", async () => {
@@ -150,5 +157,5 @@ it("removes a connected computer and still lets a bot pinned to it switch back t
   const select = host.querySelector("select");
   expect(select?.value).toBe("");
   await act(async () => host.querySelector("form")?.requestSubmit());
-  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "", "/work/scout", "claude");
+  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "", "/work/scout", "claude", "default");
 });

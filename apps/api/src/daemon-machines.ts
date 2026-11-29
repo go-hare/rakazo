@@ -274,6 +274,7 @@ export function mountDaemonMachines(
       machineId?: unknown;
       cwd?: unknown;
       agent?: unknown;
+      permission?: unknown;
     } | null;
     if (body?.machineId === "") {
       await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, () =>
@@ -284,11 +285,19 @@ export function mountDaemonMachines(
     const machineId = typeof body?.machineId === "string" ? body.machineId : "";
     const cwd = typeof body?.cwd === "string" ? body.cwd : "";
     const agent = typeof body?.agent === "string" && body.agent ? body.agent : undefined;
+    const permission =
+      typeof body?.permission === "string" &&
+      (body.permission === "default" ||
+        body.permission === "acceptEdits" ||
+        body.permission === "bypassPermissions" ||
+        body.permission === "plan")
+        ? body.permission
+        : undefined;
     if (agent !== undefined && !isSupportedDaemonAgent(agent)) {
       return c.json({ error: "不支持这个 agent" }, 400);
     }
     const pinned = await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, () =>
-      machines.pin(bot.id, machineId, cwd, agent, user.userId),
+      machines.pin(bot.id, machineId, cwd, agent, user.userId, permission),
     );
     if (!pinned) {
       return c.json({ error: "没有这台机器，或者没给目录" }, 400);
@@ -396,6 +405,12 @@ export function createDaemonRunGateway(
           signal: input.signal,
         },
       );
+      const runTicket = await prisma.run.findUnique({
+        where: { id: input.runId },
+        select: { ticket: { select: { permissionMode: true } } },
+      });
+      const effectivePermission =
+        runTicket?.ticket?.permissionMode || pin.permission || "default";
       const turnId = randomUUID();
       const submitted = await machines.store.submitTurn({
         runId: input.runId,
@@ -416,7 +431,7 @@ export function createDaemonRunGateway(
           text: turnContext.text,
           cwd: pin.cwd,
           agent,
-          permission: "default",
+          permission: effectivePermission,
           ...(turnContext.system ? { system: turnContext.system } : {}),
           ...(turnContext.images.length
             ? {

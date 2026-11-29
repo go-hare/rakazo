@@ -178,8 +178,22 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         return true;
       });
     },
-    async pin(userId: string, botId: string, machineId: string, cwd: string, agent?: string) {
+    async pin(
+      userId: string,
+      botId: string,
+      machineId: string,
+      cwd: string,
+      agent?: string,
+      permission?: string,
+    ) {
       if (!cwd) return false;
+      const perm =
+        permission === "acceptEdits" ||
+        permission === "bypassPermissions" ||
+        permission === "plan" ||
+        permission === "default"
+          ? permission
+          : undefined;
       return prisma.$transaction(async (tx) => {
         const machine = await tx.$queryRaw<
           Array<{ id: string }>
@@ -191,8 +205,13 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         if (!machine.length || !bot) return false;
         await tx.daemonAssignment.upsert({
           where: { botId },
-          create: { botId, machineId, cwd, agent },
-          update: { machineId, cwd, agent: agent ?? null },
+          create: { botId, machineId, cwd, agent, permission: perm ?? "default" },
+          update: {
+            machineId,
+            cwd,
+            agent: agent ?? null,
+            ...(perm !== undefined ? { permission: perm } : {}),
+          },
         });
         return true;
       });
@@ -206,13 +225,13 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
     async pinned(botId: string) {
       return prisma.daemonAssignment.findUnique({
         where: { botId },
-        select: { machineId: true, cwd: true, agent: true },
+        select: { machineId: true, cwd: true, agent: true, permission: true },
       });
     },
     async assignments(userId: string) {
       return prisma.daemonAssignment.findMany({
         where: { machine: { userId }, bot: { space: { memberships: { some: { userId } } } } },
-        select: { botId: true, machineId: true, cwd: true, agent: true },
+        select: { botId: true, machineId: true, cwd: true, agent: true, permission: true },
       });
     },
     async acquireConnection(machineId: string, connectionId: string, leaseMs: number) {

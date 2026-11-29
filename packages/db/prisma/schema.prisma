@@ -1185,6 +1185,7 @@ model DaemonAssignment {
   machine DaemonMachine @relation(fields: [machineId], references: [id], onDelete: Cascade)
   cwd String
   agent String?
+  permission String @default("default")
   @@index([machineId])
   @@map("daemon_assignments")
 }
@@ -2946,6 +2947,7 @@ model Ticket {
   description     String?
   status          String    @default("todo")
   priority        String?
+  permissionMode  String?
   position        Float     @default(0)
   dueDate         DateTime?
   labels          String[]  @default([])

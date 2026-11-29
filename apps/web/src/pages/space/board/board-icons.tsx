@@ -1,4 +1,10 @@
-import type { Bot, Ticket, TicketPriority, TicketStatus } from "@rakazo/contracts";
+import type {
+  Bot,
+  Ticket,
+  TicketPermissionMode,
+  TicketPriority,
+  TicketStatus,
+} from "@rakazo/contracts";
 import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
 import {
   BotAvatar,
@@ -6,7 +12,19 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Calendar, Check, ChevronDown, GitBranch, UserRound, X } from "lucide-react";
+import {
+  Calendar,
+  Check,
+  ChevronDown,
+  Eye,
+  GitBranch,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  UserRound,
+  X,
+  Zap,
+} from "lucide-react";
 import { useState } from "react";
 import { useTicketPriorityLabels } from "../ticket-priority";
 import { useTicketStatusLabels } from "../ticket-status";
@@ -661,5 +679,66 @@ export function ParentTicketPicker({
         ))}
       </PopoverContent>
     </Popover>
+  );
+}
+
+type PermissionChoice = "inherit" | TicketPermissionMode;
+
+/** Sleek Multica-style Execution Permission Mode picker for tickets. */
+export function PermissionModePicker({
+  value,
+  onChange,
+  side = "bottom",
+  align = "start",
+  className = "",
+}: {
+  value: TicketPermissionMode | null | undefined;
+  onChange: (next: TicketPermissionMode | null) => void;
+  side?: "top" | "bottom";
+  align?: "start" | "center" | "end";
+  className?: string;
+}) {
+  return (
+    <CompactSelect<PermissionChoice>
+      ariaLabel="执行权限"
+      side={side}
+      align={align}
+      value={value ?? "inherit"}
+      onChange={(next) => onChange(next === "inherit" ? null : next)}
+      className={className}
+      menuClassName="w-64"
+      options={[
+        {
+          value: "inherit",
+          label: "跟随 Bot 默认",
+          description: "使用「设置 → 电脑」里为该 Bot 配置的权限模式",
+          icon: <Shield className="size-3.5 text-muted-foreground" />,
+        },
+        {
+          value: "bypassPermissions",
+          label: "全自动（免审批）",
+          description: "自动执行本地读写与命令，不逐条弹窗确认",
+          icon: <Zap className="size-3.5 text-amber-500" />,
+        },
+        {
+          value: "acceptEdits",
+          label: "自动允许编辑",
+          description: "文件读写/编辑自动通过，Shell 命令仍需确认",
+          icon: <ShieldCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" />,
+        },
+        {
+          value: "default",
+          label: "每次询问",
+          description: "每次敏感工具调用都弹出审批卡片",
+          icon: <ShieldAlert className="size-3.5 text-[var(--mc-brand)]" />,
+        },
+        {
+          value: "plan",
+          label: "只读计划",
+          description: "仅分析与制定方案，不修改本地文件",
+          icon: <Eye className="size-3.5 text-muted-foreground" />,
+        },
+      ]}
+    />
   );
 }

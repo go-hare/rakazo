@@ -67,6 +67,7 @@ import {
   DueDatePicker,
   LabelChip,
   ParentTicketPicker,
+  PermissionModePicker,
   PriorityPicker,
   ProgressRing,
   StatusIcon,
@@ -557,6 +558,13 @@ export function TicketDetailView({
                       status={ticket.status}
                       onChange={(dueDate) => onUpdateTicket({ id: ticket.id, dueDate })}
                     />
+                    <PermissionModePicker
+                      value={ticket.permissionMode}
+                      onChange={(permissionMode) =>
+                        onUpdateTicket({ id: ticket.id, permissionMode })
+                      }
+                      className="border-border/70 bg-muted/30"
+                    />
                   </div>
                 ) : null}
               </div>
@@ -1031,6 +1039,16 @@ export function TicketDetailView({
                     value={ticket.priority}
                     showLabel
                     onChange={(priority) => onUpdateTicket({ id: ticket.id, priority })}
+                  />
+
+                  <span className="text-[12px] text-muted-foreground">执行权限</span>
+                  <PermissionModePicker
+                    value={ticket.permissionMode}
+                    align="end"
+                    onChange={(permissionMode) =>
+                      onUpdateTicket({ id: ticket.id, permissionMode })
+                    }
+                    className="border-0 bg-transparent px-1.5"
                   />
 
                   <span className="text-[12px] text-muted-foreground">截止日期</span>

@@ -1,5 +1,10 @@
 import { useLingui } from "@lingui/react/macro";
-import type { Ticket, TicketPriority, TicketStatus } from "@rakazo/contracts";
+import type {
+  Ticket,
+  TicketPermissionMode,
+  TicketPriority,
+  TicketStatus,
+} from "@rakazo/contracts";
 import { abortableDelay, isRetryableError, reconnectDelayMs, retryDelayMs } from "@rakazo/core";
 import { fetchFresh } from "@rakazo/core/query";
 import { buttonVariants, Spinner, toast } from "@rakazo/ui-web";
@@ -231,6 +236,9 @@ export function BoardPage() {
                   ...(patch.description !== undefined ? { description: patch.description } : {}),
                   ...(patch.status !== undefined ? { status: patch.status } : {}),
                   ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+                  ...(patch.permissionMode !== undefined
+                    ? { permissionMode: patch.permissionMode }
+                    : {}),
                   ...(patch.assigneeBotId !== undefined
                     ? { assigneeBotId: patch.assigneeBotId }
                     : {}),
@@ -261,6 +269,7 @@ export function BoardPage() {
       description?: string;
       status: TicketStatus;
       priority: TicketPriority;
+      permissionMode: TicketPermissionMode | null;
       assigneeBotId: string | null;
       dueDate: string | null;
       labels: string[];
