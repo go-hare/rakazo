@@ -2,11 +2,7 @@ import { ORPCError } from "@orpc/server";
 import type { CodexLiveCatalog } from "@rakazo/adapters";
 import { nativeCalendarDeviceDigest } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
-import {
-  AttachmentValidationError,
-  BOT_COMPUTER_REQUIRED_SEND_ERROR,
-  ClientError,
-} from "@rakazo/core";
+import { AttachmentValidationError, ClientError, MODEL_REQUIRED_SEND_ERROR } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { assertTeachingSendAllowed } from "../bots/taught-skills.js";
 import type { RouterDeps } from "../router.js";
@@ -39,7 +35,8 @@ export async function sendAsUser(
 ) {
   const setup = await modelSetup(deps, actor);
   const target = await resolveThreadTarget(deps.prisma, actor, input);
-  // Stopping work needs no computer. Everything else runs on the bound daemon.
+  // Stopping work needs neither a computer nor a model. A pinned bot runs on its local daemon;
+  // an unpinned bot runs on the cloud server executor with a configured model.
   const replied =
     target.kind === "group" ? await replyParentBotId(deps.prisma, target, input) : undefined;
   const stopping = target.kind === "bot" && isStopMessage(input);
@@ -51,7 +48,7 @@ export async function sendAsUser(
     stopping ? "skip" : "reject",
   ));
   if (noModel && !isStopMessage(input)) {
-    throw new ORPCError("BAD_REQUEST", { message: BOT_COMPUTER_REQUIRED_SEND_ERROR });
+    throw new ORPCError("BAD_REQUEST", { message: MODEL_REQUIRED_SEND_ERROR });
   }
   if (target.kind === "bot") {
     await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);

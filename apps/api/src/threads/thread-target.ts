@@ -15,7 +15,6 @@ import {
 import {
   ACTIVE_RUN_STATUSES,
   BACKGROUND_HELPER_TRIGGER,
-  BOT_COMPUTER_REQUIRED_SEND_ERROR,
   callIdFromClientNonce,
   isConversationalRun,
   isQuestionAskBlock,
@@ -685,7 +684,7 @@ export async function sendThreadMessage(
         // A bare "stop" from the owner while work is active is the Stop button, not a reply.
         const stopping = activeRuns.length > 0 && !routineRuns.length && isStopMessage(input);
         if (input.noModel && !stopping) {
-          throw new ORPCError("BAD_REQUEST", { message: BOT_COMPUTER_REQUIRED_SEND_ERROR });
+          throw new ORPCError("BAD_REQUEST", { message: MODEL_REQUIRED_SEND_ERROR });
         }
         const answered: typeof activeRuns = [];
         const targetedRunId = targetedQuestionRun(activeRuns);

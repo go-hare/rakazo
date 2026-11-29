@@ -1,5 +1,4 @@
 import {
-  DAEMON_MCP_TEAM_TOOL_NAMES,
   disabledBuiltinToolSet,
   FLEET_TOOL_NAMES,
   FLEET_WRITE_TOOL_NAMES,
@@ -92,8 +91,6 @@ const BUILTIN_REASON_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const FLEET_TOOL_NAMES_SET: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
-
-const DAEMON_MCP_TEAM_TOOL_NAMES_SET: ReadonlySet<string> = new Set(DAEMON_MCP_TEAM_TOOL_NAMES);
 
 export const FLEET_WRITE_TOOL_NAMES_SET: ReadonlySet<string> = new Set(FLEET_WRITE_TOOL_NAMES);
 
@@ -250,7 +247,6 @@ export function selectBuiltinToolsForRun(options: {
       (options.hasGroups === true || tool.name !== "post_to_group") &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
-      !DAEMON_MCP_TEAM_TOOL_NAMES_SET.has(tool.name) &&
       (!isBackgroundRunTrigger(options.trigger) || !BACKGROUND_DROPPED_TOOL_NAMES.has(tool.name)) &&
       (options.voiceCall || tool.name !== "end_call") &&
       (emailMailbox || !EMAIL_INBOX_TOOL_NAMES.has(tool.name)) &&

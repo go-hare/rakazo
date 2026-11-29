@@ -564,11 +564,11 @@ it("retains legacy unknown-field stripping for model connections", () => {
 });
 
 describe("builtinToolsForDisableList", () => {
-  it("hides daemon MCP team tools from the settings disable list", () => {
+  it("keeps team messaging tools for cloud bots while hiding sandbox tools when computers are off", () => {
     for (const computersAvailable of [true, false]) {
       const names = builtinToolsForDisableList(computersAvailable);
-      expect(names).not.toContain("message_bot");
-      expect(names).not.toContain("handoff_to_bot");
+      expect(names).toContain("message_bot");
+      expect(names).toContain("handoff_to_bot");
       expect(names).toContain("web_search");
       expect(names.includes("shell")).toBe(computersAvailable);
     }

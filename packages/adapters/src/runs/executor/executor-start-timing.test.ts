@@ -1,4 +1,3 @@
-import { BOT_COMPUTER_REQUIRED_SEND_ERROR } from "@rakazo/core";
 import type * as DbModule from "@rakazo/db";
 import { RunHistoryWriteError } from "@rakazo/db";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
@@ -141,20 +140,14 @@ describe("execution start timing", () => {
     expect(leases.release).toHaveBeenCalledWith(prisma, null);
   });
 
-  it("fails an unassigned turn instead of falling through to the server executor", async () => {
+  it("continues to the cloud server executor when a turn is unassigned to any daemon", async () => {
     const run = vi.fn(async () => "unassigned" as const);
-    const { finalizeRun, enqueue, start } = fixture({ daemonRuns: { run } });
-    await start();
-    expect(finalizeRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runId: "run-1",
-        leaseOwner: "worker-1",
-        leaseFence: 1,
-        outcome: "failed",
-        error: BOT_COMPUTER_REQUIRED_SEND_ERROR,
-      }),
-    );
-    expect(enqueue).not.toHaveBeenCalled();
+    const { finalizeRun, start } = fixture({ daemonRuns: { run } });
+    // After daemonRuns returns unassigned, continueRun proceeds into cloud assembly (which rejects
+    // here because the minimal timing fixture does not stub model assembly queries).
+    await expect(start()).rejects.toThrow();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(finalizeRun).not.toHaveBeenCalled();
   });
 
   it("fails an uncertain machine turn without retrying setup", async () => {

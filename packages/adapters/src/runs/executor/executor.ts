@@ -1,5 +1,5 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
-import { BOT_COMPUTER_REQUIRED_SEND_ERROR } from "@rakazo/core";
+import { BACKGROUND_HELPER_TRIGGER } from "@rakazo/core";
 import type { ThreadEvents } from "@rakazo/db";
 import { retryWhileDatabaseUnavailable } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -103,7 +103,8 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         onRunStarted?.();
         hold.dispatchHandedOff = Boolean(onRunStarted);
         if (hold.setupFailure) throw hold.setupFailure.error;
-        if (hold.deps.daemonRuns) {
+        const backgroundHelper = run.trigger === BACKGROUND_HELPER_TRIGGER;
+        if (hold.deps.daemonRuns && !backgroundHelper) {
           const controller = new AbortController();
           hold.abort.controller = controller;
           if (!hold.lease.valid) controller.abort();
@@ -139,14 +140,10 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
             return;
           }
           if (result === "handled") return;
-          await failRunBeforeTurn(
-            hold.deps,
-            run,
-            "",
-            { attemptId: hold.attempt.id, workerId, fence: hold.fence },
-            BOT_COMPUTER_REQUIRED_SEND_ERROR,
-          );
-          return;
+          // Detach the daemon shutdown listener before falling through to cloud assembly.
+          hold.detachShutdown?.();
+          hold.detachShutdown = undefined;
+          hold.abort.controller = null;
         }
         const turn = await assembleRunTurn(services, hold);
         if (!turn) return;

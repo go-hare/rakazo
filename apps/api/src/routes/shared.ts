@@ -22,7 +22,6 @@ import {
   resolveBotAvatarSet,
   resolveLabs,
 } from "@rakazo/contracts";
-import { BOT_COMPUTER_REQUIRED_SEND_ERROR } from "@rakazo/core";
 import { chatPreferencesSelect } from "@rakazo/db";
 import { isAdmin } from "../auth/admins.js";
 import {
@@ -175,12 +174,12 @@ export async function modelSetup(deps: RouterDeps, actor: Actor) {
   };
 }
 
-/** Whether every target bot can run on its pinned local daemon. */
+/** Whether every target bot can run: pinned to an online local daemon, or using a cloud model. */
 export async function botsCanRun(
   deps: RouterDeps,
   actor: Actor,
   botIds: string[],
-  _mainAvailable: boolean,
+  mainAvailable: boolean,
   unavailable: "reject" | "skip" = "reject",
 ) {
   const bots = await deps.prisma.bot.findMany({
@@ -190,6 +189,9 @@ export async function botsCanRun(
       space: { memberships: { some: { userId: actor.userId } } },
     },
     select: {
+      modelProvider: true,
+      modelId: true,
+      thinkingLevel: true,
       daemonAssignment: daemonAssignmentSelection,
     },
   });
@@ -203,9 +205,18 @@ export async function botsCanRun(
           message: "Reconnect this bot's computer and try again.",
         });
       }
-      if (target === "local") return true;
-      if (unavailable === "skip") return false;
-      throw new ORPCError("BAD_REQUEST", { message: BOT_COMPUTER_REQUIRED_SEND_ERROR });
+      if (target === "local" || mainAvailable) return true;
+      const overrideCredential = bot.modelProvider
+        ? await findConnectedModelCredential(
+            deps.prisma,
+            deps.secrets,
+            actor,
+            bot.modelProvider,
+            bot.modelId,
+          )
+        : null;
+      return selectConfiguredModel({ override: bot, overrideCredential, main: null, defaults: {} })
+        .credential;
     }),
   );
   return credentials.every(Boolean);

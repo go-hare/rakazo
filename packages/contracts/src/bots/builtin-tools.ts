@@ -149,16 +149,13 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
 }
 
 const sandboxComputerToolNameSet: ReadonlySet<string> = new Set(SANDBOX_COMPUTER_TOOL_NAMES);
-const daemonMcpTeamToolNameSet: ReadonlySet<string> = new Set(DAEMON_MCP_TEAM_TOOL_NAMES);
 
 /** Names the bot settings disable list should offer for this deployment. */
 export function builtinToolsForDisableList(
   computersAvailable: boolean,
 ): readonly BuiltinToolName[] {
   return BUILTIN_TOOL_NAMES.filter(
-    (name) =>
-      !daemonMcpTeamToolNameSet.has(name) &&
-      (computersAvailable || !sandboxComputerToolNameSet.has(name)),
+    (name) => computersAvailable || !sandboxComputerToolNameSet.has(name),
   );
 }
 
