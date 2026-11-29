@@ -745,45 +745,7 @@ export function TicketDetailView({
                   </button>
                 </div>
 
-                {/* Live Active Run Banner */}
-                {ticket.activeRun ? (
-                  <div className="flex items-center justify-between rounded-lg border border-[var(--mc-brand)]/30 bg-[color-mix(in_oklab,var(--mc-brand)_7%,transparent)] px-3.5 py-2.5">
-                    <div className="flex items-center gap-2.5">
-                      <Spinner className="size-4 text-[var(--mc-brand)]" />
-                      <TicketBotAvatar
-                        bot={bots.find((b) => b.id === ticket.activeRun?.botId)}
-                        size={20}
-                      />
-                      <div className="text-[13px]">
-                        <span className="font-medium">
-                          {bots.find((b) => b.id === ticket.activeRun?.botId)?.name ?? "Agent"}
-                        </span>{" "}
-                        <span className="mc-shimmer-text font-medium text-[var(--mc-brand)]">
-                          {ticket.activeRun.status === "running"
-                            ? "正在独立工单线程中执行..."
-                            : "已加入执行队列..."}
-                        </span>
-                        <span className="ml-2 text-[12px] tabular-nums text-muted-foreground">
-                          {formatElapsed(
-                            ticket.activeRun.startedAt ?? ticket.activeRun.createdAt,
-                            nowMs,
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 text-[12px] text-destructive hover:bg-destructive/10 hover:text-destructive"
-                      onClick={handleStopTicket}
-                    >
-                      <Square className="mr-1 size-3 fill-current" />
-                      停止
-                    </Button>
-                  </div>
-                ) : null}
-
-                {timeline.length === 0 ? (
+                {timeline.length === 0 && !ticket.activeRun ? (
                   <div className="rounded-lg border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
                     暂无评论或执行记录。发送一条评论或点击右上角「执行」即可唤醒负责 Bot。
                   </div>
@@ -897,6 +859,43 @@ export function TicketDetailView({
                         </div>
                       );
                     })}
+                    {/* Live Active Run Banner at the bottom of the chronological timeline */}
+                    {ticket.activeRun ? (
+                      <div className="flex items-center justify-between rounded-lg border border-[var(--mc-brand)]/30 bg-[color-mix(in_oklab,var(--mc-brand)_7%,transparent)] px-3.5 py-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <Spinner className="size-4 text-[var(--mc-brand)]" />
+                          <TicketBotAvatar
+                            bot={bots.find((b) => b.id === ticket.activeRun?.botId)}
+                            size={20}
+                          />
+                          <div className="text-[13px]">
+                            <span className="font-medium">
+                              {bots.find((b) => b.id === ticket.activeRun?.botId)?.name ?? "Agent"}
+                            </span>{" "}
+                            <span className="mc-shimmer-text font-medium text-[var(--mc-brand)]">
+                              {ticket.activeRun.status === "running"
+                                ? "正在独立工单线程中执行..."
+                                : "已加入执行队列..."}
+                            </span>
+                            <span className="ml-2 text-[12px] tabular-nums text-muted-foreground">
+                              {formatElapsed(
+                                ticket.activeRun.startedAt ?? ticket.activeRun.createdAt,
+                                nowMs,
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 text-[12px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={handleStopTicket}
+                        >
+                          <Square className="mr-1 size-3 fill-current" />
+                          停止
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </div>
