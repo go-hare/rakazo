@@ -6,7 +6,7 @@ import type { ArtifactStore, JobPublisher, SecretStore } from "@rakazo/adapter-k
 import type { TicketChangeNotifier } from "@rakazo/adapters";
 import { createMachines, isSupportedDaemonAgent, RunJobPublisher } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
-import type { FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { BoardEvents, FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { createLiveDaemonAsk, finalizeRun, runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
@@ -23,6 +23,7 @@ export function startDaemonMachines(
   artifacts?: ArtifactStore,
   jobs?: JobPublisher,
   onTicketChange?: TicketChangeNotifier,
+  boardEvents?: BoardEvents,
 ) {
   void dataDir;
   const turns = new Map<
@@ -84,12 +85,18 @@ export function startDaemonMachines(
         return;
       }
       if (frame.type === "done") {
-        await completeDaemonTurn(prisma, machineId, turnId, {
-          ok: frame.ok !== false,
-          error: typeof frame.error === "string" ? frame.error : undefined,
-          text: turn.text,
-          blocks: blocksOf(turn),
-        });
+        await completeDaemonTurn(
+          prisma,
+          machineId,
+          turnId,
+          {
+            ok: frame.ok !== false,
+            error: typeof frame.error === "string" ? frame.error : undefined,
+            text: turn.text,
+            blocks: blocksOf(turn),
+          },
+          boardEvents,
+        );
         turns.delete(turnId);
         return;
       }
@@ -459,6 +466,7 @@ async function completeDaemonTurn(
   machineId: string,
   turnId: string,
   frame: { ok: boolean; error?: string; text: string; blocks?: MessageBlock[] },
+  boardEvents?: BoardEvents,
 ) {
   const run = await prisma.run.findFirst({
     where: {
@@ -472,6 +480,7 @@ async function completeDaemonTurn(
       threadId: true,
       botId: true,
       taskId: true,
+      ticketId: true,
       leaseOwner: true,
       leaseFence: true,
       attempts: { where: { status: "running" }, select: { id: true, fence: true } },
@@ -504,6 +513,9 @@ async function completeDaemonTurn(
           frame.blocks,
         ),
   );
+  if (run.ticketId && boardEvents) {
+    await boardEvents.notify(run.spaceId, { ticketId: run.ticketId }).catch(() => undefined);
+  }
 }
 
 function failed(

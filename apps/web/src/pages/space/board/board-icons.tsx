@@ -1,0 +1,509 @@
+import type { Bot, Ticket, TicketPriority, TicketStatus } from "@rakazo/contracts";
+import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
+import {
+  BotAvatar,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@rakazo/ui-web";
+import { Calendar, Check, UserRound, X } from "lucide-react";
+import { useState } from "react";
+import { useTicketPriorityLabels } from "../ticket-priority";
+import { useTicketStatusLabels } from "../ticket-status";
+import { formatShortDate, isTicketOverdue } from "./board-state";
+
+const STATUS_COLOR_VAR: Record<TicketStatus, string> = {
+  backlog: "var(--mc-status-backlog)",
+  todo: "var(--mc-status-todo)",
+  doing: "var(--mc-status-doing)",
+  review: "var(--mc-status-review)",
+  blocked: "var(--mc-status-blocked)",
+  done: "var(--mc-status-done)",
+  closed: "var(--mc-status-closed)",
+};
+
+const PRIORITY_COLOR_VAR: Record<TicketPriority, string> = {
+  urgent: "var(--mc-priority-urgent)",
+  high: "var(--mc-priority-high)",
+  normal: "var(--mc-priority-normal)",
+  low: "var(--mc-priority-low)",
+};
+
+/** Exact Multica SVG status icons for all 7 workflow statuses. */
+export function StatusIcon({
+  status,
+  className = "size-3.5 shrink-0",
+}: {
+  status: TicketStatus;
+  className?: string;
+}) {
+  const color = STATUS_COLOR_VAR[status];
+  switch (status) {
+    case "backlog":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+          <circle
+            cx="8"
+            cy="8"
+            r="6"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeDasharray="1.6 2.1"
+          />
+        </svg>
+      );
+    case "todo":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      );
+    case "doing":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M8 3.5 A4.5 4.5 0 0 1 8 12.5 Z" fill="currentColor" />
+        </svg>
+      );
+    case "review":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M8 3.5 A4.5 4.5 0 1 1 3.5 8 L8 8 Z" fill="currentColor" />
+        </svg>
+      );
+    case "blocked":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M4.2 11.8 L11.8 4.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      );
+    case "done":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+          <circle cx="8" cy="8" r="6.5" fill="currentColor" />
+          <path
+            d="M5.2 8.2 L7.1 10.1 L10.9 6.1"
+            stroke="white"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "closed":
+      return (
+        <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
+          <path
+            d="M5.7 5.7 L10.3 10.3 M10.3 5.7 L5.7 10.3"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+  }
+}
+
+/** Exact Multica SVG priority icons (urgent ! square, 3 ascending signal bars for high/normal/low). */
+export function PriorityIcon({
+  priority,
+  className = "size-3.5 shrink-0",
+}: {
+  priority: TicketPriority;
+  className?: string;
+}) {
+  const color = PRIORITY_COLOR_VAR[priority];
+  if (priority === "urgent") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+        <rect x="2" y="2" width="12" height="12" rx="3" fill="currentColor" />
+        <path d="M8 4.8 V8.8" stroke="white" strokeWidth="1.7" strokeLinecap="round" />
+        <circle cx="8" cy="11.3" r="0.95" fill="white" />
+      </svg>
+    );
+  }
+  const activeBars = priority === "high" ? 3 : priority === "normal" ? 2 : 1;
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
+      <rect x="2.5" y="9.5" width="2.5" height="4" rx="0.7" fill="currentColor" />
+      <rect
+        x="6.75"
+        y="6.5"
+        width="2.5"
+        height="7"
+        rx="0.7"
+        fill="currentColor"
+        opacity={activeBars >= 2 ? 1 : 0.28}
+      />
+      <rect
+        x="11"
+        y="3.5"
+        width="2.5"
+        height="10"
+        rx="0.7"
+        fill="currentColor"
+        opacity={activeBars >= 3 ? 1 : 0.28}
+      />
+    </svg>
+  );
+}
+
+/** 14px circular SVG progress ring matching Multica sub-issue completion indicator. */
+export function ProgressRing({
+  done,
+  total,
+  className = "size-3.5 shrink-0",
+}: {
+  done: number;
+  total: number;
+  className?: string;
+}) {
+  const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+  const radius = 5.5;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - ratio);
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden>
+      <circle
+        cx="8"
+        cy="8"
+        r={radius}
+        stroke="currentColor"
+        strokeOpacity="0.22"
+        strokeWidth="1.8"
+      />
+      <circle
+        cx="8"
+        cy="8"
+        r={radius}
+        stroke={ratio >= 1 ? "var(--mc-status-done)" : "var(--mc-brand)"}
+        strokeWidth="1.8"
+        strokeDasharray={circumference}
+        strokeDashoffset={offset}
+        strokeLinecap="round"
+        transform="rotate(-90 8 8)"
+      />
+    </svg>
+  );
+}
+
+/** Bot avatar helper using Rakazo's native BotAvatar. */
+export function TicketBotAvatar({ bot, size = 18 }: { bot?: Bot; size?: number }) {
+  if (!bot) {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center justify-center rounded-full border border-dashed border-muted-foreground/40 text-muted-foreground/70"
+        style={{ width: size, height: size }}
+      >
+        <UserRound className="size-2.5" />
+      </span>
+    );
+  }
+  return (
+    <BotAvatar
+      avatarSet={bot.avatarSet}
+      color={bot.color}
+      identity={bot.id}
+      size={size}
+      status={bot.status}
+    />
+  );
+}
+
+/** Multica-style live working/queued indicator on cards, table rows, and detail headers. */
+export function AgentWorkingIndicator({
+  run,
+  bot,
+  compact = false,
+}: {
+  run: Ticket["activeRun"];
+  bot?: Bot;
+  compact?: boolean;
+}) {
+  if (!run) return null;
+  const isRunning = run.status === "running";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] leading-none font-medium ${
+        isRunning
+          ? "bg-[color-mix(in_oklab,var(--mc-brand)_12%,transparent)] text-[var(--mc-brand)]"
+          : "bg-muted text-muted-foreground"
+      }`}
+      title={isRunning ? `${bot?.name ?? "Agent"} 执行中` : `${bot?.name ?? "Agent"} 排队中`}
+    >
+      <span
+        className={`size-1.5 rounded-full ${
+          isRunning ? "animate-pulse bg-[var(--mc-brand)]" : "bg-muted-foreground/60"
+        }`}
+      />
+      {!compact && bot ? <TicketBotAvatar bot={bot} size={14} /> : null}
+      <span className={isRunning ? "mc-shimmer-text" : ""}>
+        {isRunning ? "运行中" : "排队中"}
+      </span>
+    </span>
+  );
+}
+
+export function LabelChip({
+  label,
+  onRemove,
+}: {
+  label: string;
+  onRemove?: () => void;
+}) {
+  return (
+    <span className="inline-flex max-w-[120px] items-center gap-1 rounded-[4px] border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[11px] leading-tight font-medium text-foreground/85">
+      <span className="size-1.5 shrink-0 rounded-full bg-[var(--mc-brand)]/75" />
+      <span className="truncate">{label}</span>
+      {onRemove ? (
+        <button
+          type="button"
+          className="ml-0.5 rounded hover:bg-foreground/10"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+        >
+          <X className="size-2.5" />
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+export function StatusPicker({
+  value,
+  onChange,
+  showLabel = true,
+  className = "",
+}: {
+  value: TicketStatus;
+  onChange: (next: TicketStatus) => void;
+  showLabel?: boolean;
+  className?: string;
+}) {
+  const labels = useTicketStatusLabels();
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[12px] font-medium text-foreground hover:bg-muted/80 transition-colors ${className}`}
+          />
+        }
+      >
+        <StatusIcon status={value} />
+        {showLabel ? <span className="truncate">{labels[value]}</span> : null}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-44 p-1" onClick={(e) => e.stopPropagation()}>
+        {TICKET_STATUSES.map((status) => (
+          <button
+            key={status}
+            type="button"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(false);
+              if (status !== value) onChange(status);
+            }}
+          >
+            <StatusIcon status={status} />
+            <span className="flex-1 truncate">{labels[status]}</span>
+            {status === value ? <Check className="size-3.5 text-muted-foreground" /> : null}
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function PriorityPicker({
+  value,
+  onChange,
+  showLabel = false,
+  className = "",
+}: {
+  value: TicketPriority;
+  onChange: (next: TicketPriority) => void;
+  showLabel?: boolean;
+  className?: string;
+}) {
+  const labels = useTicketPriorityLabels();
+  const [open, setOpen] = useState(false);
+  const ordered: TicketPriority[] = ["urgent", "high", "normal", "low"];
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            title={`优先级：${labels[value]}`}
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex items-center gap-1.5 rounded-md p-1 text-[12px] font-medium text-foreground hover:bg-muted/80 transition-colors ${className}`}
+          />
+        }
+      >
+        <PriorityIcon priority={value} />
+        {showLabel ? <span className="truncate">{labels[value]}</span> : null}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-40 p-1" onClick={(e) => e.stopPropagation()}>
+        {ordered.map((priority) => (
+          <button
+            key={priority}
+            type="button"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(false);
+              if (priority !== value) onChange(priority);
+            }}
+          >
+            <PriorityIcon priority={priority} />
+            <span className="flex-1 truncate">{labels[priority]}</span>
+            {priority === value ? <Check className="size-3.5 text-muted-foreground" /> : null}
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function AssigneePicker({
+  value,
+  bots,
+  onChange,
+  showName = true,
+  className = "",
+}: {
+  value: string | null;
+  bots: Bot[];
+  onChange: (next: string | null) => void;
+  showName?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = bots.find((b) => b.id === value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            title={selected ? `负责人：${selected.name}` : "未分配"}
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors ${className}`}
+          />
+        }
+      >
+        <TicketBotAvatar bot={selected} size={18} />
+        {showName ? (
+          <span className="truncate text-foreground/90">{selected?.name ?? "未分配"}</span>
+        ) : null}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-48 p-1" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-muted"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen(false);
+            if (value !== null) onChange(null);
+          }}
+        >
+          <TicketBotAvatar size={18} />
+          <span className="flex-1 truncate">未分配</span>
+          {value === null ? <Check className="size-3.5" /> : null}
+        </button>
+        {bots.map((bot) => (
+          <button
+            key={bot.id}
+            type="button"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(false);
+              if (bot.id !== value) onChange(bot.id);
+            }}
+          >
+            <TicketBotAvatar bot={bot} size={18} />
+            <span className="flex-1 truncate">{bot.name}</span>
+            {bot.id === value ? <Check className="size-3.5 text-muted-foreground" /> : null}
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+export function DueDatePicker({
+  value,
+  status,
+  onChange,
+  compact = false,
+}: {
+  value: string | null;
+  status: TicketStatus;
+  onChange: (next: string | null) => void;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const overdue = isTicketOverdue({ dueDate: value, status });
+  const dateInputVal = value ? value.slice(0, 10) : "";
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            title={value ? `截止日期：${value.slice(0, 10)}` : "设置截止日期"}
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] tabular-nums transition-colors hover:bg-muted/80 ${
+              overdue
+                ? "font-medium text-destructive"
+                : value
+                  ? "text-muted-foreground"
+                  : "text-muted-foreground/60"
+            }`}
+          />
+        }
+      >
+        <Calendar className="size-3 shrink-0" />
+        {value ? <span>{formatShortDate(value)}</span> : !compact ? <span>设置日期</span> : null}
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-56 p-2.5" onClick={(e) => e.stopPropagation()}>
+        <div className="space-y-2">
+          <div className="text-[12px] font-medium text-muted-foreground">截止日期</div>
+          <input
+            type="date"
+            value={dateInputVal}
+            onChange={(e) => {
+              const v = e.target.value;
+              onChange(v ? new Date(`${v}T12:00:00Z`).toISOString() : null);
+              setOpen(false);
+            }}
+            className="w-full rounded-md border bg-background px-2 py-1 text-[13px]"
+          />
+          {value ? (
+            <button
+              type="button"
+              className="w-full rounded-md px-2 py-1 text-left text-[12px] text-destructive hover:bg-destructive/10"
+              onClick={() => {
+                onChange(null);
+                setOpen(false);
+              }}
+            >
+              清除截止日期
+            </button>
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}

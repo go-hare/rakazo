@@ -405,6 +405,7 @@ function SessionApp() {
                   {boardEnabled ? (
                     <Route element={<CallLayout />}>
                       <Route path="/app/board" element={<BoardPage />} />
+                      <Route path="/app/board/:ticketRef" element={<BoardPage />} />
                     </Route>
                   ) : null}
                 </Route>

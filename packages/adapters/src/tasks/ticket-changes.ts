@@ -9,6 +9,10 @@ export type TicketChange = {
   ticketId: string;
   assigneeBotId: string | null;
   wakeAssignee: boolean;
+  wakeBotIds?: string[];
+  wakePrompt?: string;
+  allowBacklog?: boolean;
+  allowCompleted?: boolean;
 };
 export type TicketChangeNotifier = (change: TicketChange) => Promise<void>;
 
@@ -25,11 +29,28 @@ export function createTicketChangeNotifier(deps: {
         ticketId: change.ticketId,
       })
       .catch(() => undefined);
+    if (change.wakeBotIds && change.wakeBotIds.length > 0) {
+      for (const botId of new Set(change.wakeBotIds)) {
+        await wakeTicketAssignee(deps, {
+          spaceId: change.spaceId,
+          ticketId: change.ticketId,
+          botId,
+          prompt: change.wakePrompt,
+          allowBacklog: change.allowBacklog,
+          allowCompleted: change.allowCompleted,
+          requireAssigneeMatch: false,
+        });
+      }
+      return;
+    }
     if (change.wakeAssignee && change.assigneeBotId) {
       await wakeTicketAssignee(deps, {
         spaceId: change.spaceId,
         ticketId: change.ticketId,
         botId: change.assigneeBotId,
+        prompt: change.wakePrompt,
+        allowBacklog: change.allowBacklog,
+        allowCompleted: change.allowCompleted,
       });
     }
   };

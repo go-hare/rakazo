@@ -67,29 +67,36 @@ describe("ticket contracts", () => {
     expect(() => TicketSchema.parse({ ...ticket, status: "archived" })).toThrow();
   });
 
-  it("orders statuses with closed last and treats done and closed as completed", () => {
-    expect(TICKET_STATUSES).toEqual(["todo", "doing", "review", "blocked", "done", "closed"]);
+  it("orders statuses with backlog first, closed last, and treats done and closed as completed", () => {
+    expect(TICKET_STATUSES).toEqual([
+      "backlog",
+      "todo",
+      "doing",
+      "review",
+      "blocked",
+      "done",
+      "closed",
+    ]);
     expect(isTicketCompletedStatus("done")).toBe(true);
     expect(isTicketCompletedStatus("closed")).toBe(true);
     expect(isTicketCompletedStatus("review")).toBe(false);
+    expect(isTicketCompletedStatus("backlog")).toBe(false);
   });
 
-  it("always creates tickets with a known priority and no caller-chosen status", () => {
+  it("defaults priority to normal and status to todo while supporting Multica board fields", () => {
     expect(CreateTicketInput.parse({ title: "Ship", assigneeBotId: "bot-1" })).toEqual({
       title: "Ship",
       assigneeBotId: "bot-1",
+      status: "todo",
       priority: "normal",
     });
     expect(
       CreateTicketInput.parse({ title: "Ship", assigneeBotId: "bot-1", priority: "urgent" })
         .priority,
     ).toBe("urgent");
-    const withoutStatus = CreateTicketInput.parse({
-      title: "Ship",
-      assigneeBotId: "bot-1",
-      status: "doing",
-    } as never);
-    expect(withoutStatus).not.toHaveProperty("status");
+    expect(
+      CreateTicketInput.parse({ title: "Ship", status: "backlog" }).status,
+    ).toBe("backlog");
     expect(() =>
       CreateTicketInput.parse({ title: "Ship", assigneeBotId: "bot-1", priority: "whenever" }),
     ).toThrow();
@@ -103,14 +110,13 @@ describe("ticket contracts", () => {
     expect(() => GetTicketInput.parse({ id: "ticket-1", ref: "RAK-1" })).toThrow();
   });
 
-  it("requires an owner bot when creating a ticket", () => {
-    expect(() => CreateTicketInput.parse({ title: "Ship" })).toThrow();
-  });
-
-  it("changes the owner without allowing it to be cleared", () => {
+  it("allows unassigned tickets on create and clearing assignee on update", () => {
+    expect(CreateTicketInput.parse({ title: "Ship" }).assigneeBotId).toBeUndefined();
     expect(UpdateTicketInput.parse({ id: "ticket-1", assigneeBotId: "bot-2" }).assigneeBotId).toBe(
       "bot-2",
     );
-    expect(() => UpdateTicketInput.parse({ id: "ticket-1", assigneeBotId: null })).toThrow();
+    expect(UpdateTicketInput.parse({ id: "ticket-1", assigneeBotId: null }).assigneeBotId).toBe(
+      null,
+    );
   });
 });

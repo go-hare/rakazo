@@ -6,12 +6,13 @@ export function useTicketStatusLabels(): Record<TicketStatus, string> {
   const { t } = useLingui();
   return useMemo(
     () => ({
+      backlog: t`Backlog`,
       todo: t`To do`,
       doing: t`In progress`,
       review: t`In review`,
       blocked: t`Blocked`,
       done: t`Done`,
-      closed: t`Won't do`,
+      closed: t`Cancelled`,
     }),
     [t],
   );

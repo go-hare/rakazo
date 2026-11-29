@@ -158,6 +158,26 @@ export async function getTicket(deps: TicketToolDeps, input: { spaceId: string; 
   };
 }
 
+function parseDueDate(value: string | null | undefined): Date | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value.trim() === "") return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
+
+function normalizeLabels(labels: string[] | undefined): string[] | undefined {
+  if (labels === undefined) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of labels) {
+    const clean = raw.trim();
+    if (!clean || seen.has(clean.toLowerCase())) continue;
+    seen.add(clean.toLowerCase());
+    out.push(clean);
+  }
+  return out;
+}
+
 export async function createTicket(
   deps: TicketToolDeps,
   input: {
@@ -166,20 +186,49 @@ export async function createTicket(
     userId: string;
     title: string;
     description?: string;
+    status?: string;
     priority?: string;
-    ownerBotId?: string;
+    position?: number;
+    dueDate?: string | null;
+    labels?: string[];
+    parentTicketId?: string | null;
+    ownerBotId?: string | null;
   },
 ) {
+  const resolvedAssignee =
+    input.ownerBotId !== undefined ? input.ownerBotId : (input.botId ?? null);
   const parsed = CreateTicketInput.safeParse({
     ...input,
-    assigneeBotId: input.ownerBotId ?? input.botId,
+    assigneeBotId: resolvedAssignee,
   });
   if (!parsed.success) return { error: ticketInputError(parsed.error) };
   const data = parsed.data;
-  if (!(await ownBotInSpace(deps, input, data.assigneeBotId))) return { error: "Unknown bot." };
+  if (data.assigneeBotId && !(await ownBotInSpace(deps, input, data.assigneeBotId))) {
+    return { error: "Unknown bot." };
+  }
   const board = await ensureBoard(deps.prisma, input.spaceId);
+  if (data.parentTicketId) {
+    const parent = await deps.prisma.ticket.findFirst({
+      where: { id: data.parentTicketId, spaceId: input.spaceId, boardId: board.id },
+      select: { id: true },
+    });
+    if (!parent) return { error: "Parent ticket not found." };
+  }
+  const dueDate = parseDueDate(data.dueDate);
+  const labels = normalizeLabels(data.labels);
   const row = await deps.prisma.$transaction(async (tx) => {
     const number = await allocateTicketNumber(tx, board.id);
+    const maxPos =
+      data.position !== undefined
+        ? data.position
+        : typeof tx.ticket.aggregate === "function"
+          ? ((
+              await tx.ticket.aggregate({
+                where: { boardId: board.id, status: data.status },
+                _max: { position: true },
+              })
+            )._max.position ?? 0) + 1000
+          : number * 1000;
     return tx.ticket.create({
       data: {
         boardId: board.id,
@@ -187,19 +236,30 @@ export async function createTicket(
         number,
         title: data.title,
         description: data.description ?? null,
+        status: data.status,
         priority: data.priority,
-        assigneeBotId: data.assigneeBotId,
+        position: maxPos,
+        dueDate: dueDate ?? null,
+        labels: labels ?? [],
+        parentTicketId: data.parentTicketId ?? null,
+        assigneeBotId: data.assigneeBotId ?? null,
         createdByBotId: input.botId ?? null,
         createdByUserId: input.userId,
+        completedAt: isTicketCompletedStatus(data.status) ? new Date() : null,
       },
     });
   });
+  const shouldWake =
+    Boolean(row.assigneeBotId) &&
+    row.assigneeBotId !== input.botId &&
+    data.status !== "backlog" &&
+    !isTicketCompletedStatus(data.status);
   await deps.onTicketChange?.({
     spaceId: input.spaceId,
     boardId: board.id,
     ticketId: row.id,
     assigneeBotId: row.assigneeBotId,
-    wakeAssignee: row.assigneeBotId !== input.botId,
+    wakeAssignee: shouldWake,
   });
   return { ticket: toTicketDto(row, board.ticketPrefix) };
 }
@@ -215,15 +275,32 @@ export async function updateTicket(
     description?: string | null;
     priority?: string | null;
     status?: string;
-    ownerBotId?: string;
+    position?: number;
+    dueDate?: string | null;
+    labels?: string[];
+    parentTicketId?: string | null;
+    ownerBotId?: string | null;
   },
 ) {
-  const parsed = UpdateTicketInput.safeParse({ ...input, assigneeBotId: input.ownerBotId });
+  const parsed = UpdateTicketInput.safeParse({
+    ...input,
+    ...(input.ownerBotId !== undefined ? { assigneeBotId: input.ownerBotId } : {}),
+  });
   if (!parsed.success) return { error: ticketInputError(parsed.error) };
   const data = parsed.data;
   if (data.assigneeBotId && !(await ownBotInSpace(deps, input, data.assigneeBotId)))
     return { error: "Unknown bot." };
   const board = await ensureBoard(deps.prisma, input.spaceId);
+  if (data.parentTicketId) {
+    if (data.parentTicketId === data.id) return { error: "A ticket cannot be its own parent." };
+    const parent = await deps.prisma.ticket.findFirst({
+      where: { id: data.parentTicketId, spaceId: input.spaceId, boardId: board.id },
+      select: { id: true },
+    });
+    if (!parent) return { error: "Parent ticket not found." };
+  }
+  const dueDate = parseDueDate(data.dueDate);
+  const labels = normalizeLabels(data.labels);
   const result = await deps.prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${data.id} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
     const current = await tx.ticket.findFirst({
@@ -236,6 +313,10 @@ export async function updateTicket(
         ...(data.title !== undefined ? { title: data.title } : {}),
         ...(data.description !== undefined ? { description: data.description } : {}),
         ...(data.priority !== undefined ? { priority: data.priority ?? "normal" } : {}),
+        ...(data.position !== undefined ? { position: data.position } : {}),
+        ...(dueDate !== undefined ? { dueDate } : {}),
+        ...(labels !== undefined ? { labels } : {}),
+        ...(data.parentTicketId !== undefined ? { parentTicketId: data.parentTicketId } : {}),
         ...(data.assigneeBotId !== undefined ? { assigneeBotId: data.assigneeBotId } : {}),
         ...(data.status !== undefined
           ? {
@@ -247,20 +328,85 @@ export async function updateTicket(
           : {}),
       },
     });
+    const nextStatus = (data.status ?? current.status) as TicketStatus;
+    const promotedFromBacklog =
+      current.status === "backlog" &&
+      data.status !== undefined &&
+      data.status !== "backlog" &&
+      !isTicketCompletedStatus(data.status);
+    const reassigned =
+      data.assigneeBotId !== undefined &&
+      data.assigneeBotId !== null &&
+      data.assigneeBotId !== current.assigneeBotId &&
+      nextStatus !== "backlog" &&
+      !isTicketCompletedStatus(nextStatus);
     return {
       row,
-      reassigned: data.assigneeBotId !== undefined && data.assigneeBotId !== current.assigneeBotId,
+      reassigned,
+      promotedFromBacklog,
     };
   });
   if (!result) return { error: "Ticket not found." };
+  const shouldWake =
+    Boolean(result.row.assigneeBotId) &&
+    result.row.assigneeBotId !== input.botId &&
+    (result.reassigned || result.promotedFromBacklog);
   await deps.onTicketChange?.({
     spaceId: input.spaceId,
     boardId: board.id,
     ticketId: result.row.id,
     assigneeBotId: result.row.assigneeBotId,
-    wakeAssignee: result.reassigned && result.row.assigneeBotId !== input.botId,
+    wakeAssignee: shouldWake,
   });
   return { ticket: toTicketDto(result.row, board.ticketPrefix) };
+}
+
+export async function deleteTicket(
+  deps: TicketToolDeps,
+  input: { spaceId: string; id: string },
+) {
+  const board = await ensureBoard(deps.prisma, input.spaceId);
+  const existing = await deps.prisma.ticket.findFirst({
+    where: { id: input.id, spaceId: input.spaceId, boardId: board.id },
+    select: { id: true },
+  });
+  if (!existing) return { error: "Ticket not found." };
+  await deps.prisma.ticket.delete({ where: { id: existing.id } });
+  await deps.onTicketChange?.({
+    spaceId: input.spaceId,
+    boardId: board.id,
+    ticketId: existing.id,
+    assigneeBotId: null,
+    wakeAssignee: false,
+  });
+  return { ok: true as const };
+}
+
+async function resolveMentionedBotIds(
+  prisma: PrismaClient,
+  spaceId: string,
+  userId: string | undefined,
+  body: string,
+): Promise<string[]> {
+  if (!body.includes("@")) return [];
+  const bots = await prisma.bot.findMany({
+    where: { spaceId, ...(userId ? { userId } : {}), archivedAt: null },
+    select: { id: true, name: true },
+  });
+  const lower = body.toLowerCase();
+  const matched: string[] = [];
+  for (const bot of bots) {
+    const name = bot.name.trim().toLowerCase();
+    if (!name) continue;
+    const idx = lower.indexOf(`@${name}`);
+    if (idx >= 0) {
+      const after = lower[idx + 1 + name.length];
+      if (!after || /[\s,.:;!?()[\]{}<>/"'`，。！？：；（）]/.test(after)) {
+        matched.push(bot.id);
+      }
+    }
+  }
+  return matched;
 }
 
 export async function commentTicket(
@@ -271,9 +417,14 @@ export async function commentTicket(
     userId?: string;
     id: string;
     body: string;
+    triggerMode?: "auto" | "skip" | "restart";
   },
 ) {
-  const parsed = CommentTicketInput.safeParse({ ticketId: input.id, body: input.body });
+  const parsed = CommentTicketInput.safeParse({
+    ticketId: input.id,
+    body: input.body,
+    triggerMode: input.triggerMode,
+  });
   if (!parsed.success) return { error: ticketInputError(parsed.error) };
   const board = await ensureBoard(deps.prisma, input.spaceId);
   const ticket = await findTicket(deps.prisma, input.spaceId, board, { id: input.id });
@@ -292,12 +443,46 @@ export async function commentTicket(
     await tx.ticket.update({ where: { id: ticket.id }, data: { updatedAt: new Date() } });
     return comment;
   });
+
+  // Multica comment wake semantics:
+  // User comments wake mentioned @Bot(s) or the ticket's assignee in ANY status,
+  // unless prefixed with `/note` or explicitly set to `triggerMode: "skip"`.
+  const isUserComment = !input.botId && Boolean(input.userId);
+  const isNoteOnly = parsed.data.body.trimStart().toLowerCase().startsWith("/note");
+  const shouldTrigger = isUserComment && parsed.data.triggerMode !== "skip" && !isNoteOnly;
+
+  let wakeBotIds: string[] | undefined;
+  let wakeAssignee = false;
+  let wakePrompt: string | undefined;
+
+  if (shouldTrigger) {
+    const ref = `${board.ticketPrefix}-${ticket.number}`;
+    const mentioned = await resolveMentionedBotIds(
+      deps.prisma,
+      input.spaceId,
+      input.userId,
+      parsed.data.body,
+    );
+    if (mentioned.length > 0) {
+      wakeBotIds = mentioned;
+    } else if (ticket.assigneeBotId) {
+      wakeAssignee = true;
+    }
+    if (wakeAssignee || (wakeBotIds && wakeBotIds.length > 0)) {
+      wakePrompt = `New comment on ticket ${ref} ("${ticket.title}"):\n\n${parsed.data.body}\n\nRead full context with ticket_get if needed, act on this comment, keep progress in ticket comments with ticket_comment, and update its status with ticket_update.`;
+    }
+  }
+
   await deps.onTicketChange?.({
     spaceId: input.spaceId,
     boardId: board.id,
     ticketId: ticket.id,
     assigneeBotId: ticket.assigneeBotId,
-    wakeAssignee: false,
+    wakeAssignee,
+    wakeBotIds,
+    wakePrompt,
+    allowBacklog: true,
+    allowCompleted: true,
   });
   return { comment: toTicketCommentDto(row) };
 }

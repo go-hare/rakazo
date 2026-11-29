@@ -9,17 +9,24 @@ import {
 import { threadTarget } from "../threads/thread-send.js";
 import { ArtifactSchema, ArtifactVersionSchema, ArtifactWithContentSchema } from "./artifacts.js";
 import {
+  BatchDeleteTicketsInput,
+  BatchUpdateTicketsInput,
   BoardEventSchema,
   BoardSchema,
   CommentTicketInput,
   CreateTicketInput,
+  DeleteTicketInput,
   GetTicketInput,
   ListTicketsInput,
   ListTicketsOutput,
   MoveTicketInput,
   RenameBoardInput,
+  RunTicketInput,
+  StopTicketInput,
   TicketCommentSchema,
+  TicketRunSchema,
   TicketSchema,
+  TicketThreadMessageSchema,
   UpdateTicketInput,
 } from "./board.js";
 import { PageAskEventSchema, PageAskInputSchema } from "./page-abilities.js";
@@ -58,6 +65,13 @@ export const artifactsRpc = {
     create: oc.input(CreateTicketInput).output(TicketSchema),
     update: oc.input(UpdateTicketInput).output(TicketSchema),
     move: oc.input(MoveTicketInput).output(TicketSchema),
+    delete: oc.input(DeleteTicketInput).output(z.object({ ok: z.literal(true) })),
+    batchUpdate: oc.input(BatchUpdateTicketsInput).output(z.object({ tickets: z.array(TicketSchema) })),
+    batchDelete: oc.input(BatchDeleteTicketsInput).output(z.object({ count: z.number().int() })),
+    run: oc.input(RunTicketInput).output(z.object({ ok: z.literal(true), runId: Id.nullable() })),
+    stop: oc.input(StopTicketInput).output(z.object({ ok: z.literal(true), cancelled: z.number().int() })),
+    runs: oc.input(z.object({ ticketId: Id })).output(z.array(TicketRunSchema)),
+    threadMessages: oc.input(z.object({ ticketId: Id })).output(z.array(TicketThreadMessageSchema)),
     comment: oc.input(CommentTicketInput).output(TicketCommentSchema),
     comments: oc.input(z.object({ ticketId: Id })).output(z.array(TicketCommentSchema)),
   },

@@ -230,13 +230,22 @@ async function runTicketTool(
     return JSON.stringify(result);
   }
   if (tool === "ticket_create") {
+    const parentRaw = stringOf(args.parentTicketId);
+    const parentTicketId = parentRaw ? await resolveTicketId(deps, run.spaceId, parentRaw) : undefined;
+    const labels = Array.isArray(args.labels)
+      ? args.labels.filter((item): item is string => typeof item === "string")
+      : undefined;
     const result = await createTicket(deps, {
       spaceId: run.spaceId,
       botId: run.botId,
       userId: run.userId,
       title: stringOf(args.title) ?? "",
       description: args.description !== undefined ? String(args.description) : undefined,
+      status: stringOf(args.status),
       priority: stringOf(args.priority),
+      dueDate: args.dueDate !== undefined ? (args.dueDate === null ? null : String(args.dueDate)) : undefined,
+      labels,
+      parentTicketId,
       ownerBotId: stringOf(args.ownerBotId),
     });
     if ("error" in result) throw new Error(result.error);
@@ -245,6 +254,17 @@ async function runTicketTool(
   const rawId = stringOf(args.id) ?? stringOf(args.ref) ?? "";
   const id = await resolveTicketId(deps, run.spaceId, rawId);
   if (tool === "ticket_update") {
+    const parentRaw =
+      args.parentTicketId === null ? null : stringOf(args.parentTicketId);
+    const parentTicketId =
+      parentRaw === null
+        ? null
+        : parentRaw
+          ? await resolveTicketId(deps, run.spaceId, parentRaw)
+          : undefined;
+    const labels = Array.isArray(args.labels)
+      ? args.labels.filter((item): item is string => typeof item === "string")
+      : undefined;
     const result = await updateTicket(deps, {
       spaceId: run.spaceId,
       botId: run.botId,
@@ -254,7 +274,10 @@ async function runTicketTool(
       description: args.description !== undefined ? String(args.description) : undefined,
       priority: stringOf(args.priority),
       status: stringOf(args.status),
-      ownerBotId: stringOf(args.ownerBotId),
+      dueDate: args.dueDate !== undefined ? (args.dueDate === null ? null : String(args.dueDate)) : undefined,
+      labels,
+      parentTicketId,
+      ownerBotId: args.ownerBotId === null ? null : stringOf(args.ownerBotId),
     });
     if ("error" in result) throw new Error(result.error);
     return JSON.stringify(result);

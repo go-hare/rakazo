@@ -1323,6 +1323,7 @@ model Thread {
   tasks                       Task[]
   runs                        Run[]
   routines                    Routine[]
+  ticket                      Ticket?    @relation("TicketThread")
 
   @@index([spaceId])
   @@index([spaceId, userId])
@@ -1499,6 +1500,8 @@ model Run {
   sourceMessage        Message?          @relation("RunSourceMessage", fields: [sourceMessageId], references: [id], onDelete: SetNull)
   routineId            String?
   routine              Routine?          @relation(fields: [routineId], references: [id], onDelete: SetNull)
+  ticketId             String?
+  ticket               Ticket?           @relation(fields: [ticketId], references: [id], onDelete: SetNull)
   retryOfRunId         String?           @unique
   // Durable retry schedule; null means runnable immediately when queued.
   wakeAt               DateTime?
@@ -1537,6 +1540,7 @@ model Run {
   // Partial index runs_bot_outcome_pending_idx (unreturned bot-message outcomes) is created in SQL.
   // Partial index runs_helper_outcome_pending_idx (unreturned background-helper outcomes) is created in SQL.
   @@index([routineId, createdAt])
+  @@index([ticketId, createdAt])
   @@map("runs")
 }
 
@@ -2942,6 +2946,14 @@ model Ticket {
   description     String?
   status          String    @default("todo")
   priority        String?
+  position        Float     @default(0)
+  dueDate         DateTime?
+  labels          String[]  @default([])
+  parentTicketId  String?
+  parent          Ticket?   @relation("TicketSubIssues", fields: [parentTicketId], references: [id], onDelete: SetNull)
+  children        Ticket[]  @relation("TicketSubIssues")
+  threadId        String?   @unique
+  thread          Thread?   @relation("TicketThread", fields: [threadId], references: [id], onDelete: SetNull)
   assigneeBotId   String?
   assigneeBot     Bot?      @relation("TicketAssigneeBot", fields: [assigneeBotId], references: [id], onDelete: SetNull)
   createdByBotId  String?
@@ -2950,12 +2962,14 @@ model Ticket {
   createdByUser   User?     @relation("TicketCreatorUser", fields: [createdByUserId], references: [id], onDelete: SetNull)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
-  completedAt       DateTime?
+  completedAt     DateTime?
   comments        TicketComment[]
+  runs            Run[]
 
   @@unique([boardId, number])
   @@index([spaceId, status])
   @@index([boardId, status])
+  @@index([parentTicketId])
   @@map("tickets")
 }
 

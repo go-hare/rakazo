@@ -561,6 +561,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     artifacts,
     jobs,
     ticketChanges,
+    boardEvents,
   );
   bindDaemonMachines(daemonMachines);
 

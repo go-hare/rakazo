@@ -1,0 +1,67 @@
+/* Multica-aligned Kanban Board & Issue Tracking visual tokens */
+:root {
+  --mc-brand: oklch(0.561 0.194 256.4);
+  --mc-board-column: color-mix(in oklab, var(--muted) 48%, transparent);
+  --mc-board-card: oklch(1 0 0);
+  --mc-board-card-hover: oklch(0.975 0.002 286);
+  --mc-board-card-border: oklch(0.91 0.004 286.3);
+  --mc-surface-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 1px 1px rgb(15 23 42 / 0.03);
+  --mc-floating-shadow: 0 16px 40px rgb(15 23 42 / 0.14), 0 3px 10px rgb(15 23 42 / 0.08);
+  --mc-status-backlog: oklch(0.55 0.015 285.9);
+  --mc-status-todo: oklch(0.505 0.016 285.9);
+  --mc-status-doing: oklch(0.72 0.16 80);
+  --mc-status-review: oklch(0.55 0.16 145);
+  --mc-status-blocked: oklch(0.577 0.245 27.3);
+  --mc-status-done: oklch(0.55 0.18 250);
+  --mc-status-closed: oklch(0.55 0.015 285.9);
+  --mc-priority-urgent: oklch(0.577 0.245 27.3);
+  --mc-priority-high: oklch(0.66 0.18 50);
+  --mc-priority-normal: oklch(0.72 0.16 85);
+  --mc-priority-low: oklch(0.55 0.18 250);
+}
+
+.dark {
+  --mc-brand: oklch(0.65 0.16 255);
+  --mc-board-column: color-mix(in oklab, var(--muted) 40%, transparent);
+  --mc-board-card: oklch(0.21 0.006 285.9);
+  --mc-board-card-hover: oklch(0.25 0.006 285.9);
+  --mc-board-card-border: oklch(1 0 0 / 10%);
+  --mc-surface-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 1px 1px rgb(0 0 0 / 0.16);
+  --mc-floating-shadow: 0 16px 40px rgb(0 0 0 / 0.45), 0 3px 10px rgb(0 0 0 / 0.3);
+  --mc-status-backlog: oklch(0.705 0.015 286.1);
+  --mc-status-todo: oklch(0.705 0.015 286.1);
+  --mc-status-doing: oklch(0.74 0.16 85);
+  --mc-status-review: oklch(0.65 0.15 145);
+  --mc-status-blocked: oklch(0.704 0.191 22.2);
+  --mc-status-done: oklch(0.65 0.18 250);
+  --mc-status-closed: oklch(0.65 0.015 286.1);
+  --mc-priority-urgent: oklch(0.704 0.191 22.2);
+  --mc-priority-high: oklch(0.72 0.17 50);
+  --mc-priority-normal: oklch(0.72 0.16 85);
+  --mc-priority-low: oklch(0.65 0.18 250);
+}
+
+@keyframes mc-shimmer-slide {
+  0% {
+    background-position: 200% center;
+  }
+  100% {
+    background-position: -200% center;
+  }
+}
+
+.mc-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    currentColor 0%,
+    currentColor 35%,
+    color-mix(in oklab, currentColor 35%, transparent) 50%,
+    currentColor 65%,
+    currentColor 100%
+  );
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: mc-shimmer-slide 2.2s linear infinite;
+}

@@ -90,7 +90,18 @@ function coerceTicketPriority(value: string | null | undefined): TicketPriority 
   return parsed.success ? parsed.data : "normal";
 }
 
-export function toTicketDto(row: TicketRow, ticketPrefix: string): Ticket {
+export type TicketDtoExtras = {
+  subIssueCount?: number;
+  subIssueDoneCount?: number;
+  commentCount?: number;
+  activeRun?: Ticket["activeRun"];
+};
+
+export function toTicketDto(
+  row: TicketRow,
+  ticketPrefix: string,
+  extras?: TicketDtoExtras,
+): Ticket {
   return {
     id: row.id,
     boardId: row.boardId,
@@ -101,12 +112,23 @@ export function toTicketDto(row: TicketRow, ticketPrefix: string): Ticket {
     description: row.description,
     status: coerceTicketStatus(row.status),
     priority: coerceTicketPriority(row.priority),
+    position: row.position ?? 0,
+    dueDate: row.dueDate ? row.dueDate.toISOString() : null,
+    labels: Array.isArray(row.labels) ? row.labels : [],
+    parentTicketId: row.parentTicketId ?? null,
+    threadId: row.threadId ?? null,
     assigneeBotId: row.assigneeBotId,
     createdByBotId: row.createdByBotId,
     createdByUserId: row.createdByUserId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
+    ...(extras?.subIssueCount !== undefined ? { subIssueCount: extras.subIssueCount } : {}),
+    ...(extras?.subIssueDoneCount !== undefined
+      ? { subIssueDoneCount: extras.subIssueDoneCount }
+      : {}),
+    ...(extras?.commentCount !== undefined ? { commentCount: extras.commentCount } : {}),
+    ...(extras?.activeRun !== undefined ? { activeRun: extras.activeRun } : {}),
   };
 }
 
