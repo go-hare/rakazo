@@ -229,14 +229,24 @@ export async function loadDaemonTurnContext(
       ) {
         continue;
       }
-      const mime =
+      let storageKey = block.artifactId;
+      let resolvedMime =
         "mimeType" in block && typeof block.mimeType === "string" && block.mimeType
           ? block.mimeType
           : "image/png";
+      if (deps.prisma.artifact?.findFirst) {
+        const artifactRow = await deps.prisma.artifact.findFirst({
+          where: { id: block.artifactId, spaceId: input.spaceId },
+          select: { storageKey: true, mimeType: true },
+        });
+        if (!artifactRow?.storageKey) continue;
+        storageKey = artifactRow.storageKey;
+        if (artifactRow.mimeType) resolvedMime = artifactRow.mimeType;
+      }
       try {
-        const bytes = await deps.artifacts.get(block.artifactId, adapterContext);
+        const bytes = await deps.artifacts.get(storageKey, adapterContext);
         if (!bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) continue;
-        images.push({ mime, data: Buffer.from(bytes).toString("base64") });
+        images.push({ mime: resolvedMime, data: Buffer.from(bytes).toString("base64") });
       } catch (error) {
         getLogger().warn("daemon turn image load skipped", {
           runId: input.runId,

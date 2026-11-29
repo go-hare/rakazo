@@ -79,6 +79,12 @@ describe("loadDaemonTurnContext", () => {
           },
         ]),
       },
+      artifact: {
+        findFirst: vi.fn().mockResolvedValue({
+          storageKey: "uploads/art-1.png",
+          mimeType: "image/png",
+        }),
+      },
       secret: {
         findFirst: vi.fn().mockImplementation(async ({ where }: { where: { id: string } }) => {
           if (where.id === "sec-http") return { id: "sec-http", ciphertext: "cipher-http" };
@@ -120,6 +126,7 @@ describe("loadDaemonTurnContext", () => {
     expect(ctx.images).toEqual([
       { mime: "image/png", data: Buffer.from([137, 80, 78, 71]).toString("base64") },
     ]);
+    expect(artifacts.get).toHaveBeenCalledWith("uploads/art-1.png", expect.any(Object));
     expect(Object.keys(ctx.mcp).sort()).toEqual(["github", "linear"]);
     expect(ctx.mcp.github).toEqual({
       type: "http",

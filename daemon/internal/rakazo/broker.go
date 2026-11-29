@@ -328,7 +328,9 @@ func (b *Broker) handleConn(conn net.Conn) {
 				continue
 			}
 			var once sync.Once
-			timer := time.AfterFunc(15*time.Minute, func() {
+			// Match the server's 10-minute daemon_live_asks expiry so an expired card never
+			// leaves a local CLI turn blocked waiting for a response that can no longer arrive.
+			timer := time.AfterFunc(10*time.Minute, func() {
 				b.mu.Lock()
 				_, existed := b.pending[id]
 				delete(b.pending, id)
