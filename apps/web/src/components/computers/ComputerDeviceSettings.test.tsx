@@ -3,7 +3,11 @@ import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { listDaemonMachines, pinDaemonMachine } from "../../lib/daemon-machines";
+import {
+  listDaemonMachines,
+  pinDaemonMachine,
+  revokeDaemonMachine,
+} from "../../lib/daemon-machines";
 import { rpc } from "../../lib/query/rpc";
 import { ComputerDeviceSettings } from "./ComputerDeviceSettings";
 
@@ -27,6 +31,7 @@ vi.mock("@rakazo/ui-web", () => ({
 vi.mock("../../lib/daemon-machines", () => ({
   listDaemonMachines: vi.fn(),
   pinDaemonMachine: vi.fn(),
+  revokeDaemonMachine: vi.fn(),
 }));
 vi.mock("../../lib/query/rpc", () => ({
   rpc: { bots: { list: vi.fn(async () => []), update: vi.fn() } },
@@ -116,4 +121,34 @@ it("displays discovered CLIs from a connected daemon and lets bots pin any suppo
   if (selects[1]) selects[1].value = "antigravity";
   await act(async () => host.querySelector("form")?.requestSubmit());
   expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "m1", "/work/shared", "antigravity");
+});
+
+it("removes a connected computer and still lets a bot pinned to it switch back to Server", async () => {
+  vi.mocked(listDaemonMachines)
+    .mockResolvedValueOnce({
+      machines: [laptop],
+      pins: { "bot-1": { machineId: "m1", cwd: "/work/scout", agent: "claude" } },
+    })
+    .mockResolvedValueOnce({
+      machines: [],
+      pins: { "bot-1": { machineId: "m1", cwd: "/work/scout", agent: "claude" } },
+    });
+  vi.mocked(rpc.bots.list).mockResolvedValue([{ id: "bot-1", name: "Scout" }] as Awaited<
+    ReturnType<typeof rpc.bots.list>
+  >);
+  vi.mocked(revokeDaemonMachine).mockResolvedValue();
+  vi.mocked(pinDaemonMachine).mockResolvedValue();
+
+  await act(async () => root.render(<ComputerDeviceSettings />));
+  const removeButton = host.querySelector<HTMLButtonElement>('button[aria-label="Remove Laptop"]');
+  expect(removeButton).not.toBeNull();
+  await act(async () => {
+    removeButton?.click();
+  });
+  expect(revokeDaemonMachine).toHaveBeenCalledWith("m1");
+  // Even after removing the last machine, the pinned bot stays visible so the user can move it to Server.
+  const select = host.querySelector("select");
+  expect(select?.value).toBe("");
+  await act(async () => host.querySelector("form")?.requestSubmit());
+  expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "", "/work/scout", "claude");
 });

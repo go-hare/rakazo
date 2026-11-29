@@ -4,7 +4,11 @@ import { Button, Field, FieldLabel, Input } from "@rakazo/ui-web";
 import { queryOptions } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useState } from "react";
 import type { DaemonMachine, DaemonMachineAgent, DaemonPin } from "../../lib/daemon-machines";
-import { listDaemonMachines, pinDaemonMachine } from "../../lib/daemon-machines";
+import {
+  listDaemonMachines,
+  pinDaemonMachine,
+  revokeDaemonMachine,
+} from "../../lib/daemon-machines";
 import { rpc } from "../../lib/query/rpc";
 import { SettingsGroup, SettingsRow } from "../settings/SettingsRows";
 
@@ -115,6 +119,24 @@ export function ComputerDeviceSettings() {
     }
   }
 
+  async function remove(machineId: string) {
+    setPending(true);
+    setError(null);
+    try {
+      await revokeDaemonMachine(machineId);
+      setSelectedMachines((prev) =>
+        Object.fromEntries(Object.entries(prev).filter(([, id]) => id !== machineId)),
+      );
+    } catch {
+      setError(t`Could not change`);
+    } finally {
+      await load();
+      setPending(false);
+    }
+  }
+
+  const shownBots = machines.length > 0 ? bots : bots.filter((bot) => Boolean(pins[bot.id]));
+
   return (
     <SettingsGroup title={<Trans>Computers</Trans>} data-testid="computer-devices">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-3 text-body-sm text-muted-foreground">
@@ -143,89 +165,104 @@ export function ComputerDeviceSettings() {
               ) : null}
             </div>
           }
+          control={
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={pending}
+              aria-label={t`Remove ${machine.name}`}
+              onClick={() => void remove(machine.id)}
+            >
+              <Trans>Remove</Trans>
+            </Button>
+          }
         />
       ))}
-      {machines.length > 0
-        ? bots.map((bot) => {
-            const pin = pins[bot.id];
-            const activeMachineId = selectedMachines[bot.id] ?? pin?.machineId ?? "";
-            const activeMachine = machines.find((m) => m.id === activeMachineId);
-            const agentOptions = agentOptionsFor(activeMachine, pin?.agent);
-            const defaultAgent =
-              pin?.agent ??
-              (agentOptions.some((o) => o.id === "claude")
-                ? "claude"
-                : (agentOptions[0]?.id ?? "claude"));
-            return (
-              <SettingsRow
-                key={bot.id}
-                label={<span className="truncate">{bot.name}</span>}
-                control={
-                  <form
-                    className="flex min-w-0 flex-wrap items-center gap-2"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      const data = new FormData(event.currentTarget);
-                      void save(
-                        bot.id,
-                        String(data.get("machine") ?? ""),
-                        String(data.get("cwd") ?? ""),
-                        String(data.get("agent") ?? defaultAgent),
-                      );
-                    }}
-                  >
-                    <select
-                      className={`${SELECT_CLASS} max-w-full min-w-28 shrink-0`}
-                      name="machine"
-                      aria-label={t`${bot.name} runs on`}
-                      defaultValue={pin?.machineId ?? ""}
-                      onChange={(event) =>
-                        setSelectedMachines((prev) => ({ ...prev, [bot.id]: event.target.value }))
-                      }
-                      disabled={pending}
-                    >
-                      <option value="">{t`Server`}</option>
-                      {machines.map((machine) => (
-                        <option key={machine.id} value={machine.id}>
-                          {machine.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      key={`${activeMachineId}:${agentOptions.map((o) => o.id).join(",")}`}
-                      className={`${SELECT_CLASS} max-w-full min-w-24 shrink-0`}
-                      name="agent"
-                      aria-label={t`${bot.name} agent`}
-                      defaultValue={defaultAgent}
-                      disabled={pending}
-                    >
-                      {agentOptions.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                    <Field className="min-w-0 flex-1 basis-40">
-                      <FieldLabel htmlFor={`${cwdId}-${bot.id}`} className="sr-only">
-                        <Trans>Directory</Trans>
-                      </FieldLabel>
-                      <Input
-                        id={`${cwdId}-${bot.id}`}
-                        name="cwd"
-                        defaultValue={pin?.cwd ?? ""}
-                        placeholder={t`Directory`}
-                        disabled={pending}
-                      />
-                    </Field>
-                    <Button type="submit" size="sm" className="shrink-0" disabled={pending}>
-                      <Trans>Save</Trans>
-                    </Button>
-                  </form>
-                }
-              />
-            );
-          })
-        : null}
+      {shownBots.map((bot) => {
+        const pin = pins[bot.id];
+        const pinnedMachineExists = Boolean(
+          pin?.machineId && machines.some((m) => m.id === pin.machineId),
+        );
+        const defaultMachineId = pinnedMachineExists ? (pin?.machineId ?? "") : "";
+        const activeMachineId = selectedMachines[bot.id] ?? defaultMachineId;
+        const activeMachine = machines.find((m) => m.id === activeMachineId);
+        const agentOptions = agentOptionsFor(activeMachine, pin?.agent);
+        const defaultAgent =
+          pin?.agent ??
+          (agentOptions.some((o) => o.id === "claude")
+            ? "claude"
+            : (agentOptions[0]?.id ?? "claude"));
+        return (
+          <SettingsRow
+            key={bot.id}
+            label={<span className="truncate">{bot.name}</span>}
+            control={
+              <form
+                className="flex min-w-0 flex-wrap items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const data = new FormData(event.currentTarget);
+                  void save(
+                    bot.id,
+                    String(data.get("machine") ?? ""),
+                    String(data.get("cwd") ?? ""),
+                    String(data.get("agent") ?? defaultAgent),
+                  );
+                }}
+              >
+                <select
+                  key={`${defaultMachineId}:${machines.map((m) => m.id).join(",")}`}
+                  className={`${SELECT_CLASS} max-w-full min-w-28 shrink-0`}
+                  name="machine"
+                  aria-label={t`${bot.name} runs on`}
+                  defaultValue={defaultMachineId}
+                  onChange={(event) =>
+                    setSelectedMachines((prev) => ({ ...prev, [bot.id]: event.target.value }))
+                  }
+                  disabled={pending}
+                >
+                  <option value="">{t`Server`}</option>
+                  {machines.map((machine) => (
+                    <option key={machine.id} value={machine.id}>
+                      {machine.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  key={`${activeMachineId}:${agentOptions.map((o) => o.id).join(",")}`}
+                  className={`${SELECT_CLASS} max-w-full min-w-24 shrink-0`}
+                  name="agent"
+                  aria-label={t`${bot.name} agent`}
+                  defaultValue={defaultAgent}
+                  disabled={pending}
+                >
+                  {agentOptions.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <Field className="min-w-0 flex-1 basis-40">
+                  <FieldLabel htmlFor={`${cwdId}-${bot.id}`} className="sr-only">
+                    <Trans>Directory</Trans>
+                  </FieldLabel>
+                  <Input
+                    id={`${cwdId}-${bot.id}`}
+                    name="cwd"
+                    defaultValue={pin?.cwd ?? ""}
+                    placeholder={t`Directory`}
+                    disabled={pending}
+                  />
+                </Field>
+                <Button type="submit" size="sm" className="shrink-0" disabled={pending}>
+                  <Trans>Save</Trans>
+                </Button>
+              </form>
+            }
+          />
+        );
+      })}
       {error ? (
         <p role="alert" className="px-4 py-3 text-body-sm text-destructive">
           {error}

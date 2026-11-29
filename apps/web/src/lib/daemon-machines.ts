@@ -53,3 +53,12 @@ export async function pinDaemonMachine(
   });
   if (!response.ok) throw new Error(t`Could not change`);
 }
+
+export async function revokeDaemonMachine(machineId: string): Promise<void> {
+  const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}`, {
+    method: "DELETE",
+    credentials: "include",
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new Error(t`Could not remove`);
+}
