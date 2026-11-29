@@ -6,7 +6,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Calendar, Check, UserRound, X } from "lucide-react";
+import { Calendar, Check, ChevronDown, GitBranch, UserRound, X } from "lucide-react";
 import { useState } from "react";
 import { useTicketPriorityLabels } from "../ticket-priority";
 import { useTicketStatusLabels } from "../ticket-status";
@@ -503,6 +503,162 @@ export function DueDatePicker({
             </button>
           ) : null}
         </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Sleek Multica-style Popover select (replaces raw native <select>). */
+export function CompactSelect<T extends string>({
+  value,
+  options,
+  onChange,
+  side = "bottom",
+  align = "end",
+  className = "",
+  menuClassName = "w-48",
+  ariaLabel,
+}: {
+  value: T;
+  options: Array<{ value: T; label: string; description?: string; icon?: React.ReactNode }>;
+  onChange: (next: T) => void;
+  side?: "top" | "bottom";
+  align?: "start" | "center" | "end";
+  className?: string;
+  menuClassName?: string;
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = options.find((opt) => opt.value === value) ?? options[0];
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            aria-label={ariaLabel}
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-background px-2 text-[12px] font-medium text-foreground transition-colors hover:bg-muted/70 ${className}`}
+          />
+        }
+      >
+        {current?.icon ? <span className="shrink-0">{current.icon}</span> : null}
+        <span className="truncate">{current?.label ?? ""}</span>
+        <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent
+        side={side}
+        align={align}
+        className={`p-1 ${menuClassName}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {options.map((opt) => {
+          const active = opt.value === value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                if (opt.value !== value) onChange(opt.value);
+              }}
+              className={`flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted ${
+                active ? "bg-muted/60" : ""
+              }`}
+            >
+              {opt.icon ? <span className="mt-0.5 shrink-0">{opt.icon}</span> : null}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[12.5px] font-medium text-foreground">
+                  {opt.label}
+                </span>
+                {opt.description ? (
+                  <span className="block text-[11px] leading-snug text-muted-foreground">
+                    {opt.description}
+                  </span>
+                ) : null}
+              </span>
+              {active ? (
+                <Check className="mt-0.5 size-3.5 shrink-0 text-[var(--mc-brand)]" />
+              ) : null}
+            </button>
+          );
+        })}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Sleek Multica-style Parent Ticket picker Popover. */
+export function ParentTicketPicker({
+  value,
+  tickets,
+  onChange,
+  className = "",
+}: {
+  value: string | null;
+  tickets: Ticket[];
+  onChange: (next: string | null) => void;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = value ? tickets.find((t) => t.id === value) : undefined;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex h-7 max-w-full items-center gap-1.5 rounded-md px-1.5 text-[12px] transition-colors hover:bg-muted/80 ${
+              selected ? "font-medium text-foreground" : "text-muted-foreground"
+            } ${className}`}
+          />
+        }
+      >
+        {selected ? (
+          <>
+            <StatusIcon status={selected.status} className="size-3 shrink-0" />
+            <span className="truncate">
+              {selected.ref} {selected.title}
+            </span>
+          </>
+        ) : (
+          <>
+            <GitBranch className="size-3 shrink-0 text-muted-foreground/70" />
+            <span>无父工单</span>
+          </>
+        )}
+        <ChevronDown className="ml-auto size-3 shrink-0 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="max-h-64 w-64 overflow-y-auto p-1" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(false);
+            if (value !== null) onChange(null);
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-muted-foreground hover:bg-muted"
+        >
+          <span className="flex-1">无父工单</span>
+          {value === null ? <Check className="size-3.5 text-[var(--mc-brand)]" /> : null}
+        </button>
+        {tickets.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              if (t.id !== value) onChange(t.id);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] hover:bg-muted"
+          >
+            <StatusIcon status={t.status} className="size-3 shrink-0" />
+            <span className="shrink-0 text-muted-foreground">{t.ref}</span>
+            <span className="min-w-0 flex-1 truncate">{t.title}</span>
+            {t.id === value ? <Check className="size-3.5 shrink-0 text-[var(--mc-brand)]" /> : null}
+          </button>
+        ))}
       </PopoverContent>
     </Popover>
   );

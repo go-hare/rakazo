@@ -40,8 +40,14 @@ import { useState } from "react";
 import { useTicketPriorityLabels } from "../ticket-priority";
 import { useTicketStatusLabels } from "../ticket-status";
 import {
+  AssigneePicker,
+  CompactSelect,
+  DueDatePicker,
+  ParentTicketPicker,
   PriorityIcon,
+  PriorityPicker,
   StatusIcon,
+  StatusPicker,
   TicketBotAvatar,
 } from "./board-icons";
 import type {
@@ -383,29 +389,29 @@ export function BoardHeader({
                 {prefs.viewMode === "swimlane" ? "泳道分组" : "分组方式"}
               </span>
               {prefs.viewMode === "swimlane" ? (
-                <select
+                <CompactSelect<SwimlaneGroupBy>
                   value={prefs.swimlaneBy}
-                  onChange={(e) =>
-                    onPrefsChange({ ...prefs, swimlaneBy: e.target.value as SwimlaneGroupBy })
-                  }
-                  className="h-7 rounded-md border bg-background px-2 text-[12px]"
-                >
-                  <option value="assignee">按负责人</option>
-                  <option value="parent">按父工单</option>
-                </select>
+                  onChange={(swimlaneBy) => onPrefsChange({ ...prefs, swimlaneBy })}
+                  menuClassName="w-36"
+                  options={[
+                    { value: "assignee", label: "按负责人" },
+                    { value: "parent", label: "按父工单" },
+                  ]}
+                />
               ) : (
-                <select
+                <CompactSelect<BoardGroupBy>
                   value={prefs.groupBy}
-                  onChange={(e) =>
-                    onPrefsChange({ ...prefs, groupBy: e.target.value as BoardGroupBy })
-                  }
-                  className="h-7 rounded-md border bg-background px-2 text-[12px]"
-                >
-                  <option value="status">按状态</option>
-                  <option value="assignee">按负责人</option>
-                  <option value="priority">按优先级</option>
-                  {prefs.viewMode === "table" ? <option value="none">不分组</option> : null}
-                </select>
+                  onChange={(groupBy) => onPrefsChange({ ...prefs, groupBy })}
+                  menuClassName="w-36"
+                  options={[
+                    { value: "status", label: "按状态" },
+                    { value: "assignee", label: "按负责人" },
+                    { value: "priority", label: "按优先级" },
+                    ...(prefs.viewMode === "table"
+                      ? [{ value: "none" as const, label: "不分组" }]
+                      : []),
+                  ]}
+                />
               )}
             </div>
 
@@ -413,19 +419,15 @@ export function BoardHeader({
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] text-muted-foreground">排序</span>
               <div className="flex items-center gap-1">
-                <select
+                <CompactSelect<BoardSortBy>
                   value={prefs.sortBy}
-                  onChange={(e) =>
-                    onPrefsChange({ ...prefs, sortBy: e.target.value as BoardSortBy })
-                  }
-                  className="h-7 rounded-md border bg-background px-2 text-[12px]"
-                >
-                  {(Object.keys(SORT_LABELS) as BoardSortBy[]).map((key) => (
-                    <option key={key} value={key}>
-                      {SORT_LABELS[key]}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(sortBy) => onPrefsChange({ ...prefs, sortBy })}
+                  menuClassName="w-36"
+                  options={(Object.keys(SORT_LABELS) as BoardSortBy[]).map((key) => ({
+                    value: key,
+                    label: SORT_LABELS[key],
+                  }))}
+                />
                 <button
                   type="button"
                   title={prefs.sortDir === "asc" ? "升序" : "降序"}
@@ -861,7 +863,7 @@ export function CreateTicketModal({
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(
     defaults?.assigneeBotId !== undefined ? defaults.assigneeBotId : (bots[0]?.id ?? null),
   );
-  const [dueDate, setDueDate] = useState("");
+  const [dueDate, setDueDate] = useState<string | null>(null);
   const [labelText, setLabelText] = useState("");
   const [parentTicketId, setParentTicketId] = useState<string | null>(
     defaults?.parentTicketId ?? null,
@@ -881,7 +883,7 @@ export function CreateTicketModal({
       status,
       priority,
       assigneeBotId,
-      dueDate: dueDate ? new Date(`${dueDate}T12:00:00Z`).toISOString() : null,
+      dueDate,
       labels,
       parentTicketId,
     });
@@ -889,7 +891,7 @@ export function CreateTicketModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl p-0 overflow-hidden">
+      <DialogContent className="max-w-xl overflow-hidden p-0">
         <DialogHeader className="border-b px-5 py-3.5">
           <DialogTitle className="text-[14px] font-semibold">
             {parentTicketId ? "新建子工单" : "新建工单"}
@@ -911,71 +913,34 @@ export function CreateTicketModal({
             className="resize-none text-[13px]"
           />
 
-          {/* Compact Multica property pills row */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <select
-              aria-label="状态"
+          {/* Multica styled property pills row (zero native selects) */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <StatusPicker
               value={status}
-              onChange={(e) => setStatus(e.target.value as TicketStatus)}
-              className="h-7 rounded-md border bg-background px-2 text-[12px]"
-            >
-              {TICKET_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {statusLabels[s]}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="优先级"
-              value={priority}
-              onChange={(e) => setPriority(e.target.value as TicketPriority)}
-              className="h-7 rounded-md border bg-background px-2 text-[12px]"
-            >
-              {(["urgent", "high", "normal", "low"] as TicketPriority[]).map((p) => (
-                <option key={p} value={p}>
-                  {priorityLabels[p]}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="负责人"
-              value={assigneeBotId ?? ""}
-              onChange={(e) => setAssigneeBotId(e.target.value || null)}
-              className="h-7 rounded-md border bg-background px-2 text-[12px]"
-            >
-              <option value="">未分配</option>
-              {bots.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-
-            <input
-              type="date"
-              aria-label="截止日期"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-              className="h-7 rounded-md border bg-background px-2 text-[12px]"
+              onChange={setStatus}
+              className="border border-border/70 bg-muted/30"
             />
-
-            <select
-              aria-label="父工单"
-              value={parentTicketId ?? ""}
-              onChange={(e) => setParentTicketId(e.target.value || null)}
-              className="h-7 max-w-[160px] rounded-md border bg-background px-2 text-[12px]"
-            >
-              <option value="">无父工单</option>
-              {tickets
-                .filter((t) => !t.parentTicketId)
-                .map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.ref} {t.title}
-                  </option>
-                ))}
-            </select>
+            <PriorityPicker
+              value={priority}
+              showLabel
+              onChange={setPriority}
+              className="border border-border/70 bg-muted/30 px-2"
+            />
+            <AssigneePicker
+              value={assigneeBotId}
+              bots={bots}
+              onChange={setAssigneeBotId}
+              className="border border-border/70 bg-muted/30 px-2 py-1"
+            />
+            <div className="inline-flex h-7 items-center rounded-md border border-border/70 bg-muted/30 px-1">
+              <DueDatePicker value={dueDate} status={status} onChange={setDueDate} />
+            </div>
+            <ParentTicketPicker
+              value={parentTicketId}
+              tickets={tickets.filter((t) => !t.parentTicketId)}
+              onChange={setParentTicketId}
+              className="max-w-[180px] border border-border/70 bg-muted/30"
+            />
           </div>
 
           <Input

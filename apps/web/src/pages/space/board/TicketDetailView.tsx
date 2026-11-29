@@ -37,6 +37,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  FileText,
   Link2,
   Maximize2,
   MoreHorizontal,
@@ -44,11 +45,13 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCw,
   Send,
   Square,
   Trash2,
   X,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AskCard } from "../../../components/messages/AskCard";
@@ -60,8 +63,10 @@ import { errorText } from "../../../lib/query/user-error";
 import {
   AgentWorkingIndicator,
   AssigneePicker,
+  CompactSelect,
   DueDatePicker,
   LabelChip,
+  ParentTicketPicker,
   PriorityPicker,
   ProgressRing,
   StatusIcon,
@@ -947,21 +952,36 @@ export function TicketDetailView({
                       </PopoverContent>
                     </Popover>
 
-                    {/* Multica trigger mode pill */}
-                    <select
-                      aria-label="评论触发方式"
+                    {/* Multica styled trigger mode popover pill */}
+                    <CompactSelect<TicketCommentTriggerMode>
+                      ariaLabel="评论触发方式"
+                      side="top"
+                      align="start"
                       value={triggerMode}
-                      onChange={(e) =>
-                        setTriggerMode(e.target.value as TicketCommentTriggerMode)
-                      }
-                      className="h-6 rounded-md border bg-muted/40 px-1.5 text-[11px] text-foreground"
-                    >
-                      <option value="auto">
-                        {assigneeBot ? `自动唤醒 ${assigneeBot.name}` : "自动唤醒（需 @Bot）"}
-                      </option>
-                      <option value="restart">停止当前任务并重新执行</option>
-                      <option value="skip">仅记录评论（不唤醒）</option>
-                    </select>
+                      onChange={setTriggerMode}
+                      className="h-6 rounded-full border-border/70 bg-muted/40 px-2 text-[11px] font-medium"
+                      menuClassName="w-64"
+                      options={[
+                        {
+                          value: "auto",
+                          label: assigneeBot ? `自动唤醒 ${assigneeBot.name}` : "自动唤醒（需 @Bot）",
+                          description: "发送评论后立即唤醒负责 Bot 或被 @ 提及的 Bot",
+                          icon: <Zap className="size-3.5 text-[var(--mc-brand)]" />,
+                        },
+                        {
+                          value: "restart",
+                          label: "停止当前任务并重新执行",
+                          description: "中断正在运行的任务，带着新评论重新启动",
+                          icon: <RotateCw className="size-3.5 text-amber-500" />,
+                        },
+                        {
+                          value: "skip",
+                          label: "仅记录评论（不唤醒）",
+                          description: "只保存备注，不触发任何 Bot 运行",
+                          icon: <FileText className="size-3.5 text-muted-foreground" />,
+                        },
+                      ]}
+                    />
                   </div>
 
                   <Button
@@ -1020,25 +1040,15 @@ export function TicketDetailView({
                   />
 
                   <span className="text-[12px] text-muted-foreground">父工单</span>
-                  <select
-                    value={ticket.parentTicketId ?? ""}
-                    onChange={(e) =>
-                      onUpdateTicket({
-                        id: ticket.id,
-                        parentTicketId: e.target.value || null,
-                      })
+                  <ParentTicketPicker
+                    value={ticket.parentTicketId}
+                    tickets={allTickets.filter(
+                      (t) => t.id !== ticket.id && t.parentTicketId !== ticket.id,
+                    )}
+                    onChange={(parentTicketId) =>
+                      onUpdateTicket({ id: ticket.id, parentTicketId })
                     }
-                    className="h-7 w-full truncate rounded-md border bg-background px-2 text-[12px]"
-                  >
-                    <option value="">无</option>
-                    {allTickets
-                      .filter((t) => t.id !== ticket.id && t.parentTicketId !== ticket.id)
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.ref} {t.title}
-                        </option>
-                      ))}
-                  </select>
+                  />
                 </div>
 
                 {/* Labels editor */}
