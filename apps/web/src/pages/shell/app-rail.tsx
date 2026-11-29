@@ -36,8 +36,8 @@ export function AppRailLayout({ enabled }: { enabled: boolean }) {
 /** As wide as the macOS window controls, which sit at its top on desktop. */
 function AppRail() {
   const { t } = useLingui();
-  // Matched like the route itself, so a trailing slash still marks the Board.
-  const onBoard = useMatch("/app/board") !== null;
+  // Match both /app/board and issue detail sub-routes like /app/board/RAK-5.
+  const onBoard = useMatch({ path: "/app/board", end: false }) !== null;
   return (
     <nav
       data-testid="app-rail"
