@@ -13871,3 +13871,11 @@ msgstr "零資料保留"
 #: apps/web/src/components/vault/VaultItemEditor.tsx
 msgid "ZIP or postal code"
 msgstr "郵遞區號"
+
+#: apps/web/src/components/computers/ComputerDeviceSettings.tsx
+msgid "On that computer, run"
+msgstr "在目標電腦上執行"
+
+#: apps/web/src/components/computers/ComputerDeviceSettings.tsx
+msgid "Directory"
+msgstr "工作目錄"

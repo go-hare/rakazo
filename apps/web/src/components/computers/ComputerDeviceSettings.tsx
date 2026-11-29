@@ -117,9 +117,14 @@ export function ComputerDeviceSettings() {
 
   return (
     <SettingsGroup title={<Trans>Computers</Trans>} data-testid="computer-devices">
-      <p className="px-4 pt-3 text-body-sm text-muted-foreground">
-        <Trans>On that computer, run</Trans> <code>rakazo-daemon login {location.origin}</code>
-      </p>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-3 text-body-sm text-muted-foreground">
+        <span>
+          <Trans>On that computer, run</Trans>
+        </span>
+        <code className="select-all break-all rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-foreground">
+          rakazo-daemon login {location.origin}
+        </code>
+      </div>
       {machines.map((machine) => (
         <SettingsRow
           key={machine.id}
