@@ -9,6 +9,7 @@ import {
 import { threadTarget } from "../threads/thread-send.js";
 import { ArtifactSchema, ArtifactVersionSchema, ArtifactWithContentSchema } from "./artifacts.js";
 import {
+  AnswerTicketAskInput,
   BatchDeleteTicketsInput,
   BatchUpdateTicketsInput,
   BoardEventSchema,
@@ -72,6 +73,7 @@ export const artifactsRpc = {
     stop: oc.input(StopTicketInput).output(z.object({ ok: z.literal(true), cancelled: z.number().int() })),
     runs: oc.input(z.object({ ticketId: Id })).output(z.array(TicketRunSchema)),
     threadMessages: oc.input(z.object({ ticketId: Id })).output(z.array(TicketThreadMessageSchema)),
+    answer: oc.input(AnswerTicketAskInput).output(z.object({ ok: z.literal(true) })),
     comment: oc.input(CommentTicketInput).output(TicketCommentSchema),
     comments: oc.input(z.object({ ticketId: Id })).output(z.array(TicketCommentSchema)),
   },

@@ -4,6 +4,7 @@ import {
   createTicket,
   deleteTicket,
   updateTicket,
+  wakeRun,
   wakeTicketAssignee,
 } from "@rakazo/adapters";
 import type { Ticket } from "@rakazo/contracts";
@@ -495,6 +496,38 @@ export function boardsRoutes(ctx: RouterContext) {
           }
         }
         return out;
+      }),
+      answer: boardEnabled.tickets.answer.handler(async ({ context, input }) => {
+        const board = await ensureBoard(deps.prisma, context.actor.spaceId);
+        const ticket = await findTicket(deps.prisma, context.actor.spaceId, board, {
+          id: input.ticketId,
+        });
+        if (!ticket || !ticket.threadId) {
+          throw new ORPCError("CONFLICT", {
+            message: "This prompt is no longer awaiting an answer",
+          });
+        }
+        const answered = await deps.events.answerRunInput({
+          spaceId: context.actor.spaceId,
+          threadId: ticket.threadId,
+          runId: input.runId,
+          messageId: input.messageId,
+          answeredByUserId: context.actor.userId,
+          answer: input.answer,
+          dismiss: input.dismiss,
+        });
+        if (!answered) {
+          throw new ORPCError("CONFLICT", {
+            message: "This prompt is no longer awaiting an answer",
+          });
+        }
+        if (deps.jobs) {
+          await wakeRun(deps.jobs, input.runId);
+        }
+        await deps.boardEvents
+          .notify(context.actor.spaceId, { boardId: board.id, ticketId: ticket.id })
+          .catch(() => undefined);
+        return { ok: true as const };
       }),
       comment: boardEnabled.tickets.comment.handler(async ({ context, input }) => {
         if (input.triggerMode === "restart") {

@@ -336,15 +336,16 @@ export function TicketDetailView({
   const handleAnswerAsk = async (
     message: TicketThreadMessage,
     answer: string,
+    dismiss = false,
   ) => {
-    const botId = message.authorBotId ?? ticket.assigneeBotId;
-    if (!botId || !message.runId) return;
+    if (!message.runId) return;
     try {
-      await rpc.threads.answer({
-        botId,
+      await rpc.tickets.answer({
+        ticketId: ticket.id,
         runId: message.runId,
         messageId: message.id,
         answer,
+        ...(dismiss ? { dismiss: true } : {}),
       });
       refreshDetail();
     } catch (err) {
@@ -869,9 +870,9 @@ export function TicketDetailView({
                                     key={idx}
                                     block={block}
                                     canAnswer={block.status !== "answered" && Boolean(m.runId)}
-                                    canDismiss={false}
+                                    canDismiss={block.status !== "answered" && Boolean(m.runId)}
                                     onAnswer={(ans) => handleAnswerAsk(m, ans)}
-                                    onDismiss={async () => {}}
+                                    onDismiss={() => handleAnswerAsk(m, "", true)}
                                   />
                                 );
                               }

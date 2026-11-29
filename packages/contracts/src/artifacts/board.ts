@@ -242,6 +242,15 @@ export type RunTicketInput = z.infer<typeof RunTicketInput>;
 export const StopTicketInput = z.object({ id: Id });
 export type StopTicketInput = z.infer<typeof StopTicketInput>;
 
+export const AnswerTicketAskInput = z.object({
+  ticketId: Id,
+  runId: Id,
+  messageId: Id,
+  answer: z.string().max(TICKET_COMMENT_MAX_LENGTH),
+  dismiss: z.boolean().optional(),
+});
+export type AnswerTicketAskInput = z.infer<typeof AnswerTicketAskInput>;
+
 export const TicketCommentTriggerModeSchema = z.enum(["auto", "skip", "restart"]);
 export type TicketCommentTriggerMode = z.infer<typeof TicketCommentTriggerModeSchema>;
 
