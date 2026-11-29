@@ -245,7 +245,9 @@ export function AgentWorkingIndicator({
   const isRunning = run.status === "running";
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] leading-none font-medium ${
+      className={`inline-flex shrink-0 items-center rounded-full leading-none font-medium ${
+        compact ? "h-5 gap-1 px-1.5 text-[11px]" : "h-7 gap-1.5 px-2.5 text-[12px]"
+      } ${
         isRunning
           ? "bg-[color-mix(in_oklab,var(--mc-brand)_12%,transparent)] text-[var(--mc-brand)]"
           : "bg-muted text-muted-foreground"
@@ -253,11 +255,11 @@ export function AgentWorkingIndicator({
       title={isRunning ? `${bot?.name ?? "Agent"} 执行中` : `${bot?.name ?? "Agent"} 排队中`}
     >
       <span
-        className={`size-1.5 rounded-full ${
+        className={`size-1.5 shrink-0 rounded-full ${
           isRunning ? "animate-pulse bg-[var(--mc-brand)]" : "bg-muted-foreground/60"
         }`}
       />
-      {!compact && bot ? <TicketBotAvatar bot={bot} size={14} /> : null}
+      {!compact && bot ? <TicketBotAvatar bot={bot} size={16} /> : null}
       <span className={isRunning ? "mc-shimmer-text" : ""}>
         {isRunning ? "运行中" : "排队中"}
       </span>
