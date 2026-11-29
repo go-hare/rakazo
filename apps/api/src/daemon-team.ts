@@ -1,9 +1,27 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
-import { handoffToGroupBot, messageBot } from "@rakazo/adapters";
+import type { TicketChangeNotifier } from "@rakazo/adapters";
+import {
+  commentTicket,
+  createTicket,
+  getTicket,
+  handoffToGroupBot,
+  listBoardTickets,
+  messageBot,
+  updateTicket,
+} from "@rakazo/adapters";
 import { BotMessageIntent } from "@rakazo/contracts";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 
-const TEAM_TOOLS = new Set(["list_fleet", "message_bot", "handoff_to_bot"]);
+const TEAM_TOOLS = new Set([
+  "list_fleet",
+  "message_bot",
+  "handoff_to_bot",
+  "board_tickets",
+  "ticket_get",
+  "ticket_create",
+  "ticket_update",
+  "ticket_comment",
+]);
 const FLEET_BOT_LIMIT = 40;
 const FLEET_GROUP_LIMIT = 20;
 
@@ -11,6 +29,7 @@ export async function handleDaemonTeam(input: {
   prisma: PrismaClient;
   events: Pick<ThreadEvents, "append" | "notify">;
   jobs?: JobPublisher;
+  onTicketChange?: TicketChangeNotifier;
   push: (machineId: string, frame: Record<string, unknown>) => boolean;
   frame: Record<string, unknown>;
 }): Promise<void> {
@@ -71,6 +90,7 @@ async function runTeamTool(
     prisma: PrismaClient;
     events: Pick<ThreadEvents, "append" | "notify">;
     jobs?: JobPublisher;
+    onTicketChange?: TicketChangeNotifier;
   },
   run: {
     id: string;
@@ -86,6 +106,15 @@ async function runTeamTool(
   args: Record<string, unknown>,
 ): Promise<string> {
   if (tool === "list_fleet") return JSON.stringify(await listTeammates(input.prisma, run));
+  if (
+    tool === "board_tickets" ||
+    tool === "ticket_get" ||
+    tool === "ticket_create" ||
+    tool === "ticket_update" ||
+    tool === "ticket_comment"
+  ) {
+    return runTicketTool(input, run, tool, args);
+  }
   if (!input.jobs) throw new Error("Team actions are unavailable on this server.");
   const deps = {
     prisma: input.prisma,
@@ -163,6 +192,93 @@ async function listTeammates(
       })),
     })),
   };
+}
+
+async function runTicketTool(
+  input: {
+    prisma: PrismaClient;
+    onTicketChange?: TicketChangeNotifier;
+  },
+  run: {
+    spaceId: string;
+    botId: string;
+    userId: string;
+  },
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const deps = {
+    prisma: input.prisma,
+    onTicketChange: input.onTicketChange,
+  };
+  if (tool === "board_tickets") {
+    const result = await listBoardTickets(deps, {
+      spaceId: run.spaceId,
+      status: stringOf(args.status),
+      assigneeBotId: stringOf(args.ownerBotId),
+      cursor: stringOf(args.cursor),
+    });
+    if ("error" in result) throw new Error(result.error);
+    return JSON.stringify(result);
+  }
+  if (tool === "ticket_get") {
+    const result = await getTicket(deps, {
+      spaceId: run.spaceId,
+      ref: stringOf(args.ref) ?? "",
+    });
+    if ("error" in result) throw new Error(result.error);
+    return JSON.stringify(result);
+  }
+  if (tool === "ticket_create") {
+    const result = await createTicket(deps, {
+      spaceId: run.spaceId,
+      botId: run.botId,
+      userId: run.userId,
+      title: stringOf(args.title) ?? "",
+      description: args.description !== undefined ? String(args.description) : undefined,
+      priority: stringOf(args.priority),
+      ownerBotId: stringOf(args.ownerBotId),
+    });
+    if ("error" in result) throw new Error(result.error);
+    return JSON.stringify(result);
+  }
+  const rawId = stringOf(args.id) ?? stringOf(args.ref) ?? "";
+  const id = await resolveTicketId(deps, run.spaceId, rawId);
+  if (tool === "ticket_update") {
+    const result = await updateTicket(deps, {
+      spaceId: run.spaceId,
+      botId: run.botId,
+      userId: run.userId,
+      id,
+      title: args.title !== undefined ? String(args.title) : undefined,
+      description: args.description !== undefined ? String(args.description) : undefined,
+      priority: stringOf(args.priority),
+      status: stringOf(args.status),
+      ownerBotId: stringOf(args.ownerBotId),
+    });
+    if ("error" in result) throw new Error(result.error);
+    return JSON.stringify(result);
+  }
+  const result = await commentTicket(deps, {
+    spaceId: run.spaceId,
+    botId: run.botId,
+    userId: run.userId,
+    id,
+    body: stringOf(args.body) ?? "",
+  });
+  if ("error" in result) throw new Error(result.error);
+  return JSON.stringify(result);
+}
+
+async function resolveTicketId(
+  deps: { prisma: PrismaClient; onTicketChange?: TicketChangeNotifier },
+  spaceId: string,
+  rawIdOrRef: string,
+): Promise<string> {
+  const trimmed = rawIdOrRef.trim();
+  if (!trimmed || !/^[A-Za-z]+-\d+$/.test(trimmed)) return trimmed;
+  const found = await getTicket(deps, { spaceId, ref: trimmed });
+  return "error" in found ? trimmed : found.ticket.id;
 }
 
 function stringOf(value: unknown): string | undefined {

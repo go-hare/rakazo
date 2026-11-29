@@ -96,12 +96,87 @@ var permissionProxyTools = []map[string]any{
 			"additionalProperties": false,
 		},
 	},
+	{
+		"name":        "board_tickets",
+		"description": "List tickets on the workspace Kanban board. Continue with nextCursor when returned.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"status":     map[string]any{"type": "string", "enum": []string{"todo", "doing", "review", "blocked", "done", "closed"}, "description": "Filter by status."},
+				"ownerBotId": map[string]any{"type": "string", "description": "Filter by owner bot id."},
+				"cursor":     map[string]any{"type": "string", "description": "nextCursor from the previous page. Omit for the first page."},
+			},
+			"additionalProperties": false,
+		},
+	},
+	{
+		"name":        "ticket_get",
+		"description": "Read a Kanban ticket by reference (e.g. RAK-1) or id, including its comments.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"ref": map[string]any{"type": "string", "description": "Ticket reference such as RAK-1, or the ticket id."},
+			},
+			"required":             []string{"ref"},
+			"additionalProperties": false,
+		},
+	},
+	{
+		"name":        "ticket_create",
+		"description": "Create a new Kanban ticket. Owner defaults to you.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"title":       map[string]any{"type": "string", "description": "Short ticket title."},
+				"description": map[string]any{"type": "string", "description": "Optional detail."},
+				"priority":    map[string]any{"type": "string", "enum": []string{"low", "normal", "high", "urgent"}, "description": "Priority. Defaults to normal."},
+				"ownerBotId":  map[string]any{"type": "string", "description": "Bot in this space to own it. Defaults to you."},
+			},
+			"required":             []string{"title"},
+			"additionalProperties": false,
+		},
+	},
+	{
+		"name":        "ticket_update",
+		"description": "Update a Kanban ticket's status, title, description, priority, or owner.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":          map[string]any{"type": "string", "description": "Ticket id (from ticket_get or board_tickets) or ticket ref such as RAK-1."},
+				"title":       map[string]any{"type": "string"},
+				"description": map[string]any{"type": "string"},
+				"priority":    map[string]any{"type": "string", "enum": []string{"low", "normal", "high", "urgent"}},
+				"status":      map[string]any{"type": "string", "enum": []string{"todo", "doing", "review", "blocked", "done", "closed"}},
+				"ownerBotId":  map[string]any{"type": "string"},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+	},
+	{
+		"name":        "ticket_comment",
+		"description": "Add a progress or result comment to a Kanban ticket.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":   map[string]any{"type": "string", "description": "Ticket id (from ticket_get or board_tickets) or ticket ref such as RAK-1."},
+				"body": map[string]any{"type": "string", "description": "Comment text."},
+			},
+			"required":             []string{"id", "body"},
+			"additionalProperties": false,
+		},
+	},
 }
 
 var teamToolNames = map[string]bool{
 	"list_fleet":     true,
 	"message_bot":    true,
 	"handoff_to_bot": true,
+	"board_tickets":  true,
+	"ticket_get":     true,
+	"ticket_create":  true,
+	"ticket_update":  true,
+	"ticket_comment": true,
 }
 
 type proxyClient struct {

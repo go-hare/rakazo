@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { ArtifactStore, JobPublisher, SecretStore } from "@rakazo/adapter-kit";
+import type { TicketChangeNotifier } from "@rakazo/adapters";
 import { createMachines, isSupportedDaemonAgent, RunJobPublisher } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -21,6 +22,7 @@ export function startDaemonMachines(
   events: Pick<ThreadEvents, "append" | "notify">,
   artifacts?: ArtifactStore,
   jobs?: JobPublisher,
+  onTicketChange?: TicketChangeNotifier,
 ) {
   void dataDir;
   const turns = new Map<
@@ -64,6 +66,7 @@ export function startDaemonMachines(
           prisma,
           events,
           jobs,
+          onTicketChange,
           push: (id, payload) => machines.push(id, payload),
           frame,
         });

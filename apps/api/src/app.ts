@@ -554,7 +554,14 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       url: env.sandboxOptions.hostComputerUrl,
       token: env.sandboxOptions.hostComputerToken,
     });
-  const daemonMachines = startDaemonMachines(env.dataDir, prisma, events, artifacts, jobs);
+  const daemonMachines = startDaemonMachines(
+    env.dataDir,
+    prisma,
+    events,
+    artifacts,
+    jobs,
+    ticketChanges,
+  );
   bindDaemonMachines(daemonMachines);
 
   const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =

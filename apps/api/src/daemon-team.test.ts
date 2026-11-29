@@ -1,4 +1,11 @@
-import { messageBot } from "@rakazo/adapters";
+import {
+  commentTicket,
+  createTicket,
+  getTicket,
+  listBoardTickets,
+  messageBot,
+  updateTicket,
+} from "@rakazo/adapters";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +14,11 @@ import { handleDaemonTeam } from "./daemon-team.js";
 vi.mock("@rakazo/adapters", () => ({
   messageBot: vi.fn(),
   handoffToGroupBot: vi.fn(),
+  listBoardTickets: vi.fn(),
+  getTicket: vi.fn(),
+  createTicket: vi.fn(),
+  updateTicket: vi.fn(),
+  commentTicket: vi.fn(),
 }));
 
 const push = vi.fn();
@@ -155,5 +167,101 @@ describe("daemon team actions", () => {
       }),
     );
     expect(messageBot).not.toHaveBeenCalled();
+  });
+
+  it("bridges Kanban ticket_get, ticket_update (including ref lookup), and ticket_comment", async () => {
+    const onTicketChange = vi.fn();
+    vi.mocked(getTicket).mockResolvedValue({
+      ticket: {
+        id: "tkt_1",
+        ref: "RAK-1",
+        title: "测试",
+        status: "todo",
+      },
+      comments: [],
+    } as never);
+    vi.mocked(updateTicket).mockResolvedValue({
+      ticket: { id: "tkt_1", ref: "RAK-1", status: "doing" },
+    } as never);
+    vi.mocked(commentTicket).mockResolvedValue({
+      comment: { id: "cmt_1", body: "Started working" },
+    } as never);
+    vi.mocked(listBoardTickets).mockResolvedValue({ tickets: [] } as never);
+    vi.mocked(createTicket).mockResolvedValue({
+      ticket: { id: "tkt_2", ref: "RAK-2" },
+    } as never);
+
+    const prisma = prismaFor(run);
+    await handleDaemonTeam({
+      prisma,
+      events,
+      jobs,
+      onTicketChange,
+      push,
+      frame: {
+        type: "team",
+        machineId: "machine",
+        threadId: "thread",
+        turnId: "turn",
+        requestId: "req-t1",
+        tool: "ticket_get",
+        input: { ref: "RAK-1" },
+      },
+    });
+    expect(getTicket).toHaveBeenCalledWith(
+      { prisma, onTicketChange },
+      { spaceId: "space", ref: "RAK-1" },
+    );
+    expect(push.mock.calls[0]?.[1]).toMatchObject({ ok: true, requestId: "req-t1" });
+
+    await handleDaemonTeam({
+      prisma,
+      events,
+      jobs,
+      onTicketChange,
+      push,
+      frame: {
+        type: "team",
+        machineId: "machine",
+        threadId: "thread",
+        turnId: "turn",
+        requestId: "req-t2",
+        tool: "ticket_update",
+        input: { id: "RAK-1", status: "doing" },
+      },
+    });
+    expect(updateTicket).toHaveBeenCalledWith(
+      { prisma, onTicketChange },
+      expect.objectContaining({
+        spaceId: "space",
+        botId: "sender",
+        userId: "user",
+        id: "tkt_1",
+        status: "doing",
+      }),
+    );
+    expect(push.mock.calls[1]?.[1]).toMatchObject({ ok: true, requestId: "req-t2" });
+
+    await handleDaemonTeam({
+      prisma,
+      events,
+      jobs,
+      onTicketChange,
+      push,
+      frame: {
+        type: "team",
+        machineId: "machine",
+        threadId: "thread",
+        turnId: "turn",
+        requestId: "req-t3",
+        tool: "ticket_comment",
+        input: { id: "tkt_1", body: "Started working" },
+      },
+    });
+    expect(commentTicket).toHaveBeenCalledWith(
+      { prisma, onTicketChange },
+      { spaceId: "space", botId: "sender", userId: "user", id: "tkt_1", body: "Started working" },
+    );
+    expect(push.mock.calls[2]?.[1]).toMatchObject({ ok: true, requestId: "req-t3" });
   });
 });
