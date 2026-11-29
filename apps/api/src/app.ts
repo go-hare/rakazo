@@ -599,7 +599,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       cloudAgent,
       userDevices: botUserDevices,
       paymentWallet,
-      daemonRuns: createDaemonRunGateway(daemonMachines, prisma, events),
+      daemonRuns: createDaemonRunGateway(daemonMachines, prisma, events, { artifacts, secrets }),
       realtime,
       web,
       browser,

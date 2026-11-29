@@ -55,6 +55,7 @@ export async function botExecutionTarget(
 }
 
 export async function localOnboardingBot(prisma: PrismaClient, actor: Actor) {
+  if (!prisma.bot?.findMany) return undefined;
   const bots = await prisma.bot.findMany({
     where: {
       spaceId: actor.spaceId,

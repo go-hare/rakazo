@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import type { ArtifactStore, JobPublisher } from "@rakazo/adapter-kit";
+import type { ArtifactStore, JobPublisher, SecretStore } from "@rakazo/adapter-kit";
 import { createMachines, isSupportedDaemonAgent, RunJobPublisher } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -11,6 +11,7 @@ import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 import { createDaemonPresentation } from "./daemon-presentation.js";
 import { handleDaemonTeam } from "./daemon-team.js";
+import { loadDaemonTurnContext } from "./daemon-turn-context.js";
 
 const LEASE_OWNER = "daemon";
 
@@ -358,6 +359,7 @@ export function createDaemonRunGateway(
   machines: ReturnType<typeof startDaemonMachines>,
   prisma: PrismaClient,
   events?: Pick<ThreadEvents, "append">,
+  options?: { artifacts?: ArtifactStore; secrets?: SecretStore },
 ) {
   return {
     async run(input: {
@@ -374,7 +376,16 @@ export function createDaemonRunGateway(
       const pin = await machines.pinned(input.botId);
       if (!pin) return "unassigned" as const;
       const agent = isSupportedDaemonAgent(pin.agent) ? pin.agent : "claude";
-      const text = await loadTurnText(prisma, input.runId);
+      const turnContext = await loadDaemonTurnContext(
+        { prisma, artifacts: options?.artifacts, secrets: options?.secrets },
+        {
+          runId: input.runId,
+          botId: input.botId,
+          spaceId: input.spaceId,
+          userId: input.userId,
+          signal: input.signal,
+        },
+      );
       const turnId = randomUUID();
       const submitted = await machines.store.submitTurn({
         runId: input.runId,
@@ -392,10 +403,17 @@ export function createDaemonRunGateway(
           botId: input.botId,
           threadId: input.threadId,
           turnId,
-          text,
+          text: turnContext.text,
           cwd: pin.cwd,
           agent,
           permission: "default",
+          ...(turnContext.system ? { system: turnContext.system } : {}),
+          ...(turnContext.images.length
+            ? {
+                images: turnContext.images.map(({ mime, data }) => ({ mime, data })),
+              }
+            : {}),
+          ...(Object.keys(turnContext.mcp).length ? { mcp: turnContext.mcp } : {}),
         },
       });
       if (!submitted) throw new Error("Daemon turn was not submitted");
@@ -593,31 +611,6 @@ async function openDaemonAsk(
       getLogger().error("daemon ask realtime notification", error);
     });
   }
-}
-
-async function loadTurnText(prisma: PrismaClient, runId: string) {
-  const run = await prisma.run.findUnique({
-    where: { id: runId },
-    select: {
-      task: { select: { prompt: true } },
-      sourceMessage: { select: { blocks: true } },
-    },
-  });
-  const prompt = run?.task?.prompt.trim();
-  if (prompt) return prompt;
-  const blocks = run?.sourceMessage?.blocks;
-  if (!Array.isArray(blocks)) return "";
-  return blocks
-    .flatMap((block) =>
-      block &&
-      typeof block === "object" &&
-      "kind" in block &&
-      block.kind === "text" &&
-      "text" in block
-        ? [String(block.text)]
-        : [],
-    )
-    .join("\n");
 }
 
 async function waitWhile(predicate: () => Promise<boolean>, signal: AbortSignal) {
