@@ -572,83 +572,127 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		}
 	}
 
-	sess, err := backend.Execute(turnCtx, prompt, opts)
+	runOnce := func(execOpts agent.ExecOptions) (agent.Result, bool, bool, bool, error) {
+		sess, err := backend.Execute(turnCtx, prompt, execOpts)
+		if err != nil {
+			return agent.Result{}, false, false, false, err
+		}
+		turn.mu.Lock()
+		turn.session = sess
+		turn.mu.Unlock()
+
+		streamed := false
+		usedTool := false
+		for msg := range sess.Messages {
+			if turn.isSettled() {
+				continue
+			}
+			switch msg.Type {
+			case agent.MessageStatus:
+				if msg.SessionID != "" {
+					_ = r.sessions.Remember(frame.BotID, frame.Agent, frame.ThreadID, msg.SessionID)
+				}
+			case agent.MessageText:
+				if msg.Content != "" {
+					streamed = true
+					r.emitDelta(turn, emit, msg.Content, "")
+				}
+			case agent.MessageThinking:
+				if msg.Content != "" {
+					r.emitDelta(turn, emit, msg.Content, "reasoning")
+				}
+			case agent.MessageToolUse:
+				usedTool = true
+				itemID := msg.CallID
+				if itemID == "" {
+					itemID = uuid.NewString()
+				}
+				title := msg.Tool
+				if title == "" {
+					title = "tool"
+				}
+				r.emitFrame(emit, ToolFrame{
+					Type:     "tool",
+					ThreadID: turn.threadID,
+					TurnID:   turn.turnID,
+					ItemID:   itemID,
+					Title:    title,
+					Phase:    "started",
+				})
+			case agent.MessageToolResult:
+				usedTool = true
+				itemID := msg.CallID
+				if itemID == "" {
+					itemID = uuid.NewString()
+				}
+				title := msg.Tool
+				if title == "" {
+					title = "tool"
+				}
+				ok := true
+				r.emitFrame(emit, ToolFrame{
+					Type:     "tool",
+					ThreadID: turn.threadID,
+					TurnID:   turn.turnID,
+					ItemID:   itemID,
+					Title:    title,
+					Phase:    "completed",
+					OK:       &ok,
+				})
+			}
+		}
+		res, ok := <-sess.Result
+		return res, ok, streamed, usedTool, nil
+	}
+
+	res, ok, streamedText, sawToolUse, err := runOnce(opts)
 	if err != nil {
 		r.settleAndEmitDone(turn, emit, false, err.Error())
 		return
 	}
-	turn.mu.Lock()
-	turn.session = sess
-	turn.mu.Unlock()
-
-	streamedText := false
-	for msg := range sess.Messages {
-		if turn.isSettled() {
-			continue
-		}
-		switch msg.Type {
-		case agent.MessageStatus:
-			if msg.SessionID != "" {
-				_ = r.sessions.Remember(frame.BotID, frame.Agent, frame.ThreadID, msg.SessionID)
-			}
-		case agent.MessageText:
-			if msg.Content != "" {
-				streamedText = true
-				r.emitDelta(turn, emit, msg.Content, "")
-			}
-		case agent.MessageThinking:
-			if msg.Content != "" {
-				r.emitDelta(turn, emit, msg.Content, "reasoning")
-			}
-		case agent.MessageToolUse:
-			itemID := msg.CallID
-			if itemID == "" {
-				itemID = uuid.NewString()
-			}
-			title := msg.Tool
-			if title == "" {
-				title = "tool"
-			}
-			r.emitFrame(emit, ToolFrame{
-				Type:     "tool",
-				ThreadID: turn.threadID,
-				TurnID:   turn.turnID,
-				ItemID:   itemID,
-				Title:    title,
-				Phase:    "started",
-			})
-		case agent.MessageToolResult:
-			itemID := msg.CallID
-			if itemID == "" {
-				itemID = uuid.NewString()
-			}
-			title := msg.Tool
-			if title == "" {
-				title = "tool"
-			}
-			ok := true
-			r.emitFrame(emit, ToolFrame{
-				Type:     "tool",
-				ThreadID: turn.threadID,
-				TurnID:   turn.turnID,
-				ItemID:   itemID,
-				Title:    title,
-				Phase:    "completed",
-				OK:       &ok,
-			})
-		}
-	}
-
-	res, ok := <-sess.Result
 	if !ok {
 		r.settleAndEmitDone(turn, emit, false, "Agent exited without result")
 		return
 	}
 
-	if res.ResumeRejected && !res.ResumeRejectedTransient {
+	// Claude Code can silently return an empty 0-byte result (or reject resume) when
+	// resuming a session previously interrupted mid-tool-use or with orphaned subagents.
+	// Automatically forget the poisoned CLI session and retry once cleanly.
+	emptyResumedTurn := opts.ResumeSessionID != "" &&
+		res.Status == "completed" &&
+		!streamedText &&
+		strings.TrimSpace(res.Output) == "" &&
+		!sawToolUse
+	rejectedResumedTurn := opts.ResumeSessionID != "" && res.ResumeRejected && !res.ResumeRejectedTransient
+	if (emptyResumedTurn || rejectedResumedTurn) && turnCtx.Err() == nil && !turn.isSettled() {
+		r.logger.Warn("resumed session returned empty or was rejected; retrying fresh session",
+			"agent", frame.Agent,
+			"thread_id", frame.ThreadID,
+			"turn_id", frame.TurnID,
+			"old_session_id", opts.ResumeSessionID,
+			"empty_resume", emptyResumedTurn,
+			"resume_rejected", rejectedResumedTurn,
+		)
 		_ = r.sessions.Forget(frame.BotID, frame.Agent, frame.ThreadID)
 		_ = os.Remove(systemAppliedPath)
-	} else if res.SessionID != "" {
+		opts.ResumeSessionID = ""
+		opts.ResumeExpected = false
+		savedSessionID = ""
+		res, ok, streamedText, sawToolUse, err = runOnce(opts)
+		if err != nil {
+			r.settleAndEmitDone(turn, emit, false, err.Error())
+			return
+		}
+		if !ok {
+			r.settleAndEmitDone(turn, emit, false, "Agent exited without result")
+			return
+		}
+	}
+
+	if (res.ResumeRejected && !res.ResumeRejectedTransient) || (res.Status != "completed" && sawToolUse) {
+		_ = r.sessions.Forget(frame.BotID, frame.Agent, frame.ThreadID)
+		_ = os.Remove(systemAppliedPath)
+	} else if res.SessionID != "" && res.Status == "completed" {
 		_ = r.sessions.Remember(frame.BotID, frame.Agent, frame.ThreadID, res.SessionID)
 	}
 
