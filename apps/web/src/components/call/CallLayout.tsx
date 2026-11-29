@@ -20,9 +20,9 @@ export function CallLayout() {
     enabled: callsEnabled,
   }).data;
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col overflow-hidden">
       <CallReturnBar />
-      <div className="min-h-0 flex-1">
+      <div className="min-h-0 flex-1 overflow-hidden">
         <Outlet />
       </div>
       <CallCard onSettings={() => navigate("/app?settings=voice")} />

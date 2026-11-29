@@ -360,7 +360,7 @@ export function TicketDetailView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
       {/* Top Breadcrumb Header (Multica style h-12) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
         <div className="flex min-w-0 items-center gap-1.5 text-[13px]">

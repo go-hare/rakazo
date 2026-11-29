@@ -20,9 +20,9 @@ export function AppRailLayout({ enabled }: { enabled: boolean }) {
   if (!enabled) return <Outlet />;
   return (
     <AppRailContext value>
-      <div className="flex h-full min-w-0">
+      <div className="flex h-full min-w-0 overflow-hidden">
         <AppRail />
-        <div className="h-full min-w-0 flex-1">
+        <div className="h-full min-w-0 flex-1 overflow-hidden">
           {/* A page still loading leaves the rail on screen instead of blanking the window. */}
           <Suspense fallback={null}>
             <Outlet />
