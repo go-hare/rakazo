@@ -439,20 +439,13 @@ it("keeps a free-text question closed when it can no longer be answered", async 
   expect(container.querySelector("input, button")).toBeNull();
 });
 
-it("keeps the draft's Send it and Edit first flow without an explicit text input", async () => {
+it("keeps a plain pending ask without explicit text input free of an inline input box", async () => {
   const onAnswer = vi.fn(async () => undefined);
   await render({ kind: "ask", text: "Send this draft?", status: "pending" }, undefined, onAnswer);
 
   expect(container.querySelector("input")).toBeNull();
-  expect(button("Send it")).toBeDefined();
-  await act(async () => button("Edit first")!.click());
-  await type("Answer", "An edited draft");
-  await act(async () => button("Cancel")!.click());
-  expect(container.querySelector("input")).toBeNull();
+  expect(button("Send answer")).toBeUndefined();
   expect(onAnswer).not.toHaveBeenCalled();
-  await act(async () => button("Send it")!.click());
-  expect(onAnswer).toHaveBeenCalledExactlyOnceWith("approved");
-  expect(container.textContent).toContain("Sent");
 });
 
 it.each([

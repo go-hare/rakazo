@@ -20,6 +20,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  Input,
   Textarea,
 } from "@rakazo/ui-web";
 import { Check, MoreHorizontal } from "lucide-react";
@@ -187,6 +188,11 @@ function PromptAskCard({
     : askActions;
   const optionQuestion =
     !approvalActions && !block.instructionUpdate && Boolean(askActions?.length);
+  const textQuestion =
+    block.input === "text" &&
+    !block.approvalEffectId &&
+    !block.instructionUpdate &&
+    !askActions?.length;
   const chosenOption =
     answered && displayedAnswer ? resolveAskChoice(displayedAnswer, askActions) : undefined;
   // Typed replies already have their own message; the question must not repeat them.
@@ -195,7 +201,7 @@ function PromptAskCard({
     !optionQuestion &&
     !approvalActions &&
     !block.instructionUpdate &&
-    displayedAnswer !== "approved"
+    (textQuestion || displayedAnswer !== "approved")
       ? displayedAnswer
       : undefined;
   async function submitAnswer(value: string) {
@@ -455,6 +461,26 @@ function PromptAskCard({
             </DropdownMenu>
           ) : null}
         </div>
+      ) : textQuestion ? (
+        <form
+          className="mt-3.5 flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitAnswer(answer);
+          }}
+        >
+          <Input
+            aria-label={t`Answer`}
+            value={answer}
+            disabled={submitting}
+            onChange={(event) => setAnswer(event.target.value)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={!answer.trim() || submitting}>
+              {submitting ? <Trans>Sending…</Trans> : <Trans>Send answer</Trans>}
+            </Button>
+          </div>
+        </form>
       ) : null}
 
       {error ? <p className="mt-3 text-body-sm text-destructive">{error}</p> : null}
