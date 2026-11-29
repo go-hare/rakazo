@@ -147,7 +147,14 @@ export function McpAppCard({ block, target }: { block: AppBlock; target: Artifac
     [host, hostContext],
   );
 
-  useTimeout(() => setFailed(true), !appDocument || started ? null : START_TIMEOUT_MS, appDocument);
+  // Static HTML presented by the local daemon may not speak the MCP App ui/initialize handshake,
+  // so keep it mounted instead of hiding it after START_TIMEOUT_MS.
+  const staticLocalApp = block.server === "local" && block.tool === "present";
+  useTimeout(
+    () => setFailed(true),
+    !appDocument || started || staticLocalApp ? null : START_TIMEOUT_MS,
+    appDocument,
+  );
 
   if (html.isError || failed) return null;
   const bordered = block.prefersBorder !== false;
