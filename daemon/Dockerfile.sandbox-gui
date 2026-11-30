@@ -7,6 +7,7 @@ FROM rakazo-sandbox:latest
 RUN apt-get update && apt-get install -y --no-install-recommends \
       xvfb \
       fluxbox \
+      x11-xserver-utils \
       x11vnc \
       novnc \
       websockify \
@@ -16,7 +17,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY ./sandbox-gui-entrypoint.sh /usr/local/bin/sandbox-gui-entrypoint.sh
-RUN chmod +x /usr/local/bin/sandbox-gui-entrypoint.sh
+RUN chmod +x /usr/local/bin/sandbox-gui-entrypoint.sh \
+    && printf '#!/bin/sh\nexec xsetroot -solid "#0f172a" >/dev/null 2>&1 || true\n' > /usr/local/bin/fbsetbg \
+    && chmod +x /usr/local/bin/fbsetbg
 
 ENV DISPLAY=:99
 EXPOSE 6080

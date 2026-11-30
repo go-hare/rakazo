@@ -1,10 +1,19 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot } from "@rakazo/contracts";
-import { Button, OptionSelect } from "@rakazo/ui-web";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  OptionSelect,
+} from "@rakazo/ui-web";
 import { queryOptions } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   Cloud,
+  FileText,
   Laptop,
   Monitor,
   Moon,
@@ -22,6 +31,7 @@ import type {
 } from "../../lib/daemon-machines";
 import {
   createCloudSandboxMachine,
+  getCloudSandboxLogs,
   listCloudSandboxProviders,
   listDaemonMachines,
   probeDaemonMachine,
@@ -64,7 +74,12 @@ export function ComputerDeviceSettings({
   const [providers, setProviders] = useState<CloudSandboxProviderInfo[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<CloudSandboxProviderId>("docker");
   const [createGui, setCreateGui] = useState(false);
+  const [repoUrl, setRepoUrl] = useState("");
   const [screenMachine, setScreenMachine] = useState<{ name: string; guiUrl: string } | null>(null);
+  const [logsMachine, setLogsMachine] = useState<{ id: string; name: string } | null>(null);
+  const [logsContent, setLogsContent] = useState("");
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [creatingCloud, setCreatingCloud] = useState(false);
   const [busyMachineId, setBusyMachineId] = useState<string | null>(null);
@@ -137,12 +152,32 @@ export function ComputerDeviceSettings({
     setCreatingCloud(true);
     setError(null);
     try {
-      await createCloudSandboxMachine({ provider: selectedProvider, gui: createGui });
+      const trimmedRepo = repoUrl.trim();
+      await createCloudSandboxMachine({
+        provider: selectedProvider,
+        gui: createGui,
+        ...(trimmedRepo ? { repoUrl: trimmedRepo } : {}),
+      });
+      setRepoUrl("");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建云沙箱失败");
     } finally {
       setCreatingCloud(false);
+    }
+  }
+
+  async function fetchLogs(machine: { id: string; name: string }) {
+    setLogsMachine(machine);
+    setLogsLoading(true);
+    setLogsError(null);
+    try {
+      const text = await getCloudSandboxLogs(machine.id, 200);
+      setLogsContent(text);
+    } catch (err) {
+      setLogsError(err instanceof Error ? err.message : "读取云沙箱日志失败");
+    } finally {
+      setLogsLoading(false);
     }
   }
 
@@ -260,6 +295,15 @@ export function ComputerDeviceSettings({
                 : "创建云沙箱"}
           </Button>
         </div>
+        <Input
+          type="url"
+          value={repoUrl}
+          onChange={(e) => setRepoUrl(e.target.value)}
+          disabled={creatingCloud}
+          data-testid="cloud-repo-input"
+          placeholder="Git 仓库地址（可选，首次启动自动 clone 到 /workspace，如 https://github.com/org/repo.git）"
+          className="h-8 bg-background text-[12px]"
+        />
         {providerWarning ? (
           <p className="text-[11.5px] text-amber-700 dark:text-amber-300">{providerWarning}</p>
         ) : activeProvider?.description ? (
@@ -327,6 +371,19 @@ export function ComputerDeviceSettings({
                     >
                       <Monitor className="mr-1 size-3.5 text-sky-500" />
                       打开桌面
+                    </Button>
+                  ) : null}
+                  {isCloud ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isBusy}
+                      data-testid={`logs-${machine.id}`}
+                      onClick={() => void fetchLogs({ id: machine.id, name: machine.name })}
+                    >
+                      <FileText className="mr-1 size-3.5" />
+                      日志
                     </Button>
                   ) : null}
                   {isCloud && machine.online ? (
@@ -466,6 +523,51 @@ export function ComputerDeviceSettings({
           machineName={screenMachine.name}
           guiUrl={screenMachine.guiUrl}
         />
+      ) : null}
+      {logsMachine ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setLogsMachine(null);
+              setLogsContent("");
+              setLogsError(null);
+            }
+          }}
+        >
+          <DialogContent
+            data-testid="cloud-logs-dialog"
+            className="flex h-[75vh] max-w-3xl flex-col gap-3 p-4 sm:max-w-3xl"
+          >
+            <DialogHeader className="flex-row items-center justify-between gap-3 space-y-0 pr-8">
+              <DialogTitle className="flex items-center gap-2 text-sm font-medium">
+                <FileText className="size-4 text-sky-500" />
+                <span>{logsMachine.name} · 容器日志</span>
+              </DialogTitle>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={logsLoading}
+                data-testid="refresh-cloud-logs-btn"
+                onClick={() => void fetchLogs(logsMachine)}
+              >
+                <RefreshCw className={`mr-1 size-3.5 ${logsLoading ? "animate-spin" : ""}`} />
+                刷新
+              </Button>
+            </DialogHeader>
+            {logsError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {logsError}
+              </p>
+            ) : null}
+            <pre className="min-h-0 flex-1 overflow-auto rounded-lg border border-border/60 bg-slate-950 p-3 font-mono text-[11.5px] leading-relaxed text-slate-100 whitespace-pre-wrap break-all">
+              {logsLoading && !logsContent
+                ? "正在读取日志..."
+                : logsContent || "（暂无日志输出）"}
+            </pre>
+          </DialogContent>
+        </Dialog>
       ) : null}
     </SettingsGroup>
   );

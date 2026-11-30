@@ -78,6 +78,7 @@ export { teamWorkspaceInstruction } from "./computers/screens/computer-support.p
 export * from "./computers/screens/computer-tools.js";
 export type { DaemonAgentId, DaemonMachineAgent, MachineTurn } from "./daemon-machines-hub.js";
 export {
+  bridgeCloudGuiWebSocket,
   createMachines,
   isSupportedDaemonAgent,
   SUPPORTED_DAEMON_AGENTS,

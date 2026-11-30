@@ -1,5 +1,6 @@
 import type { createMachines } from "@rakazo/adapters";
 import { getLogger } from "@rakazo/logging";
+import { buildAuthenticatedGuiUrl } from "./cloud-gui-proxy.js";
 import type {
   CloudSandboxDriver,
   CloudSandboxProviderId,
@@ -28,6 +29,18 @@ function sanitizeMachineName(raw: string | undefined, fallback: string): string 
     .trim()
     .slice(0, 64);
   return cleaned || fallback;
+}
+
+export function sanitizeGitRepoUrl(raw: string | undefined): string | undefined {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 500 || /[\s\r\n\0]/.test(trimmed) || trimmed.startsWith("-")) {
+    throw new Error("Git 仓库地址格式无效");
+  }
+  if (/^https?:\/\/[^/]+\/.+/i.test(trimmed) || /^git@[^:]+:.+/i.test(trimmed)) {
+    return trimmed;
+  }
+  throw new Error("Git 仓库地址仅支持 https:// 或 git@... 格式");
 }
 
 export type MachinesHub = ReturnType<typeof createMachines>;
@@ -89,6 +102,7 @@ export function createCloudSandboxManager(deps: {
       provider?: CloudSandboxProviderId;
       gui?: boolean;
       name?: string;
+      repoUrl?: string;
       idleTimeoutSec?: number;
     } = {},
   ) {
@@ -98,6 +112,7 @@ export function createCloudSandboxManager(deps: {
       throw new Error(`不支持的云沙箱驱动：${String(providerId)}`);
     }
 
+    const repoUrl = sanitizeGitRepoUrl(input.repoUrl);
     const gui = Boolean(input.gui);
     const avail = await driver.availability();
     if (gui && !avail.guiAvailable) {
@@ -145,6 +160,7 @@ export function createCloudSandboxManager(deps: {
         cwd: DEFAULT_CLOUD_CWD,
         workspaceVolume: volumeName,
         gui,
+        repoUrl,
       });
 
       await deps.machines.store.updateCloudMachine(issued.id, {
@@ -167,7 +183,7 @@ export function createCloudSandboxManager(deps: {
         sandboxProvider: providerId,
         sandboxId: created.sandboxId,
         guiEnabled: gui,
-        guiUrl: online ? (created.guiUrl ?? null) : null,
+        guiUrl: online && gui && created.guiUrl ? buildAuthenticatedGuiUrl(issued.id) : null,
         cwd: DEFAULT_CLOUD_CWD,
         online,
         status: online ? ("running" as const) : ("starting" as const),
@@ -222,6 +238,10 @@ export function createCloudSandboxManager(deps: {
       let guiUrl: string | null = machine.guiUrl ?? null;
       let nextSandboxId: string | undefined;
       try {
+        let rotatedToken: string | undefined;
+        if (driver.id === "kubernetes" && typeof deps.machines.store.rotateToken === "function") {
+          rotatedToken = (await deps.machines.store.rotateToken(machineId)) ?? undefined;
+        }
         const started = await driver.start({
           machineId,
           sandboxId: machine.sandboxId,
@@ -229,6 +249,9 @@ export function createCloudSandboxManager(deps: {
           workspaceVolume: machine.workspaceVolume,
           image: machine.sandboxImage,
           gui: Boolean(machine.guiEnabled),
+          token: rotatedToken,
+          serverUrl: deps.apiBaseUrl,
+          cwd: machine.defaultCwd || DEFAULT_CLOUD_CWD,
         });
         if (started.sandboxId) nextSandboxId = started.sandboxId;
         if (started.guiUrl !== undefined) guiUrl = started.guiUrl;
@@ -296,12 +319,20 @@ export function createCloudSandboxManager(deps: {
     return () => clearInterval(timer);
   }
 
+  async function getCloudSandboxLogs(machineId: string, tail = 200): Promise<string> {
+    const machine = await deps.machines.store.getMachine(machineId);
+    if (!machine || machine.kind !== "cloud" || !machine.sandboxId) return "";
+    const driver = getDriver(machine.sandboxProvider);
+    return driver.logs(machine.sandboxId, tail);
+  }
+
   return {
     listProviders,
     createCloudSandbox,
     sleepCloudSandbox,
     wakeCloudSandbox,
     cleanupCloudSandbox,
+    getCloudSandboxLogs,
     startIdleReaper,
   };
 }

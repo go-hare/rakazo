@@ -131,6 +131,7 @@ import { mountScreenTarget } from "./computers/screen-proxy.js";
 import { storeInboundAttachment } from "./content/artifacts.js";
 import { mountPageAppRoutes } from "./content/page-app-routes.js";
 import { mountSharedPages } from "./content/shared-pages.js";
+import { acceptCloudGuiUpgrade, mountCloudGuiProxyRoutes } from "./cloud-gui-proxy.js";
 import { createCloudSandboxManager } from "./cloud-sandbox-machines.js";
 import {
   acceptDaemonUpgrade,
@@ -904,17 +905,13 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     sandboxProvider: env.sandboxProvider,
     prisma,
   });
-  mountDaemonModelProxyRoutes(app, daemonModelProxy);
-  mountDaemonMachines(
-    app,
-    daemonMachines,
-    async (request) => {
-      const found = await readSession(request);
-      return found ? { userId: found.user.id, sessionId: found.session.id } : null;
-    },
-    prisma,
-    cloudSandboxes,
-  );
+  const daemonSessionReader = async (request: Request) => {
+    const found = await readSession(request);
+    return found ? { userId: found.user.id, sessionId: found.session.id } : null;
+  };
+  mountDaemonModelProxyRoutes(app, daemonModelProxy, { prisma });
+  mountCloudGuiProxyRoutes(app, { machines: daemonMachines, session: daemonSessionReader });
+  mountDaemonMachines(app, daemonMachines, daemonSessionReader, prisma, cloudSandboxes);
   if (userDeviceHub && userDevices) {
     mountUserDeviceRoutes(app, {
       prisma,
@@ -1032,6 +1029,16 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     backgroundFailures: inMemoryJobs ? () => inMemoryJobs.failureCounts() : undefined,
     handleUpgrade: (request, socket, head) => {
       if (acceptDaemonUpgrade(daemonMachines, request, socket, head)) return;
+      if (
+        acceptCloudGuiUpgrade(
+          { machines: daemonMachines, session: daemonSessionReader },
+          request,
+          socket,
+          head,
+        )
+      ) {
+        return;
+      }
       userDeviceHub?.handleUpgrade(request, socket, head);
     },
     stop: (options = {}) => {

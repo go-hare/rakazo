@@ -10,7 +10,7 @@ import {
   InputGroupInput,
   Sidebar,
 } from "@rakazo/ui-web";
-import { Search, SlidersHorizontal } from "lucide-react";
+import { MessagesSquare, Search, SlidersHorizontal, SquareKanban } from "lucide-react";
 import type { ReactNode, Ref, UIEvent } from "react";
 import { useState } from "react";
 import { PasskeyOffer } from "../../../components/account/PasskeyOffer";
@@ -199,6 +199,39 @@ export function ShellSidebar({
           openAgentImport={openAgentImport}
           setCreateBotOpen={setCreateBotOpen}
         />
+        {boardEnabled && !mini ? (
+          <div
+            data-testid="mobile-section-switcher"
+            className="mx-2.5 mb-2 grid grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1 md:hidden"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                navigate("/app");
+              }}
+              className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-background text-[12.5px] font-medium text-foreground shadow-xs"
+            >
+              <MessagesSquare className="size-3.5" />
+              <span>
+                <Trans>Chats</Trans>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                navigate("/app/board");
+              }}
+              className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
+            >
+              <SquareKanban className="size-3.5" />
+              <span>
+                <Trans>Board</Trans>
+              </span>
+            </button>
+          </div>
+        ) : null}
         {mini ||
         !(
           searchOpen ||

@@ -41,6 +41,7 @@ export interface CloudSandboxCreateRequest {
   cwd: string;
   workspaceVolume: string;
   gui: boolean;
+  repoUrl?: string;
 }
 
 export interface CloudSandboxCreateResult {
@@ -56,6 +57,9 @@ export interface CloudSandboxWakeRequest {
   workspaceVolume?: string | null;
   image?: string | null;
   gui: boolean;
+  token?: string;
+  serverUrl?: string;
+  cwd?: string;
 }
 
 export interface CloudSandboxWakeResult {
@@ -79,6 +83,7 @@ export interface CloudSandboxDriver {
   start(req: CloudSandboxWakeRequest): Promise<CloudSandboxWakeResult>;
   stop(sandboxId: string): Promise<void>;
   destroy(sandboxId: string, workspaceVolume?: string | null): Promise<void>;
+  logs(sandboxId: string, tail?: number): Promise<string>;
 }
 
 export function dockerReachableApiUrl(apiBaseUrl: string): string {
@@ -208,6 +213,9 @@ export function createDockerSandboxDriver(
         "-e",
         `RAKAZO_CWD=${req.cwd}`,
       ];
+      if (req.repoUrl) {
+        args.push("-e", `RAKAZO_GIT_REPO_URL=${req.repoUrl}`);
+      }
       if (req.gui) {
         args.push("-p", "127.0.0.1::6080");
       }
@@ -238,6 +246,16 @@ export function createDockerSandboxDriver(
       if (workspaceVolume) {
         await runDocker(["volume", "rm", workspaceVolume], 10_000).catch(() => undefined);
       }
+    },
+    async logs(sandboxId, tail = 200) {
+      if (!sandboxId) return "";
+      const n = Math.min(1000, Math.max(10, Math.floor(tail)));
+      const { stdout, stderr } = await execFileAsync(
+        "docker",
+        ["logs", "--tail", String(n), sandboxId],
+        { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
+      );
+      return [stdout, stderr].filter(Boolean).join("\n").trim();
     },
   };
 }
@@ -356,6 +374,7 @@ export function createKubernetesSandboxDriver(
                   { name: "RAKAZO_MACHINE_TOKEN", value: req.token },
                   { name: "RAKAZO_MACHINE_NAME", value: req.name },
                   { name: "RAKAZO_CWD", value: req.cwd },
+                  ...(req.repoUrl ? [{ name: "RAKAZO_GIT_REPO_URL", value: req.repoUrl }] : []),
                 ],
                 ports: req.gui ? [{ containerPort: 6080, name: "novnc" }] : undefined,
                 volumeMounts: [{ name: "workspace", mountPath: req.cwd }],
@@ -385,12 +404,58 @@ export function createKubernetesSandboxDriver(
         `/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(req.sandboxId)}`,
         { method: "GET" },
       );
+      const guiHostTemplate = env.RAKAZO_K8S_GUI_URL_TEMPLATE?.trim();
+      const guiUrl =
+        req.gui && guiHostTemplate
+          ? guiHostTemplate.replace("{pod}", req.sandboxId).replace("{machineId}", req.machineId)
+          : null;
       if (res.status === 404) {
-        throw new Error(
-          `Kubernetes Pod ${req.sandboxId} 已停止回收，请重新创建或配置控制器自动重建。`,
-        );
+        if (!req.token || !req.serverUrl || !req.workspaceVolume) {
+          throw new Error(`Kubernetes Pod ${req.sandboxId} 缺少重建所需的凭据或 PVC 信息。`);
+        }
+        const image = req.image || (req.gui ? guiImage() : cliImage());
+        const cwd = req.cwd || "/workspace";
+        const serverUrl = externalReachableApiUrl(req.serverUrl);
+        await k8sFetch(`/api/v1/namespaces/${encodeURIComponent(ns)}/pods`, {
+          method: "POST",
+          body: JSON.stringify({
+            apiVersion: "v1",
+            kind: "Pod",
+            metadata: {
+              name: req.sandboxId,
+              labels: {
+                "rakazo.managed": "true",
+                "rakazo.machine-id": req.machineId,
+                "rakazo.gui": req.gui ? "true" : "false",
+              },
+            },
+            spec: {
+              restartPolicy: "Always",
+              containers: [
+                {
+                  name: "sandbox",
+                  image,
+                  env: [
+                    { name: "RAKAZO_SERVER_URL", value: serverUrl },
+                    { name: "RAKAZO_MACHINE_TOKEN", value: req.token },
+                    { name: "RAKAZO_MACHINE_NAME", value: req.name },
+                    { name: "RAKAZO_CWD", value: cwd },
+                  ],
+                  ports: req.gui ? [{ containerPort: 6080, name: "novnc" }] : undefined,
+                  volumeMounts: [{ name: "workspace", mountPath: cwd }],
+                  resources: {
+                    limits: { memory: "2Gi", cpu: "2" },
+                    requests: { memory: "512Mi", cpu: "250m" },
+                  },
+                  securityContext: { allowPrivilegeEscalation: false },
+                },
+              ],
+              volumes: [{ name: "workspace", persistentVolumeClaim: { claimName: req.workspaceVolume } }],
+            },
+          }),
+        });
       }
-      return { sandboxId: req.sandboxId, guiUrl: null };
+      return { sandboxId: req.sandboxId, guiUrl };
     },
     async stop(sandboxId) {
       const ns = namespace();
@@ -413,6 +478,16 @@ export function createKubernetesSandboxDriver(
           { method: "DELETE" },
         ).catch(() => undefined);
       }
+    },
+    async logs(sandboxId, tail = 200) {
+      if (!sandboxId) return "";
+      const ns = namespace();
+      const n = Math.min(1000, Math.max(10, Math.floor(tail)));
+      const res = await k8sFetch(
+        `/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(sandboxId)}/log?tailLines=${n}`,
+        { method: "GET" },
+      );
+      return res.status === 404 ? "(Pod 当前已休眠，暂无运行日志)" : await res.text();
     },
   };
 }
@@ -476,6 +551,7 @@ export function createE2BSandboxDriver(
             RAKAZO_MACHINE_TOKEN: req.token,
             RAKAZO_MACHINE_NAME: req.name,
             RAKAZO_CWD: req.cwd,
+            ...(req.repoUrl ? { RAKAZO_GIT_REPO_URL: req.repoUrl } : {}),
           },
         }),
       });
@@ -507,6 +583,14 @@ export function createE2BSandboxDriver(
       await e2bFetch(`/sandboxes/${encodeURIComponent(sandboxId)}`, {
         method: "DELETE",
       }).catch(() => undefined);
+    },
+    async logs(sandboxId) {
+      if (!sandboxId) return "";
+      const res = await e2bFetch(`/sandboxes/${encodeURIComponent(sandboxId)}/logs`, {
+        method: "GET",
+      }).catch(() => null);
+      if (!res || !res.ok) return "(E2B 驱动暂未返回远程日志)";
+      return await res.text();
     },
   };
 }
@@ -583,6 +667,7 @@ export function createDaytonaSandboxDriver(
             RAKAZO_MACHINE_TOKEN: req.token,
             RAKAZO_MACHINE_NAME: req.name,
             RAKAZO_CWD: req.cwd,
+            ...(req.repoUrl ? { RAKAZO_GIT_REPO_URL: req.repoUrl } : {}),
           },
         }),
       });
@@ -608,6 +693,14 @@ export function createDaytonaSandboxDriver(
       await daytonaFetch(`/sandbox/${encodeURIComponent(sandboxId)}`, {
         method: "DELETE",
       }).catch(() => undefined);
+    },
+    async logs(sandboxId) {
+      if (!sandboxId) return "";
+      const res = await daytonaFetch(`/sandbox/${encodeURIComponent(sandboxId)}/logs`, {
+        method: "GET",
+      }).catch(() => null);
+      if (!res || !res.ok) return "(Daytona 驱动暂未返回远程日志)";
+      return await res.text();
     },
   };
 }

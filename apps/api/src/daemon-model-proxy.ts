@@ -11,10 +11,18 @@ import {
 } from "@rakazo/adapters";
 import { canonicalPiProviderId, usableModelId } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
+import { recordUsage } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 
 export type DaemonModelProtocol = "anthropic" | "openai" | "google";
+
+export interface DaemonModelProxyUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
 
 export interface DaemonModelProxyGrant {
   token: string;
@@ -23,6 +31,10 @@ export interface DaemonModelProxyGrant {
   modelId: string;
   upstreamBaseUrl: string;
   headers: Record<string, string>;
+  spaceId?: string;
+  userId?: string;
+  botId?: string;
+  runId?: string;
   expiresAt: number;
 }
 
@@ -386,6 +398,7 @@ export function createDaemonModelProxy() {
       botId: string;
       spaceId: string;
       userId: string;
+      runId?: string;
       agent: string;
     },
   ): Promise<DaemonTurnModelResult> {
@@ -541,6 +554,10 @@ export function createDaemonModelProxy() {
       modelId,
       upstreamBaseUrl: upstream.baseUrl,
       headers: upstream.headers,
+      spaceId: input.spaceId,
+      userId: input.userId,
+      botId: input.botId,
+      runId: input.runId,
     });
 
     const origin = normalizeBaseUrl(deps.proxyOrigin);
@@ -577,7 +594,134 @@ export function createDaemonModelProxy() {
 
 export type DaemonModelProxy = ReturnType<typeof createDaemonModelProxy>;
 
-export function mountDaemonModelProxyRoutes(app: Hono, proxy: DaemonModelProxy) {
+export function accumulateUsageFromPayload(
+  acc: DaemonModelProxyUsage,
+  payload: unknown,
+): void {
+  if (!payload || typeof payload !== "object") return;
+  const obj = payload as Record<string, unknown>;
+
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+  // Anthropic message_start: { message: { usage: { input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens } } }
+  const msgUsage =
+    obj.message && typeof obj.message === "object"
+      ? (obj.message as Record<string, unknown>).usage
+      : undefined;
+  const rawUsage =
+    (obj.usage && typeof obj.usage === "object"
+      ? (obj.usage as Record<string, unknown>)
+      : undefined) ??
+    (msgUsage && typeof msgUsage === "object" ? (msgUsage as Record<string, unknown>) : undefined);
+
+  if (rawUsage) {
+    const inTok = num(rawUsage.input_tokens) || num(rawUsage.prompt_tokens);
+    const outTok = num(rawUsage.output_tokens) || num(rawUsage.completion_tokens);
+    const cacheRead = num(rawUsage.cache_read_input_tokens);
+    const cacheWrite = num(rawUsage.cache_creation_input_tokens);
+    if (inTok > acc.inputTokens) acc.inputTokens = inTok;
+    if (outTok > acc.outputTokens) acc.outputTokens = outTok;
+    if (cacheRead > acc.cacheReadTokens) acc.cacheReadTokens = cacheRead;
+    if (cacheWrite > acc.cacheWriteTokens) acc.cacheWriteTokens = cacheWrite;
+  }
+
+  // OpenAI Responses API: { response: { usage: { input_tokens, output_tokens } } }
+  const respUsage =
+    obj.response && typeof obj.response === "object"
+      ? (obj.response as Record<string, unknown>).usage
+      : undefined;
+  if (respUsage && typeof respUsage === "object") {
+    const ru = respUsage as Record<string, unknown>;
+    const inTok = num(ru.input_tokens) || num(ru.prompt_tokens);
+    const outTok = num(ru.output_tokens) || num(ru.completion_tokens);
+    if (inTok > acc.inputTokens) acc.inputTokens = inTok;
+    if (outTok > acc.outputTokens) acc.outputTokens = outTok;
+  }
+
+  // Google Gemini: { usageMetadata: { promptTokenCount, candidatesTokenCount } }
+  const geminiUsage =
+    obj.usageMetadata && typeof obj.usageMetadata === "object"
+      ? (obj.usageMetadata as Record<string, unknown>)
+      : undefined;
+  if (geminiUsage) {
+    const inTok = num(geminiUsage.promptTokenCount);
+    const outTok = num(geminiUsage.candidatesTokenCount);
+    if (inTok > acc.inputTokens) acc.inputTokens = inTok;
+    if (outTok > acc.outputTokens) acc.outputTokens = outTok;
+  }
+}
+
+export function createUsageTapStream(
+  contentType: string,
+  onUsage: (usage: DaemonModelProxyUsage) => void,
+): TransformStream<Uint8Array, Uint8Array> {
+  const isSse = contentType.toLowerCase().includes("text/event-stream");
+  const isJson = contentType.toLowerCase().includes("application/json");
+  const decoder = new TextDecoder();
+  const usage: DaemonModelProxyUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+  };
+  let lineBuffer = "";
+  let jsonChunks = "";
+  const MAX_JSON_TAP_CHARS = 512 * 1024;
+
+  function processSseLine(line: string) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) return;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    try {
+      accumulateUsageFromPayload(usage, JSON.parse(data));
+    } catch {
+      // ignore partial/non-JSON SSE frames
+    }
+  }
+
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      controller.enqueue(chunk);
+      if (isSse) {
+        lineBuffer += decoder.decode(chunk, { stream: true });
+        const lines = lineBuffer.split(/\r?\n/);
+        lineBuffer = lines.pop() ?? "";
+        for (const line of lines) processSseLine(line);
+      } else if (isJson && jsonChunks.length < MAX_JSON_TAP_CHARS) {
+        jsonChunks += decoder.decode(chunk, { stream: true });
+      }
+    },
+    flush() {
+      if (isSse) {
+        lineBuffer += decoder.decode();
+        if (lineBuffer) processSseLine(lineBuffer);
+      } else if (isJson && jsonChunks) {
+        jsonChunks += decoder.decode();
+        try {
+          accumulateUsageFromPayload(usage, JSON.parse(jsonChunks));
+        } catch {
+          // ignore
+        }
+      }
+      if (usage.inputTokens > 0 || usage.outputTokens > 0 || usage.cacheReadTokens > 0) {
+        onUsage(usage);
+      }
+    },
+  });
+}
+
+export function mountDaemonModelProxyRoutes(
+  app: Hono,
+  proxy: DaemonModelProxy,
+  options?: {
+    prisma?: PrismaClient;
+    onUsageRecorded?: (entry: {
+      grant: DaemonModelProxyGrant;
+      usage: DaemonModelProxyUsage;
+    }) => void;
+  },
+) {
   app.all("/api/daemon-model-proxy/:turnToken/*", async (c) => {
     const turnToken = c.req.param("turnToken");
     const grant = proxy.lookupGrant(turnToken);
@@ -656,7 +800,53 @@ export function mountDaemonModelProxyRoutes(app: Hono, proxy: DaemonModelProxy) 
         });
       }
 
-      return new Response(upstreamRes.body, {
+      const resContentType = upstreamRes.headers.get("content-type") ?? "";
+      const shouldTapUsage =
+        method === "POST" &&
+        upstreamRes.body !== null &&
+        (options?.prisma !== undefined || options?.onUsageRecorded !== undefined);
+
+      const responseBody =
+        shouldTapUsage && upstreamRes.body
+          ? upstreamRes.body.pipeThrough(
+              createUsageTapStream(resContentType, (usage) => {
+                options?.onUsageRecorded?.({ grant, usage });
+                const prisma = options?.prisma;
+                if (
+                  prisma &&
+                  grant.spaceId &&
+                  grant.userId &&
+                  typeof prisma.$transaction === "function"
+                ) {
+                  const inputTokens = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+                  const outputTokens = usage.outputTokens;
+                  void recordUsage(
+                    prisma,
+                    {
+                      type: "usage",
+                      provider: grant.provider,
+                      model: grant.modelId,
+                      inputTokens,
+                      outputTokens,
+                      totalTokens: inputTokens + outputTokens,
+                      callId: `${grant.token}:${randomBytes(6).toString("hex")}`,
+                    },
+                    {
+                      fundingSource: "customer",
+                      spaceId: grant.spaceId,
+                      userId: grant.userId,
+                      botId: grant.botId,
+                      runId: grant.runId,
+                    },
+                  ).catch((err) => {
+                    getLogger().debug("daemon model proxy usage record skipped", { err });
+                  });
+                }
+              }),
+            )
+          : upstreamRes.body;
+
+      return new Response(responseBody, {
         status: upstreamRes.status,
         headers: resHeaders,
       });

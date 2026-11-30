@@ -109,6 +109,26 @@ describe("apiProxy", () => {
     ]);
   });
 
+  it("forwards the authenticated cloud GUI websockify socket", async () => {
+    const { target, upgrades } = await startApi();
+    const port = await startPreview(target);
+
+    await expect(
+      upgrade(port, {
+        path: "/api/machines/m-gui-1/gui/websockify",
+        headers: {
+          Cookie: "better-auth.session_token=abc",
+          Origin: "https://app.example.test",
+        },
+      }),
+    ).resolves.toBe(101);
+    expect(upgrades).toEqual([
+      expect.objectContaining({
+        cookie: "better-auth.session_token=abc",
+      }),
+    ]);
+  });
+
   it("appends the hop it saw to an API request's forwarded address", async () => {
     const { target } = await startApi();
     const port = await startPreview(target);

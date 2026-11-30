@@ -149,4 +149,97 @@ describe("daemon-model-proxy", () => {
       revoke();
     }
   });
+
+  it("taps Anthropic and OpenAI SSE streams to record exact token usage without altering payloads", async () => {
+    const proxy = createDaemonModelProxy();
+    const recorded: Array<{ provider: string; modelId: string; inputTokens: number; outputTokens: number; cacheReadTokens: number }> = [];
+    const app = new Hono();
+    mountDaemonModelProxyRoutes(app, proxy, {
+      onUsageRecorded: ({ grant, usage }) => {
+        recorded.push({
+          provider: grant.provider,
+          modelId: grant.modelId,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+        });
+      },
+    });
+
+    const anthropicSse = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":120,"cache_read_input_tokens":30,"output_tokens":1}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":45}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join("");
+
+    const openaiSse = [
+      'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"Hi"}}]}\n\n',
+      'data: {"id":"chatcmpl-1","choices":[],"usage":{"prompt_tokens":88,"completion_tokens":12}}\n\n',
+      "data: [DONE]\n\n",
+    ].join("");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL | Request) => {
+        const s = String(url);
+        const body = s.includes("anthropic") ? anthropicSse : openaiSse;
+        return new Response(body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream; charset=utf-8" },
+        });
+      }),
+    );
+
+    const g1 = proxy.issueGrant({
+      protocol: "anthropic",
+      provider: "anthropic",
+      modelId: "claude-sonnet-4-5",
+      upstreamBaseUrl: "https://api.anthropic.example/v1",
+      headers: { "x-api-key": "sk-ant" },
+    });
+    const g2 = proxy.issueGrant({
+      protocol: "openai",
+      provider: "openai",
+      modelId: "gpt-4o",
+      upstreamBaseUrl: "https://api.openai.example/v1",
+      headers: { Authorization: "Bearer sk-oa" },
+    });
+
+    try {
+      const r1 = await app.request(`http://127.0.0.1/api/daemon-model-proxy/${g1.token}/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "claude-sonnet-4-5", stream: true }),
+      });
+      expect(await r1.text()).toBe(anthropicSse);
+
+      const r2 = await app.request(`http://127.0.0.1/api/daemon-model-proxy/${g2.token}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-4o", stream: true }),
+      });
+      expect(await r2.text()).toBe(openaiSse);
+
+      expect(recorded).toEqual([
+        {
+          provider: "anthropic",
+          modelId: "claude-sonnet-4-5",
+          inputTokens: 120,
+          outputTokens: 45,
+          cacheReadTokens: 30,
+        },
+        {
+          provider: "openai",
+          modelId: "gpt-4o",
+          inputTokens: 88,
+          outputTokens: 12,
+          cacheReadTokens: 0,
+        },
+      ]);
+    } finally {
+      g1.revoke();
+      g2.revoke();
+    }
+  });
 });

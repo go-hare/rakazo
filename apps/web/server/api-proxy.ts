@@ -6,6 +6,7 @@ import { appendForwardedFor } from "./forwarded-for.js";
 /** Vite treats a proxy key starting with `^` as a pattern for the request's path and query. */
 export const DEVICE_SOCKET = `^${USER_DEVICE_CONNECT_PATH}(?:\\?|$)`;
 export const DAEMON_MACHINE_SOCKET = "^/api/machines/connect(?:\\?|$)";
+export const CLOUD_GUI_SOCKET = "^/api/machines/[^/]+/gui/websockify(?:\\?|$)";
 
 /**
  * What the web server forwards to the API, keyed the way Vite's proxy matches: a prefix, or a
@@ -16,6 +17,7 @@ export const API_ROUTES: Readonly<Record<string, boolean>> = {
   "/api": false,
   [DEVICE_SOCKET]: true,
   [DAEMON_MACHINE_SOCKET]: true,
+  [CLOUD_GUI_SOCKET]: true,
   "/daemon": false,
   "/rpc": false,
   // Native app domain association, served by the API from deployment settings.

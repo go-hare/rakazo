@@ -320,6 +320,7 @@ export function mountDaemonMachines(
       provider?: unknown;
       gui?: unknown;
       name?: unknown;
+      repoUrl?: unknown;
       idleTimeoutSec?: unknown;
     } | null;
     if (body?.provider !== undefined && !isCloudSandboxProviderId(body.provider)) {
@@ -331,6 +332,7 @@ export function mountDaemonMachines(
           provider: isCloudSandboxProviderId(body?.provider) ? body.provider : undefined,
           gui: body?.gui === true,
           name: typeof body?.name === "string" ? body.name : undefined,
+          repoUrl: typeof body?.repoUrl === "string" ? body.repoUrl : undefined,
           idleTimeoutSec:
             typeof body?.idleTimeoutSec === "number" && body.idleTimeoutSec >= 60
               ? Math.floor(body.idleTimeoutSec)
@@ -341,6 +343,30 @@ export function mountDaemonMachines(
     } catch (error) {
       return c.json(
         { error: error instanceof Error ? error.message : "创建云沙箱失败" },
+        500,
+      );
+    }
+  });
+  app.get("/api/machines/:machineId/logs", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    if (!cloudSandboxes) return c.json({ error: "云沙箱未启用" }, 501);
+    const machineId = c.req.param("machineId");
+    const machine = await runAsSystem("verify cloud machine ownership for logs", () =>
+      machines.store.getMachine(machineId),
+    );
+    if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
+      return c.json({ error: "Cloud machine not found" }, 404);
+    }
+    const tail = Number.parseInt(c.req.query("tail") ?? "200", 10) || 200;
+    try {
+      const logs = await runAsSystem("read cloud sandbox logs", () =>
+        cloudSandboxes.getCloudSandboxLogs(machineId, tail),
+      );
+      return c.json({ logs });
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : "读取日志失败" },
         500,
       );
     }
@@ -784,6 +810,7 @@ export function createDaemonRunGateway(
             botId: input.botId,
             spaceId: input.spaceId,
             userId: input.userId,
+            runId: input.runId,
             agent,
           },
         );

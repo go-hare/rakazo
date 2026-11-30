@@ -239,6 +239,14 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         data: { lastActiveAt: new Date() },
       });
     },
+    async rotateToken(machineId: string) {
+      const token = randomBytes(32).toString("hex");
+      const result = await prisma.daemonMachine.updateMany({
+        where: { id: machineId, revokedAt: null },
+        data: { tokenHash: hashToken(token), connectionId: null, leaseExpiresAt: null },
+      });
+      return result.count === 1 ? token : null;
+    },
     async authenticate(token: string) {
       if (!token) return null;
       const rows = await prisma.$queryRaw<

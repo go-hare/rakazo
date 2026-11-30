@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   createDaemonMachineStore,
@@ -10,8 +11,8 @@ import {
   RunHistoryWriteError,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import type { WebSocket } from "ws";
-import { WebSocketServer } from "ws";
+import type { RawData } from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 
 const LEASE_MS = 30_000;
 const SCAN_MS = 1_000;
@@ -542,13 +543,17 @@ const result = await response.json(); if (result.callback) location.href = resul
             : rawStatus === "starting" || rawStatus === "sleeping" || rawStatus === "error"
               ? rawStatus
               : "sleeping";
+        const proxiedGuiUrl =
+          online && machine.guiEnabled && machine.guiUrl
+            ? `/api/machines/${encodeURIComponent(machine.id)}/gui/vnc.html?autoconnect=true&resize=scale&path=api/machines/${encodeURIComponent(machine.id)}/gui/websockify`
+            : null;
         return {
           id: machine.id,
           name: machine.name,
           kind,
           sandboxProvider: machine.sandboxProvider ?? null,
           guiEnabled: Boolean(machine.guiEnabled),
-          guiUrl: online ? (machine.guiUrl ?? null) : null,
+          guiUrl: proxiedGuiUrl,
           status,
           online,
           cwd:
@@ -695,4 +700,67 @@ function parseStringList(value: unknown): string[] {
   return value
     .filter((item): item is string => typeof item === "string" && item.length > 0)
     .slice(0, 256);
+}
+
+const cloudGuiWss = new WebSocketServer({ noServer: true });
+
+export function bridgeCloudGuiWebSocket(input: {
+  request: IncomingMessage;
+  socket: Duplex;
+  head: Buffer;
+  upstreamWsUrl: string;
+  machineId: string;
+}): void {
+  const requestedProtocols = input.request.headers["sec-websocket-protocol"]
+    ?.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  cloudGuiWss.handleUpgrade(input.request, input.socket, input.head, (clientWs) => {
+    const upstreamWs = requestedProtocols?.length
+      ? new WebSocket(input.upstreamWsUrl, requestedProtocols)
+      : new WebSocket(input.upstreamWsUrl);
+
+    const pendingToUpstream: Array<{ data: RawData; isBinary: boolean }> = [];
+
+    upstreamWs.on("open", () => {
+      while (pendingToUpstream.length > 0) {
+        const msg = pendingToUpstream.shift()!;
+        if (upstreamWs.readyState === WebSocket.OPEN) {
+          upstreamWs.send(msg.data, { binary: msg.isBinary });
+        }
+      }
+    });
+
+    clientWs.on("message", (data, isBinary) => {
+      if (upstreamWs.readyState === WebSocket.OPEN) {
+        upstreamWs.send(data, { binary: isBinary });
+      } else if (upstreamWs.readyState === WebSocket.CONNECTING) {
+        pendingToUpstream.push({ data, isBinary });
+      }
+    });
+
+    upstreamWs.on("message", (data, isBinary) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(data, { binary: isBinary });
+      }
+    });
+
+    const closeBoth = () => {
+      if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) {
+        clientWs.close();
+      }
+      if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
+        upstreamWs.close();
+      }
+    };
+
+    clientWs.on("close", closeBoth);
+    upstreamWs.on("close", closeBoth);
+    clientWs.on("error", closeBoth);
+    upstreamWs.on("error", (err) => {
+      getLogger().warn("cloud gui ws upstream error", { machineId: input.machineId, err });
+      closeBoth();
+    });
+  });
 }

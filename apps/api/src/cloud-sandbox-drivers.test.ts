@@ -174,6 +174,7 @@ describe("cloud-sandbox-drivers", () => {
       })),
       stop: vi.fn(async () => undefined),
       destroy: vi.fn(async () => undefined),
+      logs: vi.fn(async () => "[daemon] connected\n[opencode] ready"),
     };
 
     const unavail = (id: "kubernetes" | "e2b" | "daytona"): CloudSandboxDriver => ({
@@ -191,12 +192,14 @@ describe("cloud-sandbox-drivers", () => {
       start: vi.fn(),
       stop: vi.fn(),
       destroy: vi.fn(),
+      logs: vi.fn(async () => ""),
     });
 
     let online = true;
     const store = {
       list: vi.fn(async () => []),
       issueCloud: vi.fn(async () => ({ id: "m-1", userId: "u-1", name: "Cloud Computer 1", token: "t-1" })),
+      rotateToken: vi.fn(async () => "t-rotated"),
       updateCloudMachine: vi.fn(async () => undefined),
       getMachine: vi.fn(async () => ({
         id: "m-1",
@@ -232,9 +235,22 @@ describe("cloud-sandbox-drivers", () => {
     expect(providers.find((p) => p.id === "docker")?.guiAvailable).toBe(true);
     expect(providers.find((p) => p.id === "e2b")?.available).toBe(false);
 
-    const created = await manager.createCloudSandbox("u-1", { provider: "docker", gui: true });
+    const created = await manager.createCloudSandbox("u-1", {
+      provider: "docker",
+      gui: true,
+      repoUrl: "https://github.com/example/demo.git",
+    });
     expect(created.guiEnabled).toBe(true);
-    expect(created.guiUrl).toContain("59001");
+    expect(created.guiUrl).toBe(
+      "/api/machines/m-1/gui/vnc.html?autoconnect=true&resize=scale&path=api/machines/m-1/gui/websockify",
+    );
+    expect(fakeDriver.create).toHaveBeenCalledWith(
+      expect.objectContaining({ repoUrl: "https://github.com/example/demo.git" }),
+    );
+
+    const logs = await manager.getCloudSandboxLogs("m-1", 120);
+    expect(logs).toContain("[daemon] connected");
+    expect(fakeDriver.logs).toHaveBeenCalledWith("cid-1", 120);
 
     await manager.sleepCloudSandbox("m-1");
     expect(fakeDriver.stop).toHaveBeenCalledWith("cid-1");
@@ -253,5 +269,55 @@ describe("cloud-sandbox-drivers", () => {
         status: "running",
       }),
     );
+  });
+
+  it("recreates Kubernetes Pod attached to existing PVC when wake hits 404", async () => {
+    const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url);
+        const method = init?.method || "GET";
+        calls.push({
+          url: u,
+          method,
+          body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined,
+        });
+        if (method === "GET" && u.endsWith("/pods/rakazo-sandbox-k9")) {
+          return new Response("not found", { status: 404 });
+        }
+        if (method === "GET" && u.includes("/pods/rakazo-sandbox-k9/log")) {
+          return new Response("k8s daemon log line\n", { status: 200 });
+        }
+        return new Response("{}", { status: 201 });
+      }),
+    );
+
+    const k8s = createKubernetesSandboxDriver({
+      KUBERNETES_API_URL: "https://k8s.internal:6443",
+      KUBERNETES_TOKEN: "k8s-tok",
+      RAKAZO_K8S_NAMESPACE: "rakazo",
+      RAKAZO_K8S_GUI_URL_TEMPLATE: "https://{pod}.desktop.rakazo.internal/vnc.html",
+    });
+
+    const started = await k8s.start({
+      machineId: "m-k1",
+      sandboxId: "rakazo-sandbox-k9",
+      name: "K8s GUI",
+      gui: true,
+      workspaceVolume: "rakazo-ws-k9",
+      token: "tok-rotated",
+      serverUrl: "https://rakazo.example",
+      cwd: "/workspace",
+    });
+    expect(started.sandboxId).toBe("rakazo-sandbox-k9");
+    expect(started.guiUrl).toBe("https://rakazo-sandbox-k9.desktop.rakazo.internal/vnc.html");
+    const postPod = calls.find((c) => c.method === "POST" && c.url.endsWith("/namespaces/rakazo/pods"));
+    expect(postPod).toBeDefined();
+    expect(JSON.stringify(postPod?.body)).toContain("rakazo-ws-k9");
+    expect(JSON.stringify(postPod?.body)).toContain("tok-rotated");
+
+    const podLogs = await k8s.logs("rakazo-sandbox-k9", 50);
+    expect(podLogs).toContain("k8s daemon log line");
   });
 });

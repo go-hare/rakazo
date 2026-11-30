@@ -43,6 +43,8 @@ import {
   FileText,
   Link2,
   Maximize2,
+  MessageSquare,
+  Monitor,
   MoreHorizontal,
   PanelLeftOpen,
   PanelRight,
@@ -58,8 +60,15 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { CloudScreenDialog } from "../../../components/computers/CloudScreenDialog";
 import { AskCard } from "../../../components/messages/AskCard";
 import { ToolSteps } from "../../../components/messages/ToolActivityDisclosure";
+import {
+  getCachedDaemonMachines,
+  refreshDaemonMachinesCache,
+  subscribeDaemonMachines,
+} from "../../../lib/daemon-machines";
 import { formatRelativeTime } from "../../../lib/locale/relative-time";
 import { useSpaceQueries } from "../../../lib/query/query";
 import { rpc } from "../../../lib/query/rpc";
@@ -154,10 +163,34 @@ export function TicketDetailView({
 }) {
   const queries = useSpaceQueries();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(
     () => mode === "page" && (typeof window === "undefined" || window.innerWidth >= 1180),
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [cloudScreenOpen, setCloudScreenOpen] = useState(false);
+  const [daemonSnap, setDaemonSnap] = useState(() => getCachedDaemonMachines());
+
+  useEffect(() => {
+    const unsub = subscribeDaemonMachines(() => {
+      setDaemonSnap(getCachedDaemonMachines());
+    });
+    if (ticket.assigneeBotId && !getCachedDaemonMachines()) {
+      void refreshDaemonMachinesCache();
+    }
+    return unsub;
+  }, [ticket.assigneeBotId]);
+
+  const assigneeGuiMachine = useMemo(() => {
+    if (!ticket.assigneeBotId || !daemonSnap) return null;
+    const pin = daemonSnap.pins[ticket.assigneeBotId];
+    if (!pin?.machineId) return null;
+    const machine = daemonSnap.machines.find((m) => m.id === pin.machineId);
+    if (!machine || machine.kind !== "cloud" || !machine.guiEnabled || !machine.online || !machine.guiUrl) {
+      return null;
+    }
+    return { name: machine.name, guiUrl: machine.guiUrl };
+  }, [daemonSnap, ticket.assigneeBotId]);
 
   // Editable title & description
   const [titleDraft, setTitleDraft] = useState(ticket.title);
@@ -437,6 +470,34 @@ export function TicketDetailView({
 
         <div className="flex shrink-0 items-center gap-1.5">
           <AgentWorkingIndicator run={ticket.activeRun} bot={assigneeBot} />
+
+          {assigneeBot ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 gap-1 px-2 text-[12px]"
+              data-testid="ticket-open-bot-chat"
+              onClick={() => void navigate(`/app/${assigneeBot.id}`)}
+              title={`打开 ${assigneeBot.name} 对话`}
+            >
+              <MessageSquare className="size-3.5" />
+              <span>对话</span>
+            </Button>
+          ) : null}
+
+          {assigneeGuiMachine ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1 px-2 text-[12px]"
+              data-testid="ticket-open-cloud-gui"
+              onClick={() => setCloudScreenOpen(true)}
+              title={`查看 ${assigneeGuiMachine.name} 远程桌面`}
+            >
+              <Monitor className="size-3.5 text-sky-500" />
+              <span>云电脑</span>
+            </Button>
+          ) : null}
 
           {isActive ? (
             <Button
@@ -1366,6 +1427,15 @@ export function TicketDetailView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {assigneeGuiMachine ? (
+        <CloudScreenDialog
+          open={cloudScreenOpen}
+          onOpenChange={setCloudScreenOpen}
+          machineName={assigneeGuiMachine.name}
+          guiUrl={assigneeGuiMachine.guiUrl}
+        />
+      ) : null}
     </div>
   );
 }

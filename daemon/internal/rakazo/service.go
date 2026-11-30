@@ -6,7 +6,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,8 +30,12 @@ func Start(foreground, configStdin bool) error {
 	if envCfg, err := ReadEnvConfig(); err != nil {
 		return err
 	} else if envCfg != nil {
-		if cwd := strings.TrimSpace(os.Getenv("RAKAZO_CWD")); cwd != "" {
+		cwd := strings.TrimSpace(os.Getenv("RAKAZO_CWD"))
+		if cwd != "" {
 			_ = os.MkdirAll(cwd, 0o755)
+			if repoURL := strings.TrimSpace(os.Getenv("RAKAZO_GIT_REPO_URL")); repoURL != "" {
+				bootstrapWorkspaceRepo(cwd, repoURL)
+			}
 		}
 		return serve(*envCfg, false)
 	}
@@ -67,6 +73,26 @@ func Start(foreground, configStdin bool) error {
 	}
 	fmt.Printf("rakazo-daemon 已在后台启动，pid %d 机器 %s\n", pid, cfg.Name)
 	return nil
+}
+
+func bootstrapWorkspaceRepo(cwd, repoURL string) {
+	if strings.HasPrefix(repoURL, "-") {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(cwd, ".git")); err == nil {
+		return
+	}
+	entries, err := os.ReadDir(cwd)
+	if err == nil && len(entries) > 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "clone", "--depth=1", "--", repoURL, cwd)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: git clone %s failed: %v (%s)\n", repoURL, err, strings.TrimSpace(string(out)))
+	}
 }
 
 func serve(cfg DaemonConfig, persistState bool) error {

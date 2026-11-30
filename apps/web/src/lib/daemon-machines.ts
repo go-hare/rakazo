@@ -291,6 +291,7 @@ export async function createCloudSandboxMachine(
         provider?: CloudSandboxProviderId;
         gui?: boolean;
         name?: string;
+        repoUrl?: string;
       },
 ): Promise<DaemonMachine> {
   const payload =
@@ -300,6 +301,7 @@ export async function createCloudSandboxMachine(
           ...(input?.provider ? { provider: input.provider } : {}),
           ...(input?.gui !== undefined ? { gui: input.gui } : {}),
           ...(input?.name ? { name: input.name } : {}),
+          ...(input?.repoUrl?.trim() ? { repoUrl: input.repoUrl.trim() } : {}),
         };
   const response = await fetch("/api/machines/cloud", {
     method: "POST",
@@ -317,6 +319,24 @@ export async function createCloudSandboxMachine(
   }
   void refreshDaemonMachinesCache(true);
   return body.machine;
+}
+
+export async function getCloudSandboxLogs(machineId: string, tail = 200): Promise<string> {
+  const response = await fetch(
+    `/api/machines/${encodeURIComponent(machineId)}/logs?tail=${encodeURIComponent(String(tail))}`,
+    {
+      credentials: "include",
+      signal: AbortSignal.timeout(12_000),
+    },
+  );
+  const body = await readBoundedJsonResponse<{ logs?: string; error?: string }>(
+    response,
+    512 * 1024,
+  ).catch(() => ({}) as { logs?: string; error?: string });
+  if (!response.ok) {
+    throw new Error(body.error || "读取云沙箱日志失败");
+  }
+  return body.logs ?? "";
 }
 
 export async function wakeDaemonMachine(machineId: string): Promise<{ online: boolean }> {

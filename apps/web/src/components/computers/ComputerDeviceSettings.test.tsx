@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createCloudSandboxMachine,
+  getCloudSandboxLogs,
   listCloudSandboxProviders,
   listDaemonMachines,
   probeDaemonMachine,
@@ -29,6 +30,7 @@ vi.mock("@rakazo/ui-web", () => ({
   DialogContent: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+  Input: (props: ComponentProps<"input">) => <input {...props} />,
   OptionSelect: ({
     value,
     options,
@@ -58,6 +60,7 @@ vi.mock("@rakazo/ui-web", () => ({
 }));
 vi.mock("../../lib/daemon-machines", () => ({
   createCloudSandboxMachine: vi.fn(),
+  getCloudSandboxLogs: vi.fn(async () => "[daemon] connected to server"),
   listCloudSandboxProviders: vi.fn(async () => [
     {
       id: "docker",
@@ -183,6 +186,14 @@ it("displays runtime cards, GUI desktop viewer button, clickable bot links, and 
     openGuiBtn?.click();
   });
   expect(host.textContent).toContain("Cloud Computer 1 · 云电脑桌面");
+
+  const logsBtn = host.querySelector<HTMLButtonElement>('[data-testid="logs-c1"]');
+  expect(logsBtn).not.toBeNull();
+  await act(async () => {
+    logsBtn?.click();
+  });
+  expect(getCloudSandboxLogs).toHaveBeenCalledWith("c1", 200);
+  expect(host.textContent).toContain("[daemon] connected to server");
 
   const botButton = Array.from(
     host.querySelector('[data-testid="machine-runtimes-m1"]')?.querySelectorAll("button") ?? [],
