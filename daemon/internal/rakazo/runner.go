@@ -130,6 +130,7 @@ type Runner struct {
 	byThread       map[string]*activeTurn       // threadID -> latest active turn (for steer fallback)
 	sessionLocks   map[string]*sessionLockEntry // ref-counted per-session mutex so two turns on the same (bot,agent,thread) serialize cleanly
 	sessionBrokers map[string]*managedBroker    // per-session persistent MCP broker (reaped when idle past brokerIdleTTL)
+	agentVersions  map[string]string            // probed CLI version per agent id
 }
 
 func NewRunner(logger *slog.Logger, sessions *SessionStore) *Runner {
@@ -163,6 +164,7 @@ func NewRunnerWithReports(logger *slog.Logger, sessions *SessionStore, reports *
 		byThread:       make(map[string]*activeTurn),
 		sessionLocks:   make(map[string]*sessionLockEntry),
 		sessionBrokers: make(map[string]*managedBroker),
+		agentVersions:  make(map[string]string),
 	}
 	go r.brokerReaperLoop()
 	return r
@@ -176,6 +178,24 @@ func (r *Runner) SetMaxConcurrentTurns(limit int) {
 		return
 	}
 	r.turnSlots = make(chan struct{}, limit)
+}
+
+func (r *Runner) SetDiscoveredAgents(entries []probe.AgentEntry) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if entry.ID != "" && entry.Version != "" {
+			next[entry.ID] = entry.Version
+		}
+	}
+	r.agentVersions = next
+}
+
+func (r *Runner) agentVersion(id string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.agentVersions[id]
 }
 
 // SetSink swaps the active WebSocket frame emitter. Setting nil detaches the
@@ -587,6 +607,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 
 	backend, err := agent.ResolveBackend(frame.Agent, agent.Config{
 		ExecutablePath: execPath,
+		CLIVersion:     r.agentVersion(frame.Agent),
 		Env:            env,
 		Logger:         r.logger,
 		TaskID:         frame.TurnID,

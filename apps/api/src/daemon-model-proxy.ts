@@ -229,6 +229,8 @@ export function buildCliProxyConfig(input: {
       model: `rakazo/${input.modelId}`,
       env: {},
       openCodeConfig: {
+        model: `rakazo/${input.modelId}`,
+        small_model: `rakazo/${input.modelId}`,
         provider: {
           rakazo: {
             npm: npmPkg,
@@ -589,6 +591,30 @@ export function mountDaemonModelProxyRoutes(app: Hono, proxy: DaemonModelProxy) 
         }
         resHeaders.set(key, value);
       });
+
+      if (upstreamRes.status >= 400) {
+        const errText = await upstreamRes.text().catch(() => "");
+        let reqModel: unknown;
+        if (body && body.byteLength > 0) {
+          try {
+            reqModel = (JSON.parse(new TextDecoder().decode(body)) as { model?: unknown }).model;
+          } catch {
+            // ignore non-json
+          }
+        }
+        getLogger().warn("daemon model proxy upstream returned error", {
+          provider: grant.provider,
+          grantModelId: grant.modelId,
+          requestModel: reqModel,
+          targetUrl,
+          status: upstreamRes.status,
+          bodyPreview: errText.slice(0, 500),
+        });
+        return new Response(errText, {
+          status: upstreamRes.status,
+          headers: resHeaders,
+        });
+      }
 
       return new Response(upstreamRes.body, {
         status: upstreamRes.status,

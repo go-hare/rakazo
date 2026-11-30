@@ -70,6 +70,19 @@ func opencodeSeparatesReasoning(cfg Config) bool {
 	return err == nil && version.Major == 1 && !version.lessThan(semver{Major: 1, Minor: 3, Patch: 16})
 }
 
+func opencodeSupportsSkipPermissions(cfg Config) bool {
+	raw := strings.TrimSpace(cfg.CLIVersion)
+	if raw == "" || versionRe.FindString(raw) != raw {
+		return true
+	}
+	version, err := parseSemver(raw)
+	if err != nil {
+		return true
+	}
+	// OpenCode 1.2.x (prior to 1.14) did not support --dangerously-skip-permissions.
+	return !version.lessThan(semver{Major: 1, Minor: 14, Patch: 0})
+}
+
 func resolveOpenCodeExecutable(cfg Config) (string, error) {
 	execPath := cfg.ExecutablePath
 	if execPath == "" {
@@ -161,7 +174,10 @@ func (b *opencodeBackend) Execute(ctx context.Context, prompt string, opts ExecO
 	// handled together rather than one flag at a time.
 	usesV2 := opencodeUsesV2Contract(b.cfg)
 
-	args := []string{"run", "--format", "json", "--dangerously-skip-permissions"}
+	args := []string{"run", "--format", "json"}
+	if opencodeSupportsSkipPermissions(b.cfg) {
+		args = append(args, "--dangerously-skip-permissions")
+	}
 	// Anchor OpenCode's project discovery (AGENTS.md walk-up + .opencode/skills/
 	// project config scan) at the task workdir. Without this, OpenCode falls
 	// back to PWD (inherited from the daemon process) or process.cwd(), which

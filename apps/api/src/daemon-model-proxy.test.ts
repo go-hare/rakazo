@@ -38,6 +38,8 @@ describe("daemon-model-proxy", () => {
     });
     expect(oc.model).toBe("rakazo/deepseek-chat");
     expect(oc.openCodeConfig).toEqual({
+      model: "rakazo/deepseek-chat",
+      small_model: "rakazo/deepseek-chat",
       provider: {
         rakazo: {
           npm: "@ai-sdk/openai-compatible",

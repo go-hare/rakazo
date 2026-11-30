@@ -13,8 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       bash \
     && rm -rf /var/lib/apt/lists/*
 
-# Install OpenCode 1.2.20 (honours OPENCODE_CONFIG + OPENCODE_CONFIG_CONTENT MCP merge).
-RUN npm install -g opencode-ai@1.2.20 && npm cache clean --force
+# Install OpenCode 1.19.6 (supports ACP + OPENCODE_CONFIG + OPENCODE_CONFIG_CONTENT MCP merge).
+RUN npm install -g opencode-ai@1.19.6 && npm cache clean --force
 
 COPY ./bin/rakazo-daemon-linux /usr/local/bin/rakazo-daemon
 RUN chmod +x /usr/local/bin/rakazo-daemon && mkdir -p /workspace /var/lib/rakazo-daemon

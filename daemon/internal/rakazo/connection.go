@@ -155,6 +155,7 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 	}()
 
 	discovered := discoverAgentsFunc(connCtx)
+	runner.SetDiscoveredAgents(discovered)
 	var agentDigestMu sync.Mutex
 	lastAgentDigest := agentsDigest(discovered)
 
@@ -163,6 +164,7 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 		if connCtx.Err() != nil {
 			return
 		}
+		runner.SetDiscoveredAgents(fresh)
 		digest := agentsDigest(fresh)
 		agentDigestMu.Lock()
 		changed := force || digest != lastAgentDigest
