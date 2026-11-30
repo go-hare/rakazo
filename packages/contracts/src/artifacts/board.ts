@@ -69,11 +69,87 @@ export const BoardWorkflowStepSchema = z.object({
 });
 export type BoardWorkflowStep = z.infer<typeof BoardWorkflowStepSchema>;
 
+export const BoardLabelConfigSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(40),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .default("#3b82f6"),
+  description: z.string().max(200).default(""),
+});
+export type BoardLabelConfig = z.infer<typeof BoardLabelConfigSchema>;
+
+export const BOARD_PROPERTY_TYPES = [
+  "text",
+  "number",
+  "select",
+  "date",
+  "checkbox",
+  "url",
+] as const;
+export const BoardPropertyTypeSchema = z.enum(BOARD_PROPERTY_TYPES);
+export type BoardPropertyType = z.infer<typeof BoardPropertyTypeSchema>;
+
+export const BoardPropertyOptionSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  label: z.string().trim().min(1).max(60),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .default("#6b7280"),
+});
+export type BoardPropertyOption = z.infer<typeof BoardPropertyOptionSchema>;
+
+export const BoardPropertyDefSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  key: TicketStatusKeySchema,
+  name: z.string().trim().min(1).max(60),
+  type: BoardPropertyTypeSchema,
+  description: z.string().max(200).default(""),
+  options: z.array(BoardPropertyOptionSchema).max(30).default([]),
+});
+export type BoardPropertyDef = z.infer<typeof BoardPropertyDefSchema>;
+
+export const BoardQuickActionSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(60),
+  description: z.string().max(200).default(""),
+  prompt: z.string().trim().min(1).max(4000),
+  targetBotId: Id.nullable().optional(),
+  setStatus: TicketStatusKeySchema.nullable().optional(),
+});
+export type BoardQuickAction = z.infer<typeof BoardQuickActionSchema>;
+
+export const TicketCustomPropertyValueSchema = z.union([
+  z.string().max(2000),
+  z.number(),
+  z.boolean(),
+  z.null(),
+]);
+export type TicketCustomPropertyValue = z.infer<typeof TicketCustomPropertyValueSchema>;
+export const TicketCustomPropertiesSchema = z.record(z.string(), TicketCustomPropertyValueSchema);
+export type TicketCustomProperties = z.infer<typeof TicketCustomPropertiesSchema>;
+
+export const BoardWorkflowDefinitionSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(80),
+  description: z.string().max(300).default(""),
+  isDefault: z.boolean().default(false),
+  steps: z.array(BoardWorkflowStepSchema).min(3).max(30),
+});
+export type BoardWorkflowDefinition = z.infer<typeof BoardWorkflowDefinitionSchema>;
+
 export const BoardWorkflowSchema = z.object({
   name: z.string().trim().min(1).max(80).default("默认工作流"),
   description: z.string().max(300).default(""),
   statuses: z.array(BoardStatusConfigSchema).min(3).max(40),
   steps: z.array(BoardWorkflowStepSchema).min(3).max(30),
+  activeWorkflowId: z.string().trim().min(1).max(64).optional(),
+  workflows: z.array(BoardWorkflowDefinitionSchema).max(20).optional(),
+  labelsCatalog: z.array(BoardLabelConfigSchema).max(100).optional(),
+  properties: z.array(BoardPropertyDefSchema).max(30).optional(),
+  quickActions: z.array(BoardQuickActionSchema).max(30).optional(),
 });
 export type BoardWorkflow = z.infer<typeof BoardWorkflowSchema>;
 
@@ -143,17 +219,37 @@ export const DEFAULT_BOARD_STATUSES: readonly BoardStatusConfig[] = [
   },
 ];
 
-export const DEFAULT_BOARD_WORKFLOW: BoardWorkflow = {
+const DEFAULT_WORKFLOW_STEPS: readonly BoardWorkflowStep[] = DEFAULT_BOARD_STATUSES.map((s) => ({
+  statusKey: s.key,
+  handler: { type: "none" as const },
+  instructions: "",
+  nextStatusKey: null,
+  backStatusKey: null,
+}));
+
+export const DEFAULT_BOARD_WORKFLOW_DEF: BoardWorkflowDefinition = {
+  id: "default",
   name: "默认工作流",
   description: "标准 7 列看板流程，支持随时自定义列顺序与每列自动交接 Bot。",
+  isDefault: true,
+  steps: DEFAULT_WORKFLOW_STEPS.map((s) => ({ ...s, handler: { ...s.handler } })),
+};
+
+export const DEFAULT_BOARD_WORKFLOW: BoardWorkflow = {
+  name: DEFAULT_BOARD_WORKFLOW_DEF.name,
+  description: DEFAULT_BOARD_WORKFLOW_DEF.description,
   statuses: DEFAULT_BOARD_STATUSES.map((s) => ({ ...s })),
-  steps: DEFAULT_BOARD_STATUSES.map((s) => ({
-    statusKey: s.key,
-    handler: { type: "none" as const },
-    instructions: "",
-    nextStatusKey: null,
-    backStatusKey: null,
-  })),
+  steps: DEFAULT_WORKFLOW_STEPS.map((s) => ({ ...s, handler: { ...s.handler } })),
+  activeWorkflowId: "default",
+  workflows: [
+    {
+      ...DEFAULT_BOARD_WORKFLOW_DEF,
+      steps: DEFAULT_WORKFLOW_STEPS.map((s) => ({ ...s, handler: { ...s.handler } })),
+    },
+  ],
+  labelsCatalog: [],
+  properties: [],
+  quickActions: [],
 };
 
 export const WORKFLOW_FIXED_STATUSES = new Set<string>([
@@ -166,7 +262,7 @@ export const WORKFLOW_FIXED_STATUSES = new Set<string>([
 
 export function statusAcceptsWorkflowHandoff(
   statusKey: string,
-  workflow?: BoardWorkflow | null,
+  workflow?: { statuses: readonly BoardStatusConfig[] } | null,
 ): boolean {
   if (statusKey === "backlog" || statusKey === "blocked" || statusKey === "done" || statusKey === "closed") {
     return false;
@@ -178,46 +274,23 @@ export function statusAcceptsWorkflowHandoff(
   return true;
 }
 
-/** Ensures built-in statuses exist, deduplicates keys, and preserves valid anchor ordering. */
-export function normalizeBoardWorkflow(raw: unknown): BoardWorkflow {
-  const parsed = BoardWorkflowSchema.safeParse(raw);
-  if (!parsed.success) {
-    return {
-      ...DEFAULT_BOARD_WORKFLOW,
-      statuses: DEFAULT_BOARD_WORKFLOW.statuses.map((s) => ({ ...s })),
-      steps: DEFAULT_BOARD_WORKFLOW.steps.map((s) => ({ ...s, handler: { ...s.handler } })),
-    };
-  }
-  const input = parsed.data;
-  const statusMap = new Map<string, BoardStatusConfig>();
-  for (const s of input.statuses) {
-    if (!statusMap.has(s.key)) {
-      statusMap.set(s.key, { ...s });
-    }
-  }
-  for (const builtin of DEFAULT_BOARD_STATUSES) {
-    const existing = statusMap.get(builtin.key);
-    if (!existing) {
-      statusMap.set(builtin.key, { ...builtin });
-    } else {
-      statusMap.set(builtin.key, {
-        ...existing,
-        category: builtin.category,
-        isSystem: true,
-      });
-    }
-  }
-  const statuses = Array.from(statusMap.values());
-
+export function normalizeWorkflowSteps(
+  rawSteps: readonly BoardWorkflowStep[],
+  statuses: readonly BoardStatusConfig[],
+): BoardWorkflowStep[] {
+  const statusMap = new Map(statuses.map((s) => [s.key, s]));
   const stepMap = new Map<string, BoardWorkflowStep>();
   const middleOrder: string[] = [];
   let includeBacklog = false;
   let includeBlocked = false;
-  for (const step of input.steps) {
+  for (const step of rawSteps) {
     if (!statusMap.has(step.statusKey) || stepMap.has(step.statusKey)) continue;
     stepMap.set(step.statusKey, {
       statusKey: step.statusKey,
-      handler: step.handler.type === "bot" ? { type: "bot", botId: step.handler.botId } : { type: "none" },
+      handler:
+        step.handler.type === "bot"
+          ? { type: "bot", botId: step.handler.botId }
+          : { type: "none" },
       instructions: step.instructions ?? "",
       nextStatusKey: step.nextStatusKey ?? null,
       backStatusKey: step.backStatusKey ?? null,
@@ -245,29 +318,137 @@ export function normalizeBoardWorkflow(raw: unknown): BoardWorkflow {
     "closed",
   ];
   const validStepSet = new Set(orderedKeys);
-  const steps = orderedKeys.map((key) => {
+  return orderedKeys.map((key) => {
     const step = makeStep(key);
-    const accepts = statusAcceptsWorkflowHandoff(key, { ...input, statuses, steps: [] });
+    const accepts = statusAcceptsWorkflowHandoff(key, { statuses });
     return {
       statusKey: key,
       handler: accepts ? step.handler : ({ type: "none" } as const),
       instructions: accepts ? step.instructions : "",
       nextStatusKey:
-        accepts && step.nextStatusKey && validStepSet.has(step.nextStatusKey) && step.nextStatusKey !== key
+        accepts &&
+        step.nextStatusKey &&
+        validStepSet.has(step.nextStatusKey) &&
+        step.nextStatusKey !== key
           ? step.nextStatusKey
           : null,
       backStatusKey:
-        accepts && step.backStatusKey && validStepSet.has(step.backStatusKey) && step.backStatusKey !== key
+        accepts &&
+        step.backStatusKey &&
+        validStepSet.has(step.backStatusKey) &&
+        step.backStatusKey !== key
           ? step.backStatusKey
           : null,
     };
   });
+}
+
+/** Ensures built-in statuses exist, deduplicates workflows/keys, and syncs top-level active steps. */
+export function normalizeBoardWorkflow(raw: unknown): BoardWorkflow {
+  const parsed = BoardWorkflowSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ...DEFAULT_BOARD_WORKFLOW,
+      statuses: DEFAULT_BOARD_STATUSES.map((s) => ({ ...s })),
+      steps: DEFAULT_WORKFLOW_STEPS.map((s) => ({ ...s, handler: { ...s.handler } })),
+      activeWorkflowId: "default",
+      workflows: [
+        {
+          ...DEFAULT_BOARD_WORKFLOW_DEF,
+          steps: DEFAULT_WORKFLOW_STEPS.map((s) => ({ ...s, handler: { ...s.handler } })),
+        },
+      ],
+    };
+  }
+  const input = parsed.data;
+  const statusMap = new Map<string, BoardStatusConfig>();
+  for (const s of input.statuses) {
+    if (!statusMap.has(s.key)) {
+      statusMap.set(s.key, { ...s });
+    }
+  }
+  for (const builtin of DEFAULT_BOARD_STATUSES) {
+    const existing = statusMap.get(builtin.key);
+    if (!existing) {
+      statusMap.set(builtin.key, { ...builtin });
+    } else {
+      statusMap.set(builtin.key, {
+        ...existing,
+        category: builtin.category,
+        isSystem: true,
+      });
+    }
+  }
+  const statuses = Array.from(statusMap.values());
+
+  const workflowMap = new Map<string, BoardWorkflowDefinition>();
+  if (input.workflows && input.workflows.length > 0) {
+    for (const wf of input.workflows) {
+      if (workflowMap.has(wf.id)) continue;
+      workflowMap.set(wf.id, {
+        id: wf.id,
+        name: wf.name.trim() || "未命名工作流",
+        description: wf.description ?? "",
+        isDefault: wf.id === "default" || wf.isDefault,
+        steps: normalizeWorkflowSteps(wf.steps, statuses),
+      });
+    }
+  } else {
+    // Legacy single-workflow upgrade: preserve customized workflow alongside the built-in default.
+    const legacySteps = normalizeWorkflowSteps(input.steps, statuses);
+    const isLegacyCustom =
+      input.name !== DEFAULT_BOARD_WORKFLOW_DEF.name ||
+      legacySteps.some((s) => s.handler.type === "bot") ||
+      legacySteps.map((s) => s.statusKey).join(",") !==
+        DEFAULT_WORKFLOW_STEPS.map((s) => s.statusKey).join(",");
+    workflowMap.set("default", {
+      ...DEFAULT_BOARD_WORKFLOW_DEF,
+      steps: isLegacyCustom
+        ? normalizeWorkflowSteps(DEFAULT_WORKFLOW_STEPS, statuses)
+        : legacySteps,
+    });
+    if (isLegacyCustom) {
+      workflowMap.set("custom-1", {
+        id: "custom-1",
+        name: input.name || "自定义工作流",
+        description: input.description ?? "",
+        isDefault: false,
+        steps: legacySteps,
+      });
+    }
+  }
+
+  if (!workflowMap.has("default")) {
+    workflowMap.set("default", {
+      ...DEFAULT_BOARD_WORKFLOW_DEF,
+      steps: normalizeWorkflowSteps(DEFAULT_WORKFLOW_STEPS, statuses),
+    });
+  }
+
+  // Put default first, then custom workflows in saved order.
+  const defaultDef = workflowMap.get("default")!;
+  const workflows: BoardWorkflowDefinition[] = [
+    { ...defaultDef, isDefault: true },
+    ...Array.from(workflowMap.values())
+      .filter((w) => w.id !== "default")
+      .map((w) => ({ ...w, isDefault: false })),
+  ];
+
+  const requestedActive = input.activeWorkflowId;
+  const active =
+    (requestedActive ? workflows.find((w) => w.id === requestedActive) : undefined) ??
+    (!input.workflows?.length && workflows.length > 1 ? workflows[1]! : workflows[0]!);
 
   return {
-    name: input.name || DEFAULT_BOARD_WORKFLOW.name,
-    description: input.description ?? "",
+    name: active.name,
+    description: active.description,
     statuses,
-    steps,
+    steps: active.steps,
+    activeWorkflowId: active.id,
+    workflows,
+    labelsCatalog: input.labelsCatalog ?? [],
+    properties: input.properties ?? [],
+    quickActions: input.quickActions ?? [],
   };
 }
 
@@ -672,6 +853,7 @@ export const TicketSchema = z.object({
   position: z.number().default(0),
   dueDate: z.string().nullable().default(null),
   labels: z.array(z.string()).default([]),
+  customProperties: TicketCustomPropertiesSchema.default({}),
   parentTicketId: Id.nullable().default(null),
   threadId: Id.nullable().default(null),
   assigneeBotId: Id.nullable(),
@@ -721,6 +903,7 @@ export const CreateTicketInput = z.object({
   position: z.number().optional(),
   dueDate: z.string().nullable().optional(),
   labels: z.array(TicketLabelSchema).max(20).optional(),
+  customProperties: TicketCustomPropertiesSchema.optional(),
   parentTicketId: Id.nullable().optional(),
   assigneeBotId: Id.nullable().optional(),
 });
@@ -736,6 +919,7 @@ export const UpdateTicketInput = z.object({
   position: z.number().optional(),
   dueDate: z.string().nullable().optional(),
   labels: z.array(TicketLabelSchema).max(20).optional(),
+  customProperties: TicketCustomPropertiesSchema.optional(),
   parentTicketId: Id.nullable().optional(),
   assigneeBotId: Id.nullable().optional(),
 });

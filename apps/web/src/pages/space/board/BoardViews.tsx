@@ -53,6 +53,7 @@ export type TicketPatch = {
   assigneeBotId?: string | null;
   dueDate?: string | null;
   labels?: string[];
+  customProperties?: Record<string, string | number | boolean | null>;
   parentTicketId?: string | null;
   position?: number;
 };

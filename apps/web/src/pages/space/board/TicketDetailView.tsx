@@ -1,5 +1,6 @@
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type {
+  BoardQuickAction,
   Bot,
   MessageBlock,
   Ticket,
@@ -21,10 +22,12 @@ import {
   AlertDialogTitle,
   Button,
   Input,
+  OptionSelect,
   Popover,
   PopoverContent,
   PopoverTrigger,
   Spinner,
+  Switch,
   Textarea,
   toast,
 } from "@rakazo/ui-web";
@@ -217,8 +220,33 @@ export function TicketDetailView({
     () => allTickets.filter((t) => t.parentTicketId === ticket.id),
     [allTickets, ticket.id],
   );
-  const { isCompleted } = useBoardWorkflow();
+  const { isCompleted, labelsCatalog, properties, quickActions } = useBoardWorkflow();
   const subDoneCount = subIssues.filter((t) => isCompleted(t.status)).length;
+
+  const handleQuickAction = async (action: BoardQuickAction) => {
+    const prompt = action.prompt
+      .replaceAll("{{ref}}", ticket.ref)
+      .replaceAll("{{title}}", ticket.title);
+    setRunningAction(true);
+    try {
+      if (action.setStatus && action.setStatus !== ticket.status) {
+        onUpdateTicket({ id: ticket.id, status: action.setStatus });
+      }
+      const targetBotId = action.targetBotId ?? ticket.assigneeBotId;
+      if (targetBotId) {
+        await rpc.tickets.run({ id: ticket.id, botId: targetBotId, prompt });
+        toast.success(`已触发快捷操作「${action.name}」`);
+      } else {
+        await rpc.tickets.comment({ ticketId: ticket.id, body: prompt, triggerMode: "auto" });
+        toast.success(`已发送「${action.name}」`);
+      }
+      refreshDetail();
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setRunningAction(false);
+    }
+  };
 
   const timeline = useMemo<TimelineItem[]>(() => {
     const items: TimelineItem[] = [
@@ -911,6 +939,23 @@ export function TicketDetailView({
             className="shrink-0 border-t bg-background/95 px-4 py-3 backdrop-blur"
           >
             <div className={`mx-auto w-full ${mode === "page" ? "max-w-4xl" : ""}`}>
+              {quickActions.length > 0 ? (
+                <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                  {quickActions.map((action) => (
+                    <button
+                      key={action.id}
+                      type="button"
+                      disabled={runningAction}
+                      title={action.description || action.prompt}
+                      onClick={() => void handleQuickAction(action)}
+                      className="inline-flex h-6 items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                    >
+                      <Zap className="size-3 text-[var(--mc-brand)]" />
+                      <span>{action.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <div className="rounded-lg border bg-background p-2 focus-within:border-foreground/30">
                 <Textarea
                   value={commentBody}
@@ -1098,7 +1143,135 @@ export function TicketDetailView({
                       className="h-7 text-[12px]"
                     />
                   </form>
+                  {labelsCatalog.some(
+                    (c) =>
+                      !(ticket.labels ?? []).some(
+                        (l) => l.trim().toLowerCase() === c.name.trim().toLowerCase(),
+                      ),
+                  ) ? (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {labelsCatalog
+                        .filter(
+                          (c) =>
+                            !(ticket.labels ?? []).some(
+                              (l) => l.trim().toLowerCase() === c.name.trim().toLowerCase(),
+                            ),
+                        )
+                        .slice(0, 8)
+                        .map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateTicket({
+                                id: ticket.id,
+                                labels: [...(ticket.labels ?? []), c.name],
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-dashed border-border/80 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                          >
+                            <span
+                              className="size-1.5 rounded-full"
+                              style={{ backgroundColor: c.color }}
+                            />
+                            <span>{c.name}</span>
+                          </button>
+                        ))}
+                    </div>
+                  ) : null}
                 </div>
+
+                {/* Custom Properties defined in Settings -> 任务与工作流 -> 属性 */}
+                {properties.length > 0 ? (
+                  <div className="space-y-2 border-t pt-3">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      自定义属性
+                    </div>
+                    <div className="space-y-2">
+                      {properties.map((prop) => {
+                        const rawVal = ticket.customProperties?.[prop.key] ?? null;
+                        const updateProp = (nextVal: string | number | boolean | null) =>
+                          onUpdateTicket({
+                            id: ticket.id,
+                            customProperties: {
+                              ...(ticket.customProperties ?? {}),
+                              [prop.key]: nextVal,
+                            },
+                          });
+                        return (
+                          <div
+                            key={prop.id}
+                            className="grid grid-cols-[84px_1fr] items-center gap-2"
+                          >
+                            <span
+                              className="truncate text-[12px] text-muted-foreground"
+                              title={prop.description || prop.name}
+                            >
+                              {prop.name}
+                            </span>
+                            {prop.type === "checkbox" ? (
+                              <div className="flex items-center">
+                                <Switch
+                                  checked={Boolean(rawVal)}
+                                  onCheckedChange={(checked) => updateProp(checked)}
+                                  aria-label={prop.name}
+                                />
+                              </div>
+                            ) : prop.type === "select" ? (
+                              <OptionSelect
+                                size="sm"
+                                aria-label={prop.name}
+                                value={typeof rawVal === "string" && rawVal ? rawVal : "__empty__"}
+                                options={[
+                                  { value: "__empty__", label: "未设置" },
+                                  ...prop.options.map((opt) => ({
+                                    value: opt.label,
+                                    label: opt.label,
+                                  })),
+                                ]}
+                                onValueChange={(v) => updateProp(v === "__empty__" ? null : v)}
+                              />
+                            ) : prop.type === "date" ? (
+                              <Input
+                                type="date"
+                                value={typeof rawVal === "string" ? rawVal : ""}
+                                onChange={(e) => updateProp(e.target.value || null)}
+                                className="h-7 text-[12px]"
+                              />
+                            ) : prop.type === "number" ? (
+                              <Input
+                                type="number"
+                                defaultValue={
+                                  typeof rawVal === "number"
+                                    ? String(rawVal)
+                                    : typeof rawVal === "string"
+                                      ? rawVal
+                                      : ""
+                                }
+                                key={`${ticket.id}-${prop.key}-${String(rawVal ?? "")}`}
+                                onBlur={(e) => {
+                                  const v = e.target.value.trim();
+                                  updateProp(v === "" ? null : Number(v));
+                                }}
+                                placeholder="输入数字..."
+                                className="h-7 text-[12px]"
+                              />
+                            ) : (
+                              <Input
+                                type={prop.type === "url" ? "url" : "text"}
+                                defaultValue={typeof rawVal === "string" ? rawVal : ""}
+                                key={`${ticket.id}-${prop.key}-${String(rawVal ?? "")}`}
+                                onBlur={(e) => updateProp(e.target.value.trim() || null)}
+                                placeholder={prop.type === "url" ? "https://..." : "未设置"}
+                                className="h-7 text-[12px]"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               {/* Execution Log Section (Multica ExecutionLogSection) */}

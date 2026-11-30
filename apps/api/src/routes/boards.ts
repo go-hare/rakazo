@@ -211,12 +211,13 @@ export function boardsRoutes(ctx: RouterContext) {
         const board = await resolveSpaceBoard(deps.prisma, context.actor.spaceId, input.boardId);
         const normalized = normalizeBoardWorkflow(input.workflow);
 
-        // Verify referenced handler bots belong to the acting user in this space and are active.
+        // Verify referenced handler bots across all workflows belong to the acting user and are active.
+        const allSteps = normalized.workflows?.length
+          ? normalized.workflows.flatMap((w) => w.steps)
+          : normalized.steps;
         const handlerBotIds = Array.from(
           new Set(
-            normalized.steps.flatMap((step) =>
-              step.handler.type === "bot" ? [step.handler.botId] : [],
-            ),
+            allSteps.flatMap((step) => (step.handler.type === "bot" ? [step.handler.botId] : [])),
           ),
         );
         for (const botId of handlerBotIds) {

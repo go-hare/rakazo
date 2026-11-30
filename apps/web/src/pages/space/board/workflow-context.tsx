@@ -1,4 +1,11 @@
-import type { BoardStatusConfig, BoardWorkflow, BoardWorkflowStep } from "@rakazo/contracts";
+import type {
+  BoardLabelConfig,
+  BoardPropertyDef,
+  BoardQuickAction,
+  BoardStatusConfig,
+  BoardWorkflow,
+  BoardWorkflowStep,
+} from "@rakazo/contracts";
 import {
   DEFAULT_BOARD_STATUSES,
   DEFAULT_BOARD_WORKFLOW,
@@ -14,6 +21,10 @@ export interface BoardWorkflowContextValue {
   columnKeys: readonly string[];
   statusByKey: ReadonlyMap<string, BoardStatusConfig>;
   stepByKey: ReadonlyMap<string, BoardWorkflowStep>;
+  labelsCatalog: readonly BoardLabelConfig[];
+  labelColor: (name: string) => string | null;
+  properties: readonly BoardPropertyDef[];
+  quickActions: readonly BoardQuickAction[];
   statusLabel: (statusKey: string) => string;
   statusMeta: (statusKey: string) => BoardStatusConfig;
   isCompleted: (statusKey: string) => boolean;
@@ -89,12 +100,23 @@ export function useBoardWorkflow(): BoardWorkflowContextValue {
       return step?.handler.type === "bot" ? step.handler.botId : null;
     };
 
+    const labelsCatalog = workflow.labelsCatalog ?? [];
+    const labelColorMap = new Map(
+      labelsCatalog.map((l) => [l.name.trim().toLowerCase(), l.color]),
+    );
+    const labelColor = (name: string): string | null =>
+      labelColorMap.get(name.trim().toLowerCase()) ?? null;
+
     return {
       workflow,
       steps: workflow.steps,
       columnKeys,
       statusByKey,
       stepByKey,
+      labelsCatalog,
+      labelColor,
+      properties: workflow.properties ?? [],
+      quickActions: workflow.quickActions ?? [],
       statusLabel,
       statusMeta,
       isCompleted,

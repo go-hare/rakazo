@@ -9,13 +9,16 @@ import {
   Gauge,
   KeyRound,
   Layers,
+  ListPlus,
   MessageCircle,
   Monitor,
   Settings,
   ShieldCheck,
+  Tags,
   Volume2,
   Wallet,
   Workflow,
+  Zap,
 } from "lucide-react";
 import type { ComponentType } from "react";
 import type { SettingsSection } from "../shell/shell-overlay-url";
@@ -24,6 +27,8 @@ export type SettingsNavItem = {
   id: SettingsSection;
   label: string;
   icon: ComponentType<{ className?: string; strokeWidth?: number }>;
+  /** Optional sidebar group heading (e.g. "任务与工作流"). */
+  group?: string;
   /** One line under the page title, only where the name alone does not say what the page is for. */
   description?: string;
 };
@@ -42,12 +47,6 @@ export function useSettingsNavItems(available: {
     // Ordered by how many people need each page: the essentials, then optional features, then
     // the account's usage and admin pages.
     { id: "general", label: t`General`, icon: Settings },
-    {
-      id: "workflows",
-      label: "工作流",
-      icon: Workflow,
-      description: "自定义看板状态列顺序，以及工单进入每列时的自动交接 Bot 与阶段指令。",
-    },
     { id: "models", label: t`Models`, icon: Cpu, description: t`Which LLMs your bots use.` },
     {
       id: "confirmations",
@@ -96,18 +95,47 @@ export function useSettingsNavItems(available: {
     ...(available.computer
       ? [{ id: "computer" as const, label: t`Computers`, icon: Monitor }]
       : []),
-    ...(available.labs ? [{ id: "labs" as const, label: t`Labs`, icon: FlaskConical }] : []),
-    { id: "usage", label: t`Usage`, icon: Gauge },
-    ...(available.billing ? [{ id: "billing" as const, label: t`Billing`, icon: CreditCard }] : []),
+    {
+      id: "workflows",
+      group: "任务与工作流",
+      label: "工作流",
+      icon: Workflow,
+      description: "管理多套看板工作流、自定义状态列顺序及每列自动交接 Bot。",
+    },
+    {
+      id: "labels",
+      group: "任务与工作流",
+      label: "标签",
+      icon: Tags,
+      description: "管理空间工单的配色标签库，看板卡片与工单详情同步展示。",
+    },
+    {
+      id: "properties",
+      group: "任务与工作流",
+      label: "属性",
+      icon: ListPlus,
+      description: "为工单扩展自定义属性字段（文本、数字、单选、日期、开关、链接）。",
+    },
+    {
+      id: "quick-actions",
+      group: "任务与工作流",
+      label: "快捷操作",
+      icon: Zap,
+      description: "把常用请求存成工单详情页的一键操作按钮，点击即发给 Bot 执行。",
+    },
+    ...(available.labs ? [{ id: "labs" as const, group: "工作区与账户", label: t`Labs`, icon: FlaskConical }] : []),
+    { id: "usage", group: "工作区与账户", label: t`Usage`, icon: Gauge },
+    ...(available.billing ? [{ id: "billing" as const, group: "工作区与账户", label: t`Billing`, icon: CreditCard }] : []),
     {
       id: "spaces",
+      group: "工作区与账户",
       label: t`Spaces`,
       icon: Layers,
       description: t`Spaces keep work apart. Bots, chats, memory and computers never cross between them.`,
     },
-    { id: "organization", label: t`Organization`, icon: Building2 },
+    { id: "organization", group: "工作区与账户", label: t`Organization`, icon: Building2 },
     ...(available.updates
-      ? [{ id: "updates" as const, label: t`Updates`, icon: CloudDownload }]
+      ? [{ id: "updates" as const, group: "工作区与账户", label: t`Updates`, icon: CloudDownload }]
       : []),
   ];
 }

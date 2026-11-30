@@ -9,6 +9,7 @@ import type {
 import {
   normalizeBoardWorkflow,
   parseTicketRef,
+  TicketCustomPropertiesSchema,
   TicketPermissionModeSchema,
   TicketPrioritySchema,
   TicketStatusSchema,
@@ -108,6 +109,12 @@ function coerceTicketPermissionMode(
   return parsed.success ? parsed.data : null;
 }
 
+function coerceTicketCustomProperties(value: unknown) {
+  if (!value || typeof value !== "object") return {};
+  const parsed = TicketCustomPropertiesSchema.safeParse(value);
+  return parsed.success ? parsed.data : {};
+}
+
 export type TicketDtoExtras = {
   subIssueCount?: number;
   subIssueDoneCount?: number;
@@ -134,6 +141,9 @@ export function toTicketDto(
     position: row.position ?? 0,
     dueDate: row.dueDate ? row.dueDate.toISOString() : null,
     labels: Array.isArray(row.labels) ? row.labels : [],
+    customProperties: coerceTicketCustomProperties(
+      (row as { customProperties?: unknown }).customProperties,
+    ),
     parentTicketId: row.parentTicketId ?? null,
     threadId: row.threadId ?? null,
     assigneeBotId: row.assigneeBotId,

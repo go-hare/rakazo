@@ -304,9 +304,14 @@ export function LabelChip({
   label: string;
   onRemove?: () => void;
 }) {
+  const { labelColor } = useBoardWorkflow();
+  const color = labelColor(label);
   return (
     <span className="inline-flex max-w-[120px] items-center gap-1 rounded-[4px] border border-border/70 bg-muted/60 px-1.5 py-0.5 text-[11px] leading-tight font-medium text-foreground/85">
-      <span className="size-1.5 shrink-0 rounded-full bg-[var(--mc-brand)]/75" />
+      <span
+        className="size-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: color ?? "color-mix(in oklab, var(--mc-brand) 75%, transparent)" }}
+      />
       <span className="truncate">{label}</span>
       {onRemove ? (
         <button

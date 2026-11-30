@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from "@rakazo/ui-web";
 import { ChevronLeft, ChevronRight, XIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { PlanUsage } from "../../components/billing/PlanUsage";
 import { CloudComputerSizes } from "../../components/computers/CloudComputerSizes";
 import { ComputerDeviceSettings } from "../../components/computers/ComputerDeviceSettings";
@@ -41,6 +41,11 @@ import { PaymentWalletSettingsPanel } from "./PaymentWalletSettingsPanel";
 import { SpaceSettingsPanel } from "./SpaceSettingsPanel";
 import { SpacesSettingsPanel } from "./SpacesSettingsPanel";
 import { useSettingsNavItems } from "./settings-nav";
+import {
+  BoardLabelsSettingsPanel,
+  BoardPropertiesSettingsPanel,
+  BoardQuickActionsSettingsPanel,
+} from "./BoardCatalogSettingsPanels";
 import { UsageSettingsPanel } from "./UsageSettingsPanel";
 import { VoiceSettingsOverlay } from "./VoiceSettingsOverlay";
 import { WorkflowSettingsPanel } from "./WorkflowSettingsPanel";
@@ -297,27 +302,35 @@ export function SettingsOverlay({
               aria-label={t`Settings`}
               className="flex min-w-0 flex-1 flex-row gap-1 overflow-x-auto py-3 md:w-[200px] md:shrink-0 md:flex-none md:flex-col md:overflow-y-auto md:border-e md:border-border md:bg-sidebar md:px-3 md:py-4"
             >
-              {navItems.map((item) => {
+              {navItems.map((item, idx) => {
                 const Icon = item.icon;
                 // A space's page is reached from Spaces, so Spaces stays marked.
                 const active = item.id === (section === "space" ? "spaces" : section);
+                const prevGroup = idx > 0 ? navItems[idx - 1]?.group : undefined;
+                const showGroupHeader = Boolean(item.group && item.group !== prevGroup);
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`settings-nav-${item.id}`}
-                    aria-current={active ? "page" : undefined}
-                    disabled={panelBusy}
-                    onClick={() => onSectionChange(item.id)}
-                    className={`flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-start text-body transition-colors disabled:pointer-events-none disabled:opacity-50 ${
-                      active
-                        ? "bg-accent text-accent-foreground"
-                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                    }`}
-                  >
-                    <Icon className="size-4 shrink-0" strokeWidth={1.75} />
-                    <span className="whitespace-nowrap">{item.label}</span>
-                  </button>
+                  <Fragment key={item.id}>
+                    {showGroupHeader ? (
+                      <div className="mt-3 mb-1 hidden px-2.5 text-[11px] font-medium text-muted-foreground/80 md:block">
+                        {item.group}
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      data-testid={`settings-nav-${item.id}`}
+                      aria-current={active ? "page" : undefined}
+                      disabled={panelBusy}
+                      onClick={() => onSectionChange(item.id)}
+                      className={`flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-start text-body transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+                        active
+                          ? "bg-accent text-accent-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                      }`}
+                    >
+                      <Icon className="size-4 shrink-0" strokeWidth={1.75} />
+                      <span className="whitespace-nowrap">{item.label}</span>
+                    </button>
+                  </Fragment>
                 );
               })}
             </nav>
@@ -389,7 +402,12 @@ export function SettingsOverlay({
                 {/* Memory scrolls its own body and applies the same width there; Usage's table needs the room. */}
                 <div
                   className={
-                    section === "memory" || section === "usage" || section === "workflows"
+                    section === "memory" ||
+                    section === "usage" ||
+                    section === "workflows" ||
+                    section === "labels" ||
+                    section === "properties" ||
+                    section === "quick-actions"
                       ? "contents"
                       : SETTINGS_CONTENT_WIDTH
                   }
@@ -436,6 +454,9 @@ export function SettingsOverlay({
                     />
                   ) : null}
                   {section === "workflows" ? <WorkflowSettingsPanel /> : null}
+                  {section === "labels" ? <BoardLabelsSettingsPanel /> : null}
+                  {section === "properties" ? <BoardPropertiesSettingsPanel /> : null}
+                  {section === "quick-actions" ? <BoardQuickActionsSettingsPanel /> : null}
                   {section === "confirmations" ? <ApprovalRulesSettings scope="account" /> : null}
                   {section === "vault" ? <VaultSettings scope="account" /> : null}
                   {section === "messaging" && messagingEnabled ? <MessagingSettingsPanel /> : null}

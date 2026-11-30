@@ -2950,9 +2950,10 @@ model Ticket {
   priority        String?
   permissionMode  String?
   position        Float     @default(0)
-  dueDate         DateTime?
-  labels          String[]  @default([])
-  parentTicketId  String?
+  dueDate          DateTime?
+  labels           String[]  @default([])
+  customProperties Json?
+  parentTicketId   String?
   parent          Ticket?   @relation("TicketSubIssues", fields: [parentTicketId], references: [id], onDelete: SetNull)
   children        Ticket[]  @relation("TicketSubIssues")
   threadId        String?   @unique
