@@ -1,6 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot } from "@rakazo/contracts";
-import { Button, Field, FieldLabel, Input } from "@rakazo/ui-web";
+import { Button, Field, FieldLabel, Input, OptionSelect } from "@rakazo/ui-web";
 import { queryOptions } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useState } from "react";
 import type {
@@ -34,8 +34,12 @@ const FALLBACK_AGENTS = [
   "devin",
 ] as const;
 
-const SELECT_CLASS =
-  "h-8 rounded-md border border-input bg-background px-2 text-body-sm text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
+const PERMISSION_OPTIONS: ReadonlyArray<{ value: DaemonPermissionMode; label: string }> = [
+  { value: "default", label: "每次询问" },
+  { value: "acceptEdits", label: "自动编辑" },
+  { value: "bypassPermissions", label: "全自动免审批" },
+  { value: "plan", label: "只读计划" },
+];
 
 export function userDevicesQuery(userId: string | null) {
   return queryOptions({
@@ -88,6 +92,10 @@ export function ComputerDeviceSettings() {
   const [machines, setMachines] = useState<DaemonMachine[]>([]);
   const [pins, setPins] = useState<Record<string, DaemonPin>>({});
   const [selectedMachines, setSelectedMachines] = useState<Record<string, string>>({});
+  const [selectedAgents, setSelectedAgents] = useState<Record<string, string>>({});
+  const [selectedPermissions, setSelectedPermissions] = useState<
+    Record<string, DaemonPermissionMode>
+  >({});
   const [bots, setBots] = useState<Bot[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +130,9 @@ export function ComputerDeviceSettings() {
     setError(null);
     try {
       await pinDaemonMachine(botId, machineId, directory, agent, permission);
+      setSelectedMachines(({ [botId]: _, ...rest }) => rest);
+      setSelectedAgents(({ [botId]: _, ...rest }) => rest);
+      setSelectedPermissions(({ [botId]: _, ...rest }) => rest);
     } catch {
       setError(t`Could not change`);
     } finally {
@@ -196,7 +207,12 @@ export function ComputerDeviceSettings() {
           pin?.machineId && machines.some((m) => m.id === pin.machineId),
         );
         const defaultMachineId = pinnedMachineExists ? (pin?.machineId ?? "") : "";
-        const activeMachineId = selectedMachines[bot.id] ?? defaultMachineId;
+        const draftMachineId = selectedMachines[bot.id];
+        const activeMachineId =
+          draftMachineId !== undefined &&
+          (draftMachineId === "" || machines.some((m) => m.id === draftMachineId))
+            ? draftMachineId
+            : defaultMachineId;
         const activeMachine = machines.find((m) => m.id === activeMachineId);
         const agentOptions = agentOptionsFor(activeMachine, pin?.agent);
         const defaultAgent =
@@ -204,6 +220,21 @@ export function ComputerDeviceSettings() {
           (agentOptions.some((o) => o.id === "claude")
             ? "claude"
             : (agentOptions[0]?.id ?? "claude"));
+        const draftAgent = selectedAgents[bot.id];
+        const activeAgent =
+          draftAgent !== undefined && agentOptions.some((o) => o.id === draftAgent)
+            ? draftAgent
+            : defaultAgent;
+        const activePermission: DaemonPermissionMode =
+          selectedPermissions[bot.id] ?? pin?.permission ?? "default";
+        const machineOptions = [
+          { value: "", label: t`Server` },
+          ...machines.map((machine) => ({ value: machine.id, label: machine.name })),
+        ];
+        const agentSelectOptions = agentOptions.map((option) => ({
+          value: option.id,
+          label: option.label,
+        }));
         return (
           <SettingsRow
             key={bot.id}
@@ -216,59 +247,43 @@ export function ComputerDeviceSettings() {
                   const data = new FormData(event.currentTarget);
                   void save(
                     bot.id,
-                    String(data.get("machine") ?? ""),
+                    activeMachineId,
                     String(data.get("cwd") ?? ""),
-                    String(data.get("agent") ?? defaultAgent),
-                    (String(data.get("permission") ?? pin?.permission ?? "default") ||
-                      "default") as DaemonPermissionMode,
+                    activeAgent,
+                    activePermission,
                   );
                 }}
               >
-                <select
-                  key={`${defaultMachineId}:${machines.map((m) => m.id).join(",")}`}
-                  className={`${SELECT_CLASS} max-w-full min-w-28 shrink-0`}
-                  name="machine"
+                <OptionSelect
+                  className="w-fit min-w-28 max-w-full shrink-0"
                   aria-label={t`${bot.name} runs on`}
-                  defaultValue={defaultMachineId}
-                  onChange={(event) =>
-                    setSelectedMachines((prev) => ({ ...prev, [bot.id]: event.target.value }))
+                  value={activeMachineId}
+                  options={machineOptions}
+                  onValueChange={(value) =>
+                    setSelectedMachines((prev) => ({ ...prev, [bot.id]: value }))
                   }
                   disabled={pending}
-                >
-                  <option value="">{t`Server`}</option>
-                  {machines.map((machine) => (
-                    <option key={machine.id} value={machine.id}>
-                      {machine.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  key={`${activeMachineId}:${agentOptions.map((o) => o.id).join(",")}`}
-                  className={`${SELECT_CLASS} max-w-full min-w-24 shrink-0`}
-                  name="agent"
+                />
+                <OptionSelect
+                  className="w-fit min-w-24 max-w-full shrink-0"
                   aria-label={t`${bot.name} agent`}
-                  defaultValue={defaultAgent}
+                  value={activeAgent}
+                  options={agentSelectOptions}
+                  onValueChange={(value) =>
+                    setSelectedAgents((prev) => ({ ...prev, [bot.id]: value }))
+                  }
                   disabled={pending}
-                >
-                  {agentOptions.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  key={`${bot.id}:${pin?.permission ?? "default"}`}
-                  className={`${SELECT_CLASS} max-w-full min-w-28 shrink-0`}
-                  name="permission"
+                />
+                <OptionSelect<DaemonPermissionMode>
+                  className="w-fit min-w-28 max-w-full shrink-0"
                   aria-label={t`${bot.name} permission mode`}
-                  defaultValue={pin?.permission ?? "default"}
+                  value={activePermission}
+                  options={PERMISSION_OPTIONS}
+                  onValueChange={(value) =>
+                    setSelectedPermissions((prev) => ({ ...prev, [bot.id]: value }))
+                  }
                   disabled={pending}
-                >
-                  <option value="default">每次询问</option>
-                  <option value="acceptEdits">自动编辑</option>
-                  <option value="bypassPermissions">全自动免审批</option>
-                  <option value="plan">只读计划</option>
-                </select>
+                />
                 <Field className="min-w-0 flex-1 basis-40">
                   <FieldLabel htmlFor={`${cwdId}-${bot.id}`} className="sr-only">
                     <Trans>Directory</Trans>

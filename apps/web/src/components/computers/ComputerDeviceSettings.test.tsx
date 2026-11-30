@@ -25,8 +25,32 @@ vi.mock("@rakazo/ui-web", () => ({
     <label htmlFor={htmlFor}>{children}</label>
   ),
   Input: (props: ComponentProps<"input">) => <input {...props} />,
-  NativeSelect: (props: ComponentProps<"select">) => <select {...props} />,
-  NativeSelectOption: (props: ComponentProps<"option">) => <option {...props} />,
+  OptionSelect: ({
+    value,
+    options,
+    disabled,
+    onValueChange,
+    "aria-label": ariaLabel,
+  }: {
+    value: string | null;
+    options: ReadonlyArray<{ value: string; label: string }>;
+    disabled?: boolean;
+    onValueChange: (value: string) => void;
+    "aria-label"?: string;
+  }) => (
+    <select
+      aria-label={ariaLabel}
+      disabled={disabled}
+      value={value ?? ""}
+      onChange={(event) => onValueChange(event.target.value)}
+    >
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
 }));
 vi.mock("../../lib/daemon-machines", () => ({
   listDaemonMachines: vi.fn(),
@@ -54,6 +78,14 @@ afterEach(async () => {
 
 const laptop = { id: "m1", name: "Laptop", online: true, cwd: "" };
 
+async function changeSelect(select: HTMLSelectElement | null | undefined, value: string) {
+  if (!select) return;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 it("lists a connected daemon and does not offer the old computer command", async () => {
   vi.mocked(listDaemonMachines).mockResolvedValue({ machines: [laptop], pins: {} });
   await act(async () => root.render(<ComputerDeviceSettings />));
@@ -74,8 +106,7 @@ it("switches a pinned bot back to the server", async () => {
   >);
   vi.mocked(pinDaemonMachine).mockResolvedValue();
   await act(async () => root.render(<ComputerDeviceSettings />));
-  const select = host.querySelector("select");
-  if (select) select.value = "";
+  await changeSelect(host.querySelector("select"), "");
   await act(async () => host.querySelector("form")?.requestSubmit());
   expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "", "/work/scout", "claude", "default");
 });
@@ -90,7 +121,7 @@ it("pins a bot to a machine and directory", async () => {
   const select = host.querySelector("select");
   const input = host.querySelector("input");
   expect(select?.getAttribute("aria-label")).toBe("Scout runs on");
-  if (select) select.value = "m1";
+  await changeSelect(select, "m1");
   if (input) input.value = "/work/scout";
   await act(async () => host.querySelector("form")?.requestSubmit());
   expect(pinDaemonMachine).toHaveBeenCalledWith("bot-1", "m1", "/work/scout", "claude", "default");
@@ -118,8 +149,8 @@ it("displays discovered CLIs from a connected daemon and lets bots pin any suppo
   const selects = host.querySelectorAll("select");
   expect(selects[1]?.textContent).toContain("antigravity (1.4.12)");
   expect(selects[1]?.textContent).toContain("opencode (1.2.20)");
-  if (selects[1]) selects[1].value = "antigravity";
-  if (selects[2]) selects[2].value = "bypassPermissions";
+  await changeSelect(selects[1], "antigravity");
+  await changeSelect(selects[2], "bypassPermissions");
   await act(async () => host.querySelector("form")?.requestSubmit());
   expect(pinDaemonMachine).toHaveBeenCalledWith(
     "bot-1",
