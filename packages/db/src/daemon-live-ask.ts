@@ -298,14 +298,14 @@ export async function expireLiveDaemonAsks(
           await tx.message.update({ where: { id: message.id }, data: { blocks } });
           const run = await tx.run.findFirst({
             where: { id: ask.runId },
-            select: { botId: true },
+            select: { botId: true, status: true },
           });
           if (run) {
             const event = await appendEventInTransaction(tx, {
               spaceId: ask.spaceId,
               threadId: ask.threadId,
               botId: run.botId,
-              runId: ask.runId,
+              ...(run.status === "running" ? { runId: ask.runId } : {}),
               type: "thread.message.updated",
               payload: { messageId: message.id, role: "bot", blocks },
             });

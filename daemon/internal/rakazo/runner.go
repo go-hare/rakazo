@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,11 +22,36 @@ import (
 )
 
 const (
-	teamActionTimeout     = 45 * time.Second
-	defaultBrokerIdleTTL  = 30 * time.Minute
-	brokerReapInterval    = 5 * time.Minute
-	turnAttachmentsMaxAge = 24 * time.Hour
+	teamActionTimeout         = 45 * time.Second
+	defaultBrokerIdleTTL      = 30 * time.Minute
+	brokerReapInterval        = 5 * time.Minute
+	turnAttachmentsMaxAge     = 24 * time.Hour
+	defaultMaxConcurrentTurns = 4
 )
+
+func resolveMaxConcurrentTurns() int {
+	raw := strings.TrimSpace(os.Getenv("RAKAZO_DAEMON_MAX_CONCURRENT_TURNS"))
+	if raw == "" {
+		return defaultMaxConcurrentTurns
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return defaultMaxConcurrentTurns
+	}
+	return n
+}
+
+func isToolResultOK(msg agent.Message) bool {
+	switch strings.ToLower(strings.TrimSpace(msg.Status)) {
+	case "failed", "error", "errored", "cancelled", "canceled", "denied", "timeout":
+		return false
+	}
+	trimmed := strings.TrimSpace(msg.Output)
+	if strings.HasPrefix(trimmed, "Tool error:") || strings.HasPrefix(trimmed, "Error:") {
+		return false
+	}
+	return true
+}
 
 type sessionLockEntry struct {
 	mu   sync.Mutex
@@ -68,6 +94,7 @@ type Runner struct {
 	reports       *ReportQueue
 	warmPool      *agent.WarmSessionPool
 	brokerIdleTTL time.Duration
+	turnSlots     chan struct{} // nil means unlimited concurrency
 
 	closeOnce sync.Once
 	stopCh    chan struct{}
@@ -97,12 +124,17 @@ func NewRunnerWithReports(logger *slog.Logger, sessions *SessionStore, reports *
 	if reports == nil {
 		reports = NewReportQueue("")
 	}
+	var slots chan struct{}
+	if limit := resolveMaxConcurrentTurns(); limit > 0 {
+		slots = make(chan struct{}, limit)
+	}
 	r := &Runner{
 		logger:         logger,
 		sessions:       sessions,
 		reports:        reports,
 		warmPool:       agent.NewWarmSessionPoolFromEnv(logger),
 		brokerIdleTTL:  defaultBrokerIdleTTL,
+		turnSlots:      slots,
 		stopCh:         make(chan struct{}),
 		byTurn:         make(map[string]*activeTurn),
 		bySessionKey:   make(map[string]*activeTurn),
@@ -112,6 +144,16 @@ func NewRunnerWithReports(logger *slog.Logger, sessions *SessionStore, reports *
 	}
 	go r.brokerReaperLoop()
 	return r
+}
+
+// SetMaxConcurrentTurns configures the local concurrency semaphore (0 = unlimited).
+// Intended to be called before dispatching turns.
+func (r *Runner) SetMaxConcurrentTurns(limit int) {
+	if limit <= 0 {
+		r.turnSlots = nil
+		return
+	}
+	r.turnSlots = make(chan struct{}, limit)
 }
 
 // SetSink swaps the active WebSocket frame emitter. Setting nil detaches the
@@ -364,6 +406,17 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		cancel()
 		r.finishTurn(turn)
 	}()
+
+	// Enforce local max concurrent turns after registering so queued turns can still be cancelled cleanly.
+	if slots := r.turnSlots; slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-turnCtx.Done():
+			r.settleAndEmitDone(turn, emit, false, "Turn cancelled while waiting for execution slot")
+			return
+		}
+	}
 
 	// Verify shared working directory exists (never create worktrees or clone repos).
 	if info, err := os.Stat(frame.Cwd); err != nil || !info.IsDir() {
@@ -621,7 +674,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 				if title == "" {
 					title = "tool"
 				}
-				ok := true
+				ok := isToolResultOK(msg)
 				r.emitFrame(emit, ToolFrame{
 					Type:     "tool",
 					ThreadID: turn.threadID,

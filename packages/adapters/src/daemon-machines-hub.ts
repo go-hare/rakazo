@@ -7,6 +7,7 @@ import {
   expireLiveDaemonAsks,
   expireOverdueLiveDaemonAsks,
   runAsSystem,
+  RunHistoryWriteError,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { WebSocket } from "ws";
@@ -168,7 +169,18 @@ export function createMachines(
         if (existing) return existing;
         const pending = (async () => {
           await expireLiveDaemonAsks(prisma, { machineId, turnIds: [turnId] });
-          await onFailedTurn(machineId, turnId);
+          try {
+            await onFailedTurn(machineId, turnId);
+          } catch (error) {
+            if (error instanceof RunHistoryWriteError) {
+              getLogger().debug("daemon failed turn already settled or lease stale", {
+                machineId,
+                turnId,
+              });
+            } else {
+              throw error;
+            }
+          }
           await store.settleFailedTurn(machineId, turnId);
         })()
           .catch(report)
@@ -413,6 +425,13 @@ export function createMachines(
             }
             lastRenew = Date.now();
             client.send(JSON.stringify({ type: "lease_heartbeat" }));
+            if (frame.type === "agents") {
+              const current = live.get(record.id);
+              if (current && current.connectionId === connectionId) {
+                current.agents = parseReportedAgents(frame.agents);
+              }
+              return;
+            }
             if (frame.type === "command_ack" || frame.type === "command_rejected") {
               if (typeof frame.commandId !== "string" || !awaitingAck.has(frame.commandId)) return;
               awaitingAck.delete(frame.commandId);

@@ -3,8 +3,10 @@ package rakazo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"sync"
@@ -16,29 +18,80 @@ import (
 )
 
 const (
-	reconnectDelay        = 2 * time.Second
-	leaseHeartbeatTimeout = 20 * time.Second
+	initialReconnectDelay  = 2 * time.Second
+	maxReconnectDelay      = 30 * time.Second
+	healthyConnResetAfter  = 10 * time.Second
+	leaseHeartbeatTimeout  = 20 * time.Second
 )
+
+var (
+	// ErrAuthRevoked is returned when the cloud rejects the daemon's token (HTTP 401/403).
+	ErrAuthRevoked = errors.New("machine token rejected or revoked by server; run `rakazo-daemon login` again")
+
+	// Overridable in tests.
+	agentReprobeInterval = 5 * time.Minute
+	discoverAgentsFunc   = probe.DiscoverWithVersions
+)
+
+func nextReconnectBackoff(current time.Duration) time.Duration {
+	if current <= 0 {
+		return initialReconnectDelay
+	}
+	next := current * 2
+	if next > maxReconnectDelay {
+		next = maxReconnectDelay
+	}
+	return next
+}
+
+func jitteredDelay(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	// +/- 20% jitter so multiple reconnecting machines don't stampede the server.
+	spread := int64(base / 5)
+	if spread <= 0 {
+		return base
+	}
+	return base - time.Duration(spread) + time.Duration(rand.Int63n(spread*2+1))
+}
+
+func agentsDigest(entries []probe.AgentEntry) string {
+	raw, _ := json.Marshal(entries)
+	return string(raw)
+}
 
 // Connect maintains a persistent outbound WebSocket connection to Rakazo API.
 func Connect(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *slog.Logger) error {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	delay := initialReconnectDelay
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err := connectOnce(ctx, cfg, runner, logger); err != nil && ctx.Err() == nil {
-			logger.Warn("connection closed", "error", err)
+		startedAt := time.Now()
+		err := connectOnce(ctx, cfg, runner, logger)
+		if err != nil && ctx.Err() == nil {
+			if errors.Is(err, ErrAuthRevoked) {
+				logger.Error("daemon authentication revoked; stopping reconnect loop", "error", err)
+				return err
+			}
+			logger.Warn("connection closed", "error", err, "retry_in", delay.String())
 		}
 		if ctx.Err() != nil {
 			return nil
 		}
+		if time.Since(startedAt) >= healthyConnResetAfter {
+			delay = initialReconnectDelay
+		}
+		wait := jitteredDelay(delay)
+		delay = nextReconnectBackoff(delay)
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(reconnectDelay):
+		case <-time.After(wait):
 		}
 	}
 }
@@ -58,6 +111,9 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 	conn, resp, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil {
 		if resp != nil {
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				return fmt.Errorf("%w (HTTP %d)", ErrAuthRevoked, resp.StatusCode)
+			}
 			return fmt.Errorf("dial %s (HTTP %d): %w", wsURL, resp.StatusCode, err)
 		}
 		return fmt.Errorf("dial %s: %w", wsURL, err)
@@ -96,7 +152,28 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 		_ = conn.Close()
 	}()
 
-	discovered := probe.DiscoverWithVersions(connCtx)
+	discovered := discoverAgentsFunc(connCtx)
+	var agentDigestMu sync.Mutex
+	lastAgentDigest := agentsDigest(discovered)
+
+	reprobeAndSend := func(force bool) {
+		fresh := discoverAgentsFunc(connCtx)
+		if connCtx.Err() != nil {
+			return
+		}
+		digest := agentsDigest(fresh)
+		agentDigestMu.Lock()
+		changed := force || digest != lastAgentDigest
+		if changed {
+			lastAgentDigest = digest
+		}
+		agentDigestMu.Unlock()
+		if changed {
+			send(AgentsFrame{Type: "agents", Agents: fresh})
+			logger.Info("updated discovered local agents", "agents", len(fresh))
+		}
+	}
+
 	activeTurnIDs := runner.ActiveTurnIDs()
 	send(HelloFrame{
 		Type:            "hello",
@@ -109,6 +186,21 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 	// turns and any offline-completed terminal reports flush immediately.
 	runner.SetSink(send)
 	logger.Info("connected to rakazo", "server", cfg.Server, "machine", cfg.Name, "agents", len(discovered), "active_turns", len(activeTurnIDs))
+
+	if agentReprobeInterval > 0 {
+		go func() {
+			ticker := time.NewTicker(agentReprobeInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-connCtx.Done():
+					return
+				case <-ticker.C:
+					reprobeAndSend(false)
+				}
+			}
+		}()
+	}
 
 	for {
 		_, raw, err := conn.ReadMessage()
@@ -132,6 +224,8 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 		}
 
 		switch frame.Type {
+		case "probe":
+			go reprobeAndSend(true)
 		case "done_ack":
 			runner.AckTurnReport(frame.TurnID)
 		case "cancel":

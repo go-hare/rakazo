@@ -37,11 +37,21 @@ const store = vi.hoisted(() => ({
   failedTurns: vi.fn(async (_machineId: string): Promise<string[]> => []),
   settleFailedTurn: vi.fn(async (_machineId: string, _turnId: string) => {}),
 }));
+const { MockRunHistoryWriteError } = vi.hoisted(() => ({
+  MockRunHistoryWriteError: class MockRunHistoryWriteError extends Error {
+    constructor() {
+      super("Run cannot write thread history");
+      this.name = "RunHistoryWriteError";
+    }
+  },
+}));
+
 vi.mock("@rakazo/db", () => ({
   createDaemonMachineStore: () => store,
   expireLiveDaemonAsks: vi.fn(async () => {}),
   expireOverdueLiveDaemonAsks: vi.fn(async () => {}),
   runAsSystem: async <T>(_reason: string, fn: () => Promise<T>) => fn(),
+  RunHistoryWriteError: MockRunHistoryWriteError,
 }));
 
 describe("daemon machine hub", () => {
@@ -49,9 +59,27 @@ describe("daemon machine hub", () => {
     const hub = createMachines({} as PrismaClient, vi.fn(), vi.fn());
     expect((await hub.issue("computer", "user")).id).toBe("machine");
     expect(await hub.pin("bot", "machine", "/work", undefined, "user")).toBe(true);
-    expect(store.pin).toHaveBeenCalledWith("user", "bot", "machine", "/work", undefined);
+    expect(store.pin).toHaveBeenCalledWith("user", "bot", "machine", "/work", undefined, undefined);
     await hub.unpin("bot", "user");
     expect(store.unpin).toHaveBeenCalledWith("user", "bot");
+  });
+
+  it("settles failed turns even when onFailedTurn throws RunHistoryWriteError", async () => {
+    vi.useFakeTimers();
+    store.expiredConnections.mockResolvedValue([]);
+    store.machinesWithFailedTurns.mockResolvedValue([{ machineId: "machine" }]);
+    store.failedTurns.mockResolvedValue(["stale-turn"]);
+    store.settleFailedTurn.mockClear();
+
+    const onFailed = vi.fn(async () => {
+      throw new MockRunHistoryWriteError();
+    });
+    createMachines({} as PrismaClient, vi.fn(), onFailed);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onFailed).toHaveBeenCalledWith("machine", "stale-turn");
+    expect(store.settleFailedTurn).toHaveBeenCalledWith("machine", "stale-turn");
+    vi.useRealTimers();
+    vi.clearAllMocks();
   });
 
   it("keeps recovering other machines and turns while work hangs or fails", async () => {
@@ -260,6 +288,23 @@ describe("daemon machine hub", () => {
       expect(ackMsg.turnId).toBe("turn-1");
       expect(onFailed).not.toHaveBeenCalled();
       expect(receivedFrames.some((f) => f.type === "done" && f.runId === "run-1")).toBe(true);
+
+      // 4. Dynamic agent re-probe frame updates machine's discovered agents without reconnecting.
+      ws2.send(
+        JSON.stringify({
+          type: "agents",
+          agents: [
+            { id: "opencode", version: "1.2.20" },
+            { id: "claude", version: "2.1.280" },
+          ],
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const updatedMachines = await hub.list("user");
+      expect(updatedMachines[0]?.agents).toEqual([
+        { id: "opencode", version: "1.2.20" },
+        { id: "claude", version: "2.1.280" },
+      ]);
 
       ws2.close();
     } finally {

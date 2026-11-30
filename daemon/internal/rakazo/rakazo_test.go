@@ -2,8 +2,12 @@ package rakazo
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -620,5 +624,114 @@ func TestPromptSystemSync(t *testing.T) {
 	claudeRetry := buildTurnPrompt("Hello", "claude", "Follow rule X", "hash-a", "", "")
 	if claudeRetry != "Hello" {
 		t.Fatalf("expected fresh claude retry to omit inline prefix (uses --append-system-prompt-file), got %q", claudeRetry)
+	}
+}
+
+func TestProtocolAcceptsPlanPermissionAndProbe(t *testing.T) {
+	if !ValidPermission("plan") {
+		t.Fatalf("expected ValidPermission(\"plan\") to be true")
+	}
+	frame, ok := ParseCloudFrame([]byte(`{"type":"turn","botId":"b1","threadId":"th1","turnId":"t1","cwd":"/tmp","agent":"claude","permission":"plan","text":"plan it"}`))
+	if !ok || frame.Permission != "plan" {
+		t.Fatalf("expected plan turn frame to parse, got ok=%v frame=%+v", ok, frame)
+	}
+	probeFrame, ok := ParseCloudFrame([]byte(`{"type":"probe"}`))
+	if !ok || probeFrame.Type != "probe" {
+		t.Fatalf("expected probe frame to parse, got ok=%v", ok)
+	}
+}
+
+func TestToolResultOKClassification(t *testing.T) {
+	cases := []struct {
+		msg  agent.Message
+		want bool
+	}{
+		{agent.Message{Type: agent.MessageToolResult, Output: "ok"}, true},
+		{agent.Message{Type: agent.MessageToolResult, Status: "completed", Output: "done"}, true},
+		{agent.Message{Type: agent.MessageToolResult, Status: "failed", Output: "exit 1"}, false},
+		{agent.Message{Type: agent.MessageToolResult, Status: "error", Output: "boom"}, false},
+		{agent.Message{Type: agent.MessageToolResult, Status: "denied"}, false},
+		{agent.Message{Type: agent.MessageToolResult, Output: "Tool error: exit 1"}, false},
+		{agent.Message{Type: agent.MessageToolResult, Output: "Error: permission denied"}, false},
+	}
+	for _, tc := range cases {
+		if got := isToolResultOK(tc.msg); got != tc.want {
+			t.Errorf("isToolResultOK(%+v) = %v, want %v", tc.msg, got, tc.want)
+		}
+	}
+}
+
+func TestReconnectBackoffAndAuthRevoked(t *testing.T) {
+	if got := nextReconnectBackoff(2 * time.Second); got != 4*time.Second {
+		t.Fatalf("expected 4s, got %v", got)
+	}
+	if got := nextReconnectBackoff(20 * time.Second); got != maxReconnectDelay {
+		t.Fatalf("expected cap %v, got %v", maxReconnectDelay, got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := Connect(ctx, DaemonConfig{Server: srv.URL, Token: "revoked-token", Name: "TestMac"}, NewRunner(nil, nil), nil)
+	if !errors.Is(err, ErrAuthRevoked) {
+		t.Fatalf("expected ErrAuthRevoked on HTTP 401, got %v", err)
+	}
+}
+
+func TestRotatingLogWriter(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "daemon.log")
+	w, err := OpenRotatingLog(logPath, 64, 2)
+	if err != nil {
+		t.Fatalf("OpenRotatingLog: %v", err)
+	}
+	defer w.Close()
+
+	chunk := strings.Repeat("x", 40) + "\n"
+	for i := 0; i < 6; i++ {
+		if _, err := w.Write([]byte(chunk)); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("expected rotated backup .1: %v", err)
+	}
+	if _, err := os.Stat(logPath + ".2"); err != nil {
+		t.Fatalf("expected rotated backup .2: %v", err)
+	}
+	if _, err := os.Stat(logPath + ".3"); !os.IsNotExist(err) {
+		t.Fatalf("expected .3 to be capped/absent, got err=%v", err)
+	}
+}
+
+func TestLogoutRevokesTokenAndRemovesConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("RAKAZO_DAEMON_HOME", home)
+
+	var gotMethod, gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	if err := WriteConfig(DaemonConfig{Server: srv.URL, Token: "abc123", Name: "DevMac"}); err != nil {
+		t.Fatalf("WriteConfig: %v", err)
+	}
+	if err := Logout(context.Background()); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/api/machines/self" || gotAuth != "Bearer abc123" {
+		t.Fatalf("unexpected revoke request: %s %s auth=%q", gotMethod, gotPath, gotAuth)
+	}
+	cfg, err := ReadConfig()
+	if err != nil || cfg != nil {
+		t.Fatalf("expected config removed after logout, got cfg=%+v err=%v", cfg, err)
 	}
 }

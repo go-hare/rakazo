@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/go-hare/rakazo/daemon/internal/probe"
@@ -79,6 +80,57 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "restart":
+		if err := rakazo.Restart(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "logout":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := rakazo.Logout(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "logs":
+		lines := 100
+		follow := false
+		for i := 1; i < len(args); i++ {
+			switch args[i] {
+			case "-f", "--follow":
+				follow = true
+			case "-n", "--lines":
+				if i+1 < len(args) {
+					if n, err := strconv.Atoi(args[i+1]); err == nil && n > 0 {
+						lines = n
+					}
+					i++
+				}
+			}
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := rakazo.ShowLogs(ctx, lines, follow, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "doctor":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := rakazo.Doctor(ctx, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "install":
+		if err := rakazo.InstallAutoStart(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case "uninstall":
+		if err := rakazo.UninstallAutoStart(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "probe":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -94,9 +146,15 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, `用法：
   rakazo-daemon login <云端地址> [机器名]   把这台电脑连到账号
+  rakazo-daemon logout                      吊销云端凭证并清理本地登录状态
   rakazo-daemon start [--foreground]        连上云端，按 bot 拉起本机 agent
+  rakazo-daemon restart                     重启后台 daemon
   rakazo-daemon status                      查看当前连接与运行状态
   rakazo-daemon stop                        停止后台 daemon
+  rakazo-daemon logs [-n 100] [-f]          查看或跟踪 daemon 运行日志
+  rakazo-daemon doctor                      自检配置、网络、本机 CLI 与队列健康状态
+  rakazo-daemon install                     注册系统开机自启（macOS launchd / Linux systemd）
+  rakazo-daemon uninstall                   卸载系统开机自启
   rakazo-daemon probe                       探测本机已安装的 31+ Agent CLI 与版本`)
 	os.Exit(1)
 }

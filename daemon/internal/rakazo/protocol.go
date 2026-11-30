@@ -52,7 +52,7 @@ func IsSupportedAgent(kind string) bool {
 
 func ValidPermission(p string) bool {
 	switch p {
-	case "", "default", "acceptEdits", "auto", "bypassPermissions":
+	case "", "default", "acceptEdits", "auto", "bypassPermissions", "plan":
 		return true
 	default:
 		return false
@@ -69,6 +69,8 @@ func ParseCloudFrame(raw []byte) (*CloudFrame, bool) {
 	}
 	switch f.Type {
 	case "lease_heartbeat":
+		return &f, true
+	case "probe":
 		return &f, true
 	case "turn":
 		if f.Agent == "" {
@@ -125,6 +127,11 @@ type HelloFrame struct {
 	ProtocolVersion int                `json:"protocolVersion"`
 	Agents          []probe.AgentEntry `json:"agents,omitempty"`
 	ActiveTurnIDs   []string           `json:"activeTurnIds,omitempty"`
+}
+
+type AgentsFrame struct {
+	Type   string             `json:"type"`
+	Agents []probe.AgentEntry `json:"agents"`
 }
 
 type CommandAckFrame struct {

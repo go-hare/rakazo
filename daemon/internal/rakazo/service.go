@@ -62,7 +62,7 @@ func Start(foreground, configStdin bool) error {
 
 func serve(cfg DaemonConfig, persistState bool) error {
 	var logOut io.Writer = os.Stderr
-	var logFile *os.File
+	var logRotator *RotatingLogWriter
 	if persistState {
 		if err := os.MkdirAll(StateDir(), 0o700); err != nil {
 			return err
@@ -72,11 +72,10 @@ func serve(cfg DaemonConfig, persistState bool) error {
 		}
 		defer func() { _ = os.WriteFile(PIDFile(), nil, 0o600) }()
 
-		f, err := os.OpenFile(LogFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err == nil {
-			logFile = f
-			defer logFile.Close()
-			logOut = io.MultiWriter(os.Stderr, logFile)
+		if rw, err := OpenRotatingLog(LogFile(), defaultLogMaxBytes, defaultLogMaxBackups); err == nil {
+			logRotator = rw
+			defer logRotator.Close()
+			logOut = io.MultiWriter(os.Stderr, logRotator)
 		}
 	}
 

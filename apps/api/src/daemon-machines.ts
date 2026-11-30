@@ -7,7 +7,14 @@ import type { TicketChangeNotifier } from "@rakazo/adapters";
 import { createMachines, isSupportedDaemonAgent, RunJobPublisher } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { BoardEvents, FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { createLiveDaemonAsk, finalizeRun, runAsSystem, runAsTenant } from "@rakazo/db";
+import {
+  createLiveDaemonAsk,
+  finalizeRun,
+  recordUsage,
+  runAsSystem,
+  runAsTenant,
+  RunHistoryWriteError,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 import { createDaemonPresentation } from "./daemon-presentation.js";
@@ -30,12 +37,26 @@ export function startDaemonMachines(
     string,
     {
       text: string;
+      reasoning: string;
       tools: Map<string, { label: string; phase: string; ok?: boolean }>;
       cards: MessageBlock[];
       seen: Set<string>;
+      usage?: { input: number; output: number };
     }
   >();
-  const blocksOf = (turn: NonNullable<ReturnType<typeof turns.get>>): MessageBlock[] => [
+  const blocksOf = (
+    turn: NonNullable<ReturnType<typeof turns.get>>,
+    streaming = false,
+  ): MessageBlock[] => [
+    ...(streaming && !turn.text && turn.reasoning.trim()
+      ? [
+          {
+            kind: "progress" as const,
+            text: turn.reasoning.trim().slice(-240),
+            activity: true as const,
+          },
+        ]
+      : []),
     ...(turn.tools.size
       ? [
           {
@@ -75,6 +96,7 @@ export function startDaemonMachines(
       }
       const turn: NonNullable<ReturnType<typeof turns.get>> = turns.get(turnId) ?? {
         text: "",
+        reasoning: "",
         tools: new Map(),
         cards: [],
         seen: new Set<string>(),
@@ -82,6 +104,17 @@ export function startDaemonMachines(
       turns.set(turnId, turn);
       if (frame.type === "ask" && typeof frame.summary === "string") {
         await openDaemonAsk(prisma, events, frame, boardEvents);
+        return;
+      }
+      if (frame.type === "usage") {
+        const input = typeof frame.input === "number" && Number.isFinite(frame.input) ? Math.max(0, Math.round(frame.input)) : 0;
+        const output = typeof frame.output === "number" && Number.isFinite(frame.output) ? Math.max(0, Math.round(frame.output)) : 0;
+        if (input > 0 || output > 0) {
+          turn.usage = {
+            input: Math.max(turn.usage?.input ?? 0, input),
+            output: Math.max(turn.usage?.output ?? 0, output),
+          };
+        }
         return;
       }
       if (frame.type === "done") {
@@ -93,16 +126,21 @@ export function startDaemonMachines(
             ok: frame.ok !== false,
             error: typeof frame.error === "string" ? frame.error : undefined,
             text: turn.text,
-            blocks: blocksOf(turn),
+            blocks: blocksOf(turn, false),
+            usage: turn.usage,
           },
           boardEvents,
         );
         turns.delete(turnId);
         return;
       }
-      if (frame.type === "delta" && frame.kind !== "reasoning" && typeof frame.text === "string")
-        turn.text += frame.text;
-      else if (
+      if (frame.type === "delta" && typeof frame.text === "string") {
+        if (frame.kind === "reasoning") {
+          turn.reasoning = (turn.reasoning + frame.text).slice(-1000);
+        } else {
+          turn.text += frame.text;
+        }
+      } else if (
         frame.type === "tool" &&
         typeof frame.itemId === "string" &&
         typeof frame.title === "string" &&
@@ -162,7 +200,7 @@ export function startDaemonMachines(
           botId: run.botId,
           runId: run.id,
           type: "thread.progress",
-          payload: { blocks: blocksOf(turn), streaming: true },
+          payload: { blocks: blocksOf(turn, true), streaming: true },
         });
     },
     async (machineId, turnId) => {
@@ -486,7 +524,13 @@ async function completeDaemonTurn(
   prisma: PrismaClient,
   machineId: string,
   turnId: string,
-  frame: { ok: boolean; error?: string; text: string; blocks?: MessageBlock[] },
+  frame: {
+    ok: boolean;
+    error?: string;
+    text: string;
+    blocks?: MessageBlock[];
+    usage?: { input: number; output: number };
+  },
   boardEvents?: BoardEvents,
 ) {
   const run = await prisma.run.findFirst({
@@ -498,6 +542,7 @@ async function completeDaemonTurn(
     select: {
       id: true,
       spaceId: true,
+      userId: true,
       threadId: true,
       botId: true,
       taskId: true,
@@ -509,31 +554,69 @@ async function completeDaemonTurn(
   });
   const attempt = run?.attempts.find((item) => item.fence === run.leaseFence) ?? run?.attempts[0];
   if (!run || !attempt || !run.leaseOwner) return;
-  await finalizeRun(
-    prisma,
-    frame.ok
-      ? {
-          spaceId: run.spaceId,
-          threadId: run.threadId,
-          botId: run.botId,
-          runId: run.id,
-          taskId: run.taskId,
-          attemptId: attempt.id,
-          leaseOwner: run.leaseOwner,
-          leaseFence: run.leaseFence,
-          outcome: "completed",
-          blocks: frame.blocks ?? (frame.text ? [{ kind: "text", text: frame.text }] : []),
-        }
-      : failed(
-          run,
-          attempt.id,
-          run.leaseOwner,
-          run.leaseFence,
-          frame.error ?? "The agent failed.",
-          frame.text,
-          frame.blocks,
-        ),
-  );
+  try {
+    await finalizeRun(
+      prisma,
+      frame.ok
+        ? {
+            spaceId: run.spaceId,
+            threadId: run.threadId,
+            botId: run.botId,
+            runId: run.id,
+            taskId: run.taskId,
+            attemptId: attempt.id,
+            leaseOwner: run.leaseOwner,
+            leaseFence: run.leaseFence,
+            outcome: "completed",
+            blocks: frame.blocks ?? (frame.text ? [{ kind: "text", text: frame.text }] : []),
+          }
+        : failed(
+            run,
+            attempt.id,
+            run.leaseOwner,
+            run.leaseFence,
+            frame.error ?? "The agent failed.",
+            frame.text,
+            frame.blocks,
+          ),
+    );
+  } catch (error) {
+    if (error instanceof RunHistoryWriteError) {
+      getLogger().debug("daemon turn finalize skipped (stale lease)", {
+        runId: run.id,
+        turnId,
+      });
+    } else {
+      throw error;
+    }
+  }
+  if (
+    frame.usage &&
+    (frame.usage.input > 0 || frame.usage.output > 0) &&
+    typeof prisma.$transaction === "function"
+  ) {
+    await recordUsage(
+      prisma,
+      {
+        type: "usage",
+        provider: "daemon",
+        model: "local-agent",
+        inputTokens: frame.usage.input,
+        outputTokens: frame.usage.output,
+        totalTokens: frame.usage.input + frame.usage.output,
+        callId: turnId,
+      },
+      {
+        fundingSource: "customer",
+        spaceId: run.spaceId,
+        userId: run.userId,
+        botId: run.botId,
+        runId: run.id,
+      },
+    ).catch((err) => {
+      getLogger().debug("daemon usage record skipped", { runId: run.id, turnId, error: err });
+    });
+  }
   if (run.ticketId && boardEvents) {
     await boardEvents.notify(run.spaceId, { ticketId: run.ticketId }).catch(() => undefined);
   }
