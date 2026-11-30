@@ -474,6 +474,7 @@ export function WorkflowSettingsPanel() {
 
     void persistConfig(
       {
+        ...savedConfig,
         name: nextActiveDef.name,
         description: nextActiveDef.description,
         statuses: editorDraft.statuses,

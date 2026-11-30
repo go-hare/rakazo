@@ -876,13 +876,26 @@ export function BoardQuickActionsSettingsPanel() {
     ...bots.map((b) => ({ value: b.id, label: `指定 Bot：${b.name}` })),
   ];
 
-  const statusOptions = [
-    { value: "__keep__", label: "保持当前状态不变" },
-    ...config.steps.map((s) => ({
-      value: s.statusKey,
-      label: `同时切换至：${statusByKey.get(s.statusKey)?.name ?? s.statusKey}`,
-    })),
-  ];
+  const statusOptions = useMemo(() => {
+    const base = [
+      { value: "__keep__", label: "保持当前状态不变" },
+      ...config.steps.map((s) => ({
+        value: s.statusKey,
+        label: `同时切换至：${statusByKey.get(s.statusKey)?.name ?? s.statusKey}`,
+      })),
+    ];
+    if (
+      editor?.setStatus &&
+      editor.setStatus !== "__keep__" &&
+      !base.some((o) => o.value === editor.setStatus)
+    ) {
+      base.push({
+        value: editor.setStatus,
+        label: `已移除状态：${statusByKey.get(editor.setStatus)?.name ?? editor.setStatus}`,
+      });
+    }
+    return base;
+  }, [config.steps, statusByKey, editor?.setStatus]);
 
   const commitEditor = () => {
     if (!editor) return;

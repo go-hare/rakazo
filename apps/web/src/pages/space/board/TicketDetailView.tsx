@@ -220,7 +220,8 @@ export function TicketDetailView({
     () => allTickets.filter((t) => t.parentTicketId === ticket.id),
     [allTickets, ticket.id],
   );
-  const { isCompleted, labelsCatalog, properties, quickActions } = useBoardWorkflow();
+  const { isCompleted, labelsCatalog, properties, quickActions, handlerBotId, columnKeys } =
+    useBoardWorkflow();
   const subDoneCount = subIssues.filter((t) => isCompleted(t.status)).length;
 
   const handleQuickAction = async (action: BoardQuickAction) => {
@@ -229,17 +230,31 @@ export function TicketDetailView({
       .replaceAll("{{title}}", ticket.title);
     setRunningAction(true);
     try {
-      if (action.setStatus && action.setStatus !== ticket.status) {
-        onUpdateTicket({ id: ticket.id, status: action.setStatus });
-      }
       const targetBotId = action.targetBotId ?? ticket.assigneeBotId;
-      if (targetBotId) {
-        await rpc.tickets.run({ id: ticket.id, botId: targetBotId, prompt });
-        toast.success(`已触发快捷操作「${action.name}」`);
-      } else {
-        await rpc.tickets.comment({ ticketId: ticket.id, body: prompt, triggerMode: "auto" });
-        toast.success(`已发送「${action.name}」`);
+      const canSetStatus = Boolean(
+        action.setStatus &&
+          action.setStatus !== ticket.status &&
+          columnKeys.includes(action.setStatus),
+      );
+      const nextStepHandlerId =
+        canSetStatus && action.setStatus ? handlerBotId(action.setStatus) : null;
+
+      // Record the quick-action prompt in the ticket timeline first without waking yet.
+      await rpc.tickets.comment({ ticketId: ticket.id, body: prompt, triggerMode: "skip" });
+
+      // Apply status transition if configured (may trigger workflow handoff to nextStepHandlerId).
+      if (canSetStatus && action.setStatus) {
+        await rpc.tickets.update({ id: ticket.id, status: action.setStatus });
       }
+
+      // Wake target Bot unless the status transition already handed off to that same Bot.
+      const alreadyWokenByHandoff = Boolean(
+        nextStepHandlerId && (!action.targetBotId || action.targetBotId === nextStepHandlerId),
+      );
+      if (targetBotId && !alreadyWokenByHandoff) {
+        await rpc.tickets.run({ id: ticket.id, botId: targetBotId, prompt });
+      }
+      toast.success(`已触发快捷操作「${action.name}」`);
       refreshDetail();
     } catch (err) {
       toast.error(errorText(err));
@@ -1251,7 +1266,13 @@ export function TicketDetailView({
                                 key={`${ticket.id}-${prop.key}-${String(rawVal ?? "")}`}
                                 onBlur={(e) => {
                                   const v = e.target.value.trim();
-                                  updateProp(v === "" ? null : Number(v));
+                                  if (v === "") {
+                                    if (rawVal !== null) updateProp(null);
+                                    return;
+                                  }
+                                  const num = Number(v);
+                                  if (!Number.isFinite(num)) return;
+                                  if (num !== rawVal) updateProp(num);
                                 }}
                                 placeholder="输入数字..."
                                 className="h-7 text-[12px]"
@@ -1261,7 +1282,10 @@ export function TicketDetailView({
                                 type={prop.type === "url" ? "url" : "text"}
                                 defaultValue={typeof rawVal === "string" ? rawVal : ""}
                                 key={`${ticket.id}-${prop.key}-${String(rawVal ?? "")}`}
-                                onBlur={(e) => updateProp(e.target.value.trim() || null)}
+                                onBlur={(e) => {
+                                  const next = e.target.value.trim() || null;
+                                  if (next !== rawVal) updateProp(next);
+                                }}
                                 placeholder={prop.type === "url" ? "https://..." : "未设置"}
                                 className="h-7 text-[12px]"
                               />

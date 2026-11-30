@@ -257,6 +257,9 @@ export function BoardPage() {
                     : {}),
                   ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
                   ...(patch.labels !== undefined ? { labels: patch.labels } : {}),
+                  ...(patch.customProperties !== undefined
+                    ? { customProperties: patch.customProperties }
+                    : {}),
                   ...(patch.parentTicketId !== undefined
                     ? { parentTicketId: patch.parentTicketId }
                     : {}),

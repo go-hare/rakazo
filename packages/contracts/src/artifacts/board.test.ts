@@ -3,6 +3,7 @@ import {
   CreateTicketInput,
   GetTicketInput,
   isTicketCompletedStatus,
+  normalizeBoardWorkflow,
   parseTicketRef,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
@@ -120,5 +121,60 @@ describe("ticket contracts", () => {
     expect(UpdateTicketInput.parse({ id: "ticket-1", assigneeBotId: null }).assigneeBotId).toBe(
       null,
     );
+  });
+
+  it("normalizes multi-workflow configs and preserves labels, properties, and quick actions", () => {
+    const normalized = normalizeBoardWorkflow({
+      name: "研发交付",
+      description: "Delivery pipeline",
+      statuses: [
+        { key: "qa", name: "QA 测试", category: "started", color: "#8b5cf6", icon: "three_quarters" },
+        { key: "todo", name: "待办", category: "unstarted", color: "#6b7280", icon: "circle" },
+        { key: "done", name: "完成", category: "done", color: "#3b82f6", icon: "check" },
+      ],
+      steps: [
+        { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+        { statusKey: "qa", handler: { type: "bot", botId: "bot-qa" }, instructions: "Test it" },
+        { statusKey: "done", handler: { type: "none" }, instructions: "" },
+      ],
+      labelsCatalog: [{ id: "l1", name: "bug", color: "#ef4444", description: "Defect" }],
+      properties: [
+        {
+          id: "p1",
+          key: "module",
+          name: "所属模块",
+          type: "select",
+          description: "",
+          options: [{ id: "o1", label: "Web", color: "#3b82f6" }],
+        },
+      ],
+      quickActions: [
+        {
+          id: "q1",
+          name: "代码审查",
+          description: "",
+          prompt: "Review {{ref}}",
+          targetBotId: "bot-qa",
+          setStatus: "qa",
+        },
+      ],
+    });
+    expect(normalized.workflows?.length).toBe(2);
+    expect(normalized.workflows?.[0]?.id).toBe("default");
+    expect(normalized.activeWorkflowId).toBe("custom-1");
+    expect(normalized.steps.map((s) => s.statusKey)).toEqual(["todo", "qa", "done", "closed"]);
+    expect(normalized.labelsCatalog).toHaveLength(1);
+    expect(normalized.properties).toHaveLength(1);
+    expect(normalized.quickActions).toHaveLength(1);
+  });
+
+  it("defaults ticket customProperties to empty object and accepts typed values", () => {
+    expect(TicketSchema.parse(ticket).customProperties).toEqual({});
+    expect(
+      TicketSchema.parse({
+        ...ticket,
+        customProperties: { module: "Web", hours: 3, verified: true, empty: null },
+      }).customProperties,
+    ).toEqual({ module: "Web", hours: 3, verified: true, empty: null });
   });
 });
