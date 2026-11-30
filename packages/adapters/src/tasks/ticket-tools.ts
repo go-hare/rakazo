@@ -1,8 +1,10 @@
-import type { TicketStatus } from "@rakazo/contracts";
+import type { BoardWorkflow, TicketStatus } from "@rakazo/contracts";
 import {
+  buildWorkflowHandoffPrompt,
   CommentTicketInput,
   CreateTicketInput,
   isTicketCompletedStatus,
+  normalizeBoardWorkflow,
   TicketStatusSchema,
   UpdateTicketInput,
 } from "@rakazo/contracts";
@@ -33,10 +35,25 @@ function ticketInputError(error: { issues: Array<{ path: PropertyKey[]; message:
     .join("; ");
 }
 
-const STATUS_ERROR = `status must be one of ${TicketStatusSchema.options.join(", ")}.`;
-function coerceInputStatus(value: string) {
+function workflowFromBoard(board: { workflowConfig?: unknown }): BoardWorkflow {
+  return normalizeBoardWorkflow(board.workflowConfig);
+}
+
+function workflowStatusError(workflow: BoardWorkflow): string {
+  return `status must be one of ${workflow.steps.map((s) => s.statusKey).join(", ")}.`;
+}
+
+function isValidWorkflowStatus(workflow: BoardWorkflow, value: string): boolean {
+  return (
+    workflow.steps.some((s) => s.statusKey === value) ||
+    workflow.statuses.some((s) => s.key === value)
+  );
+}
+
+function coerceInputStatus(value: string, workflow: BoardWorkflow): TicketStatus | undefined {
   const parsed = TicketStatusSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  if (!parsed.success) return undefined;
+  return isValidWorkflowStatus(workflow, parsed.data) ? parsed.data : undefined;
 }
 /**
  * An assignee must be one of the acting user's own bots, as the HTTP API
@@ -99,11 +116,6 @@ export async function listBoardTickets(
     cursor?: string;
   },
 ) {
-  let status: TicketStatus | undefined;
-  if (input.status !== undefined) {
-    status = coerceInputStatus(input.status);
-    if (!status) return { error: STATUS_ERROR };
-  }
   const cursor = input.cursor?.trim();
   let pageCursor: { createdAt: Date; id: string } | undefined;
   if (cursor) {
@@ -112,12 +124,25 @@ export async function listBoardTickets(
     pageCursor = decoded;
   }
   const board = await ensureBoard(deps.prisma, input.spaceId);
+  const workflow = workflowFromBoard(board);
+  let status: TicketStatus | undefined;
+  if (input.status !== undefined) {
+    status = coerceInputStatus(input.status, workflow);
+    if (!status) return { error: workflowStatusError(workflow) };
+  }
+  const closedStatuses = workflow.statuses
+    .filter((s) => s.category === "closed")
+    .map((s) => s.key);
   const rows = await deps.prisma.ticket.findMany({
     where: {
       spaceId: input.spaceId,
       boardId: board.id,
       // Closed tickets are history; they only show up when asked for by status.
-      ...(status ? { status } : { status: { not: "closed" } }),
+      ...(status
+        ? { status }
+        : closedStatuses.length <= 1
+          ? { status: { not: closedStatuses[0] ?? "closed" } }
+          : { status: { notIn: closedStatuses } }),
       ...(input.assigneeBotId ? { assigneeBotId: input.assigneeBotId } : {}),
       ...(pageCursor
         ? {
@@ -208,6 +233,21 @@ export async function createTicket(
     return { error: "Unknown bot." };
   }
   const board = await ensureBoard(deps.prisma, input.spaceId);
+  const workflow = workflowFromBoard(board);
+  if (!isValidWorkflowStatus(workflow, data.status)) {
+    return { error: workflowStatusError(workflow) };
+  }
+  const createStep = workflow.steps.find((s) => s.statusKey === data.status);
+  let finalAssigneeBotId = data.assigneeBotId ?? null;
+  let handedOff = false;
+  if (
+    !finalAssigneeBotId &&
+    createStep?.handler.type === "bot" &&
+    (await ownBotInSpace(deps, input, createStep.handler.botId))
+  ) {
+    finalAssigneeBotId = createStep.handler.botId;
+    handedOff = true;
+  }
   if (data.parentTicketId) {
     const parent = await deps.prisma.ticket.findFirst({
       where: { id: data.parentTicketId, spaceId: input.spaceId, boardId: board.id },
@@ -244,10 +284,10 @@ export async function createTicket(
         dueDate: dueDate ?? null,
         labels: labels ?? [],
         parentTicketId: data.parentTicketId ?? null,
-        assigneeBotId: data.assigneeBotId ?? null,
+        assigneeBotId: finalAssigneeBotId,
         createdByBotId: input.botId ?? null,
         createdByUserId: input.userId,
-        completedAt: isTicketCompletedStatus(data.status) ? new Date() : null,
+        completedAt: isTicketCompletedStatus(data.status, workflow) ? new Date() : null,
       },
     });
   });
@@ -255,13 +295,29 @@ export async function createTicket(
     Boolean(row.assigneeBotId) &&
     row.assigneeBotId !== input.botId &&
     data.status !== "backlog" &&
-    !isTicketCompletedStatus(data.status);
+    !isTicketCompletedStatus(data.status, workflow);
+  const useHandoffPrompt =
+    shouldWake &&
+    Boolean(createStep) &&
+    (handedOff ||
+      (createStep?.handler.type === "bot" && createStep.handler.botId === row.assigneeBotId));
+  const wakePrompt =
+    useHandoffPrompt && createStep
+      ? buildWorkflowHandoffPrompt({
+          ref: `${board.ticketPrefix}-${row.number}`,
+          title: row.title,
+          workflow,
+          step: createStep,
+          isNewTicket: true,
+        })
+      : undefined;
   await deps.onTicketChange?.({
     spaceId: input.spaceId,
     boardId: board.id,
     ticketId: row.id,
     assigneeBotId: row.assigneeBotId,
     wakeAssignee: shouldWake,
+    wakePrompt,
   });
   return { ticket: toTicketDto(row, board.ticketPrefix) };
 }
@@ -294,6 +350,19 @@ export async function updateTicket(
   if (data.assigneeBotId && !(await ownBotInSpace(deps, input, data.assigneeBotId)))
     return { error: "Unknown bot." };
   const board = await ensureBoard(deps.prisma, input.spaceId);
+  const workflow = workflowFromBoard(board);
+  if (data.status !== undefined && !isValidWorkflowStatus(workflow, data.status)) {
+    return { error: workflowStatusError(workflow) };
+  }
+  const targetStep =
+    data.status !== undefined ? workflow.steps.find((s) => s.statusKey === data.status) : undefined;
+  let validStepHandlerBotId: string | null = null;
+  if (
+    targetStep?.handler.type === "bot" &&
+    (await ownBotInSpace(deps, input, targetStep.handler.botId))
+  ) {
+    validStepHandlerBotId = targetStep.handler.botId;
+  }
   if (data.parentTicketId) {
     if (data.parentTicketId === data.id) return { error: "A ticket cannot be its own parent." };
     const parent = await deps.prisma.ticket.findFirst({
@@ -310,6 +379,16 @@ export async function updateTicket(
       where: { id: data.id, spaceId: input.spaceId, boardId: board.id },
     });
     if (!current) return null;
+    const statusChanged = data.status !== undefined && data.status !== current.status;
+    const applyHandoff =
+      statusChanged &&
+      Boolean(validStepHandlerBotId) &&
+      (data.assigneeBotId === undefined || data.assigneeBotId === validStepHandlerBotId);
+    const effectiveAssigneeUpdate = applyHandoff
+      ? { assigneeBotId: validStepHandlerBotId }
+      : data.assigneeBotId !== undefined
+        ? { assigneeBotId: data.assigneeBotId }
+        : {};
     const row = await tx.ticket.update({
       where: { id: current.id },
       data: {
@@ -321,11 +400,11 @@ export async function updateTicket(
         ...(dueDate !== undefined ? { dueDate } : {}),
         ...(labels !== undefined ? { labels } : {}),
         ...(data.parentTicketId !== undefined ? { parentTicketId: data.parentTicketId } : {}),
-        ...(data.assigneeBotId !== undefined ? { assigneeBotId: data.assigneeBotId } : {}),
+        ...effectiveAssigneeUpdate,
         ...(data.status !== undefined
           ? {
               status: data.status,
-              completedAt: isTicketCompletedStatus(data.status)
+              completedAt: isTicketCompletedStatus(data.status, workflow)
                 ? (current.completedAt ?? new Date())
                 : null,
             }
@@ -337,30 +416,40 @@ export async function updateTicket(
       current.status === "backlog" &&
       data.status !== undefined &&
       data.status !== "backlog" &&
-      !isTicketCompletedStatus(data.status);
+      !isTicketCompletedStatus(data.status, workflow);
     const reassigned =
-      data.assigneeBotId !== undefined &&
-      data.assigneeBotId !== null &&
-      data.assigneeBotId !== current.assigneeBotId &&
+      row.assigneeBotId !== null &&
+      row.assigneeBotId !== current.assigneeBotId &&
       nextStatus !== "backlog" &&
-      !isTicketCompletedStatus(nextStatus);
+      !isTicketCompletedStatus(nextStatus, workflow);
     return {
       row,
       reassigned,
       promotedFromBacklog,
+      handedOff: applyHandoff,
     };
   });
   if (!result) return { error: "Ticket not found." };
   const shouldWake =
     Boolean(result.row.assigneeBotId) &&
     result.row.assigneeBotId !== input.botId &&
-    (result.reassigned || result.promotedFromBacklog);
+    (result.handedOff || result.reassigned || result.promotedFromBacklog);
+  const wakePrompt =
+    shouldWake && result.handedOff && targetStep
+      ? buildWorkflowHandoffPrompt({
+          ref: `${board.ticketPrefix}-${result.row.number}`,
+          title: result.row.title,
+          workflow,
+          step: targetStep,
+        })
+      : undefined;
   await deps.onTicketChange?.({
     spaceId: input.spaceId,
     boardId: board.id,
     ticketId: result.row.id,
     assigneeBotId: result.row.assigneeBotId,
     wakeAssignee: shouldWake,
+    wakePrompt,
   });
   return { ticket: toTicketDto(result.row, board.ticketPrefix) };
 }

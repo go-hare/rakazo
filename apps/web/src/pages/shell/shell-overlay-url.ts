@@ -3,6 +3,7 @@ const SETTINGS_SECTIONS = [
   "organization",
   "spaces",
   "space",
+  "workflows",
   "models",
   "memory",
   "voice",

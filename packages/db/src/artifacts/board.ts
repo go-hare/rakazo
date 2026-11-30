@@ -7,6 +7,7 @@ import type {
   TicketStatus,
 } from "@rakazo/contracts";
 import {
+  normalizeBoardWorkflow,
   parseTicketRef,
   TicketPermissionModeSchema,
   TicketPrioritySchema,
@@ -81,6 +82,7 @@ export function toBoardDto(row: BoardRow): Board {
     spaceId: row.spaceId,
     name: row.name,
     ticketPrefix: row.ticketPrefix,
+    workflow: normalizeBoardWorkflow((row as { workflowConfig?: unknown }).workflowConfig),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };

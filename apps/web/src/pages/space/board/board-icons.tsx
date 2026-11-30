@@ -1,11 +1,12 @@
 import type {
+  BoardStatusIcon,
   Bot,
   Ticket,
   TicketPermissionMode,
   TicketPriority,
   TicketStatus,
 } from "@rakazo/contracts";
-import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
+import { DEFAULT_BOARD_STATUSES } from "@rakazo/contracts";
 import {
   BotAvatar,
   Popover,
@@ -27,10 +28,10 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useTicketPriorityLabels } from "../ticket-priority";
-import { useTicketStatusLabels } from "../ticket-status";
 import { formatShortDate, isTicketOverdue } from "./board-state";
+import { useBoardWorkflow } from "./workflow-context";
 
-const STATUS_COLOR_VAR: Record<TicketStatus, string> = {
+const BUILTIN_COLOR_VAR: Record<string, string> = {
   backlog: "var(--mc-status-backlog)",
   todo: "var(--mc-status-todo)",
   doing: "var(--mc-status-doing)",
@@ -40,6 +41,10 @@ const STATUS_COLOR_VAR: Record<TicketStatus, string> = {
   closed: "var(--mc-status-closed)",
 };
 
+const DEFAULT_HEX_BY_KEY = new Map<string, string>(
+  DEFAULT_BOARD_STATUSES.map((s) => [s.key, s.color.toLowerCase()]),
+);
+
 const PRIORITY_COLOR_VAR: Record<TicketPriority, string> = {
   urgent: "var(--mc-priority-urgent)",
   high: "var(--mc-priority-high)",
@@ -47,17 +52,18 @@ const PRIORITY_COLOR_VAR: Record<TicketPriority, string> = {
   low: "var(--mc-priority-low)",
 };
 
-/** Exact Multica SVG status icons for all 7 workflow statuses. */
-export function StatusIcon({
-  status,
+/** Exact Multica SVG status geometry by icon kind & color. */
+export function StatusGlyph({
+  icon,
+  color,
   className = "size-3.5 shrink-0",
 }: {
-  status: TicketStatus;
+  icon: BoardStatusIcon;
+  color: string;
   className?: string;
 }) {
-  const color = STATUS_COLOR_VAR[status];
-  switch (status) {
-    case "backlog":
+  switch (icon) {
+    case "dotted":
       return (
         <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
           <circle
@@ -70,34 +76,34 @@ export function StatusIcon({
           />
         </svg>
       );
-    case "todo":
+    case "circle":
       return (
         <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
           <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
         </svg>
       );
-    case "doing":
+    case "half":
       return (
         <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
           <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
           <path d="M8 3.5 A4.5 4.5 0 0 1 8 12.5 Z" fill="currentColor" />
         </svg>
       );
-    case "review":
+    case "three_quarters":
       return (
         <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
           <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
           <path d="M8 3.5 A4.5 4.5 0 1 1 3.5 8 L8 8 Z" fill="currentColor" />
         </svg>
       );
-    case "blocked":
+    case "slash":
       return (
         <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
           <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
           <path d="M4.2 11.8 L11.8 4.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       );
-    case "done":
+    case "check":
       return (
         <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
           <circle cx="8" cy="8" r="6.5" fill="currentColor" />
@@ -110,7 +116,7 @@ export function StatusIcon({
           />
         </svg>
       );
-    case "closed":
+    case "cross":
       return (
         <svg viewBox="0 0 16 16" fill="none" className={className} style={{ color }} aria-hidden>
           <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
@@ -123,6 +129,30 @@ export function StatusIcon({
         </svg>
       );
   }
+}
+
+/** Workflow-aware Multica status icon supporting built-in and custom statuses. */
+export function StatusIcon({
+  status,
+  icon,
+  color,
+  className = "size-3.5 shrink-0",
+}: {
+  status: TicketStatus;
+  icon?: BoardStatusIcon;
+  color?: string;
+  className?: string;
+}) {
+  const { statusMeta } = useBoardWorkflow();
+  const meta = statusMeta(status);
+  const resolvedIcon = icon ?? meta.icon;
+  const defaultHex = DEFAULT_HEX_BY_KEY.get(status);
+  const useBuiltinVar =
+    !color &&
+    Boolean(BUILTIN_COLOR_VAR[status]) &&
+    (!defaultHex || meta.color.toLowerCase() === defaultHex);
+  const resolvedColor = color ?? (useBuiltinVar ? BUILTIN_COLOR_VAR[status]! : meta.color);
+  return <StatusGlyph icon={resolvedIcon} color={resolvedColor} className={className} />;
 }
 
 /** Exact Multica SVG priority icons (urgent ! square, 3 ascending signal bars for high/normal/low). */
@@ -299,14 +329,17 @@ export function StatusPicker({
   onChange,
   showLabel = true,
   className = "",
+  bots = [],
 }: {
   value: TicketStatus;
   onChange: (next: TicketStatus) => void;
   showLabel?: boolean;
   className?: string;
+  bots?: readonly Bot[];
 }) {
-  const labels = useTicketStatusLabels();
+  const { columnKeys, statusLabel, handlerBotId } = useBoardWorkflow();
   const [open, setOpen] = useState(false);
+  const botById = new Map(bots.map((b) => [b.id, b]));
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -319,25 +352,35 @@ export function StatusPicker({
         }
       >
         <StatusIcon status={value} />
-        {showLabel ? <span className="truncate">{labels[value]}</span> : null}
+        {showLabel ? <span className="truncate">{statusLabel(value)}</span> : null}
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-44 p-1" onClick={(e) => e.stopPropagation()}>
-        {TICKET_STATUSES.map((status) => (
-          <button
-            key={status}
-            type="button"
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(false);
-              if (status !== value) onChange(status);
-            }}
-          >
-            <StatusIcon status={status} />
-            <span className="flex-1 truncate">{labels[status]}</span>
-            {status === value ? <Check className="size-3.5 text-muted-foreground" /> : null}
-          </button>
-        ))}
+      <PopoverContent align="start" className="w-52 p-1" onClick={(e) => e.stopPropagation()}>
+        {columnKeys.map((status) => {
+          const handoffId = handlerBotId(status);
+          const handoffBot = handoffId ? botById.get(handoffId) : undefined;
+          return (
+            <button
+              key={status}
+              type="button"
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                if (status !== value) onChange(status);
+              }}
+            >
+              <StatusIcon status={status} />
+              <span className="flex-1 truncate">{statusLabel(status)}</span>
+              {handoffBot ? (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <TicketBotAvatar bot={handoffBot} size={12} />
+                  <span className="max-w-14 truncate">{handoffBot.name}</span>
+                </span>
+              ) : null}
+              {status === value ? <Check className="size-3.5 shrink-0 text-muted-foreground" /> : null}
+            </button>
+          );
+        })}
       </PopoverContent>
     </Popover>
   );
@@ -473,7 +516,8 @@ export function DueDatePicker({
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const overdue = isTicketOverdue({ dueDate: value, status });
+  const { workflow } = useBoardWorkflow();
+  const overdue = isTicketOverdue({ dueDate: value, status }, workflow);
   const dateInputVal = value ? value.slice(0, 10) : "";
 
   return (

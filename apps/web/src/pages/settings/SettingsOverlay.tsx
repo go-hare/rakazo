@@ -43,6 +43,7 @@ import { SpacesSettingsPanel } from "./SpacesSettingsPanel";
 import { useSettingsNavItems } from "./settings-nav";
 import { UsageSettingsPanel } from "./UsageSettingsPanel";
 import { VoiceSettingsOverlay } from "./VoiceSettingsOverlay";
+import { WorkflowSettingsPanel } from "./WorkflowSettingsPanel";
 
 export function SettingsOverlay({
   space,
@@ -388,7 +389,7 @@ export function SettingsOverlay({
                 {/* Memory scrolls its own body and applies the same width there; Usage's table needs the room. */}
                 <div
                   className={
-                    section === "memory" || section === "usage"
+                    section === "memory" || section === "usage" || section === "workflows"
                       ? "contents"
                       : SETTINGS_CONTENT_WIDTH
                   }
@@ -434,6 +435,7 @@ export function SettingsOverlay({
                       onBusyChange={setVoiceBusy}
                     />
                   ) : null}
+                  {section === "workflows" ? <WorkflowSettingsPanel /> : null}
                   {section === "confirmations" ? <ApprovalRulesSettings scope="account" /> : null}
                   {section === "vault" ? <VaultSettings scope="account" /> : null}
                   {section === "messaging" && messagingEnabled ? <MessagingSettingsPanel /> : null}

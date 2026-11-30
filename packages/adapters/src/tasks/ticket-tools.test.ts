@@ -265,7 +265,7 @@ describe("ticket mutations", () => {
   it.each([
     ["title", " "],
     ["priority", "invalid-marker"],
-    ["status", "invalid-marker"],
+    ["status", "Invalid Status!"],
   ])("keeps invalid %s updates rejected with field-level feedback", async (field, value) => {
     const s = mutationDeps();
     const result = await updateTicket(s.deps, {
@@ -277,6 +277,19 @@ describe("ticket mutations", () => {
     expect(result).toHaveProperty("error", expect.stringContaining(field));
     expect(result).toHaveProperty("error", expect.not.stringContaining("invalid-marker"));
     expect(s.prisma.board.findUnique).not.toHaveBeenCalled();
+    expect(s.prisma.$transaction).not.toHaveBeenCalled();
+    expect(s.changes).not.toHaveBeenCalled();
+  });
+
+  it("rejects statuses not present in the board workflow without writing", async () => {
+    const s = mutationDeps();
+    const result = await updateTicket(s.deps, {
+      spaceId: "ws",
+      userId: "user-1",
+      id: "t1",
+      status: "nonexistent_stage",
+    });
+    expect(result).toHaveProperty("error", expect.stringContaining("status must be one of"));
     expect(s.prisma.$transaction).not.toHaveBeenCalled();
     expect(s.changes).not.toHaveBeenCalled();
   });
@@ -418,5 +431,71 @@ describe("ticket mutations", () => {
       updateTicket(s.deps, { spaceId: "ws", userId: "user-1", id: "t1", ownerBotId: "foreign" }),
     ).resolves.toHaveProperty("error");
     expect(s.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("supports custom workflow columns and hands off with stage instructions on status transition", async () => {
+    const s = mutationDeps();
+    s.prisma.board.findUnique.mockResolvedValue({
+      id: "board-1",
+      spaceId: "ws",
+      name: "Board",
+      ticketPrefix: "RAK",
+      nextNumber: 5,
+      workflowConfig: {
+        name: "研发交付",
+        description: "",
+        statuses: [
+          { key: "backlog", name: "Backlog", description: "", category: "unstarted", color: "#9ca3af", icon: "dotted", isSystem: true },
+          { key: "todo", name: "待办", description: "", category: "unstarted", color: "#6b7280", icon: "circle", isSystem: true },
+          { key: "doing", name: "开发", description: "", category: "started", color: "#eab308", icon: "half", isSystem: true },
+          { key: "qa", name: "QA 测试", description: "", category: "started", color: "#8b5cf6", icon: "three_quarters", isSystem: false },
+          { key: "done", name: "完成", description: "", category: "done", color: "#3b82f6", icon: "check", isSystem: true },
+          { key: "closed", name: "已取消", description: "", category: "closed", color: "#71717a", icon: "cross", isSystem: true },
+        ],
+        steps: [
+          { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+          { statusKey: "doing", handler: { type: "bot", botId: "bot-dev" }, instructions: "实现功能" },
+          {
+            statusKey: "qa",
+            handler: { type: "bot", botId: "bot-qa" },
+            instructions: "运行回归测试并核验边界条件",
+            nextStatusKey: "done",
+            backStatusKey: "doing",
+          },
+          { statusKey: "done", handler: { type: "none" }, instructions: "" },
+          { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+        ],
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never);
+    s.tx.ticket.findFirst.mockResolvedValue({
+      ...ticket({ id: "t1", status: "doing", assigneeBotId: "bot-dev" }),
+    } as never);
+    s.tx.ticket.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...ticket({ id: "t1", status: String(data.status ?? "qa") }),
+      assigneeBotId: (data.assigneeBotId as string | null) ?? "bot-dev",
+    }));
+
+    const result = await updateTicket(s.deps, {
+      spaceId: "ws",
+      botId: "bot-dev",
+      userId: "user-1",
+      id: "t1",
+      status: "qa",
+    });
+    expect("ticket" in result && result.ticket.status).toBe("qa");
+    expect("ticket" in result && result.ticket.assigneeBotId).toBe("bot-qa");
+    expect(s.changes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketId: "t1",
+        assigneeBotId: "bot-qa",
+        wakeAssignee: true,
+        wakePrompt: expect.stringContaining("运行回归测试并核验边界条件"),
+      }),
+    );
+    const wakePrompt = (s.changes.mock.calls[0]?.[0] as { wakePrompt?: string })?.wakePrompt ?? "";
+    expect(wakePrompt).toContain('"done"');
+    expect(wakePrompt).toContain('"doing"');
   });
 });

@@ -2923,15 +2923,16 @@ model IntegrationProviderConfig {
 }
 
 model Board {
-  id           String   @id @default(cuid())
-  spaceId      String   @unique
-  space        Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  name         String   @default("Board")
-  ticketPrefix String   @default("RAK")
-  nextNumber   Int      @default(1)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  tickets      Ticket[]
+  id             String   @id @default(cuid())
+  spaceId        String   @unique
+  space          Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  name           String   @default("Board")
+  ticketPrefix   String   @default("RAK")
+  nextNumber     Int      @default(1)
+  workflowConfig Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  tickets        Ticket[]
 
   @@map("boards")
 }

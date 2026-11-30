@@ -7,8 +7,13 @@ import {
   wakeRun,
   wakeTicketAssignee,
 } from "@rakazo/adapters";
-import type { Ticket } from "@rakazo/contracts";
-import { isTicketCompletedStatus, MessageBlock, parseTicketRef } from "@rakazo/contracts";
+import type { BoardWorkflow, Ticket } from "@rakazo/contracts";
+import {
+  isTicketCompletedStatus,
+  MessageBlock,
+  normalizeBoardWorkflow,
+  parseTicketRef,
+} from "@rakazo/contracts";
 import { escapeSearchWildcards } from "@rakazo/core";
 import type { Board as BoardRow, Prisma, PrismaClient, Ticket as TicketRow } from "@rakazo/db";
 import {
@@ -42,6 +47,7 @@ async function enrichTickets(
   spaceId: string,
   ticketPrefix: string,
   rows: TicketRow[],
+  workflow?: BoardWorkflow | null,
 ): Promise<Ticket[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.id);
@@ -80,11 +86,7 @@ async function enrichTickets(
     if (!child.parentTicketId) continue;
     const entry = subCounts.get(child.parentTicketId) ?? { total: 0, done: 0 };
     entry.total += 1;
-    if (
-      child.status === "done" ||
-      child.status === "closed" ||
-      isTicketCompletedStatus(child.status as Parameters<typeof isTicketCompletedStatus>[0])
-    ) {
+    if (isTicketCompletedStatus(child.status, workflow)) {
       entry.done += 1;
     }
     subCounts.set(child.parentTicketId, entry);
@@ -205,6 +207,96 @@ export function boardsRoutes(ctx: RouterContext) {
         }
         return toBoardDto(row);
       }),
+      updateWorkflow: boardEnabled.boards.updateWorkflow.handler(async ({ context, input }) => {
+        const board = await resolveSpaceBoard(deps.prisma, context.actor.spaceId, input.boardId);
+        const normalized = normalizeBoardWorkflow(input.workflow);
+
+        // Verify referenced handler bots belong to this space and are active.
+        const handlerBotIds = Array.from(
+          new Set(
+            normalized.steps.flatMap((step) =>
+              step.handler.type === "bot" ? [step.handler.botId] : [],
+            ),
+          ),
+        );
+        if (handlerBotIds.length > 0) {
+          const bots = await deps.prisma.bot.findMany({
+            where: {
+              id: { in: handlerBotIds },
+              spaceId: context.actor.spaceId,
+              archivedAt: null,
+            },
+            select: { id: true },
+          });
+          const validIds = new Set(bots.map((b) => b.id));
+          const missing = handlerBotIds.find((id) => !validIds.has(id));
+          if (missing) {
+            throw new ORPCError("BAD_REQUEST", { message: "Unknown handler bot in workflow." });
+          }
+        }
+
+        const stepKeySet = new Set(normalized.steps.map((s) => s.statusKey));
+        const mapping = input.statusMapping ?? {};
+
+        const { updatedBoard, migratedCount } = await deps.prisma.$transaction(async (tx) => {
+          const grouped = await tx.ticket.groupBy({
+            by: ["status"],
+            where: { boardId: board.id, spaceId: context.actor.spaceId },
+            _count: { _all: true },
+          });
+          const removedWithTickets = grouped.filter(
+            (g) => g._count._all > 0 && !stepKeySet.has(g.status),
+          );
+          for (const item of removedWithTickets) {
+            const dest = mapping[item.status];
+            if (!dest || !stepKeySet.has(dest)) {
+              throw new ORPCError("BAD_REQUEST", {
+                message: `Status "${item.status}" still has ${item.status ? item._count._all : 0} ticket(s); provide statusMapping to migrate them.`,
+              });
+            }
+          }
+          let migrated = 0;
+          for (const item of removedWithTickets) {
+            const dest = mapping[item.status]!;
+            const isDestCompleted = isTicketCompletedStatus(dest, normalized);
+            const res = await tx.ticket.updateMany({
+              where: { boardId: board.id, spaceId: context.actor.spaceId, status: item.status },
+              data: {
+                status: dest,
+                completedAt: isDestCompleted ? new Date() : null,
+              },
+            });
+            migrated += res.count;
+          }
+          const saved = await tx.board.update({
+            where: { id: board.id },
+            data: { workflowConfig: normalized as unknown as Prisma.InputJsonValue },
+          });
+          return { updatedBoard: saved, migratedCount: migrated };
+        });
+
+        await deps.boardEvents
+          .notify(context.actor.spaceId, { boardId: board.id })
+          .catch(() => undefined);
+
+        return {
+          board: toBoardDto(updatedBoard),
+          migratedCount,
+        };
+      }),
+      statusCounts: boardEnabled.boards.statusCounts.handler(async ({ context }) => {
+        const board = await ensureBoard(deps.prisma, context.actor.spaceId);
+        const grouped = await deps.prisma.ticket.groupBy({
+          by: ["status"],
+          where: { boardId: board.id, spaceId: context.actor.spaceId },
+          _count: { _all: true },
+        });
+        const counts: Record<string, number> = {};
+        for (const item of grouped) {
+          counts[item.status] = item._count._all;
+        }
+        return { counts };
+      }),
       subscribe: boardEnabled.boards.subscribe.handler(async function* ({ context }) {
         const spaceId = context.actor.spaceId;
         const events = withHeartbeats(context, (signal) =>
@@ -244,6 +336,7 @@ export function boardsRoutes(ctx: RouterContext) {
           context.actor.spaceId,
           board.ticketPrefix,
           rows,
+          normalizeBoardWorkflow(board.workflowConfig),
         );
         return { tickets };
       }),
@@ -261,6 +354,7 @@ export function boardsRoutes(ctx: RouterContext) {
           context.actor.spaceId,
           board.ticketPrefix,
           [row],
+          normalizeBoardWorkflow(board.workflowConfig),
         );
         return enriched!;
       }),

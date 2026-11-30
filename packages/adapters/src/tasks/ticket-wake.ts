@@ -3,6 +3,7 @@ import type { LabFeature } from "@rakazo/contracts";
 import {
   hasLab,
   isTicketCompletedStatus,
+  normalizeBoardWorkflow,
   resolveLabs,
   TicketStatusSchema,
 } from "@rakazo/contracts";
@@ -34,12 +35,15 @@ export async function wakeTicketAssignee(
         spaceId: input.spaceId,
         ...(input.requireAssigneeMatch !== false ? { assigneeBotId: input.botId } : {}),
       },
-      include: { board: { select: { ticketPrefix: true } } },
+      include: { board: { select: { ticketPrefix: true, workflowConfig: true } } },
     });
     if (!ticket) return null;
     const status = TicketStatusSchema.safeParse(ticket.status);
     if (!status.success) return null;
-    if (!input.allowCompleted && isTicketCompletedStatus(status.data)) return null;
+    const workflow = normalizeBoardWorkflow(
+      (ticket.board as { workflowConfig?: unknown }).workflowConfig,
+    );
+    if (!input.allowCompleted && isTicketCompletedStatus(status.data, workflow)) return null;
     if (!input.allowBacklog && status.data === "backlog") return null;
 
     const bot = await tx.bot.findFirst({

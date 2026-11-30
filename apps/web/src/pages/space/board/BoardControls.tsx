@@ -5,7 +5,7 @@ import type {
   TicketPriority,
   TicketStatus,
 } from "@rakazo/contracts";
-import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
+import { TICKET_PRIORITIES } from "@rakazo/contracts";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,7 +44,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useTicketPriorityLabels } from "../ticket-priority";
-import { useTicketStatusLabels } from "../ticket-status";
+import { useBoardWorkflow } from "./workflow-context";
 import {
   AssigneePicker,
   CompactSelect,
@@ -113,7 +113,7 @@ export function BoardHeader({
   onNewTicket: () => void;
   leftSlot?: React.ReactNode;
 }) {
-  const statusLabels = useTicketStatusLabels();
+  const { columnKeys, statusLabel } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   const activeFilterCount = countActiveFilters(filters);
   const workingCount = tickets.filter((t) => Boolean(t.activeRun)).length;
@@ -180,7 +180,7 @@ export function BoardHeader({
                 状态
               </div>
               <div className="flex flex-wrap gap-1">
-                {TICKET_STATUSES.map((status) => {
+                {columnKeys.map((status) => {
                   const active = filters.statuses.includes(status);
                   return (
                     <button
@@ -199,7 +199,7 @@ export function BoardHeader({
                       }`}
                     >
                       <StatusIcon status={status} className="size-3" />
-                      <span>{statusLabels[status]}</span>
+                      <span>{statusLabel(status)}</span>
                     </button>
                   );
                 })}
@@ -470,7 +470,7 @@ export function BoardHeader({
             <div className="space-y-1.5 border-t pt-2.5">
               <div className="text-[11px] font-medium text-muted-foreground">显示列</div>
               <div className="flex flex-wrap gap-1">
-                {TICKET_STATUSES.map((status) => {
+                {columnKeys.map((status) => {
                   const visible = !prefs.hiddenStatuses.includes(status);
                   return (
                     <button
@@ -491,7 +491,7 @@ export function BoardHeader({
                       }`}
                     >
                       <StatusIcon status={status} className="size-3" />
-                      <span>{statusLabels[status]}</span>
+                      <span>{statusLabel(status)}</span>
                     </button>
                   );
                 })}
@@ -551,7 +551,7 @@ export function FilterChipsBar({
   bots: Bot[];
   onChange: (next: BoardFilters) => void;
 }) {
-  const statusLabels = useTicketStatusLabels();
+  const { columnKeys, statusLabel } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   if (countActiveFilters(filters) === 0) return null;
 
@@ -584,7 +584,7 @@ export function FilterChipsBar({
           className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5"
         >
           <StatusIcon status={s} className="size-3" />
-          <span>{statusLabels[s]}</span>
+          <span>{statusLabel(s)}</span>
           <button
             type="button"
             onClick={() =>
@@ -679,7 +679,7 @@ export function BatchActionToolbar({
   onBatchDelete: () => void;
   onClear: () => void;
 }) {
-  const statusLabels = useTicketStatusLabels();
+  const { columnKeys, statusLabel } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -707,7 +707,7 @@ export function BatchActionToolbar({
             改状态
           </PopoverTrigger>
           <PopoverContent align="center" side="top" className="w-40 p-1">
-            {TICKET_STATUSES.map((s) => (
+            {columnKeys.map((s) => (
               <button
                 key={s}
                 type="button"
@@ -715,7 +715,7 @@ export function BatchActionToolbar({
                 onClick={() => onBatchUpdate({ status: s })}
               >
                 <StatusIcon status={s} className="size-3.5" />
-                <span>{statusLabels[s]}</span>
+                <span>{statusLabel(s)}</span>
               </button>
             ))}
           </PopoverContent>
@@ -862,6 +862,7 @@ export function CreateTicketModal({
     parentTicketId: string | null;
   }) => void;
 }) {
+  const { handlerBotId, isCompleted } = useBoardWorkflow();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<TicketStatus>(defaults?.status ?? "todo");
@@ -870,6 +871,8 @@ export function CreateTicketModal({
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(
     defaults?.assigneeBotId !== undefined ? defaults.assigneeBotId : (bots[0]?.id ?? null),
   );
+  const stepHandlerId = handlerBotId(status);
+  const stepHandlerBot = stepHandlerId ? bots.find((b) => b.id === stepHandlerId) : undefined;
   const [dueDate, setDueDate] = useState<string | null>(null);
   const [labelText, setLabelText] = useState("");
   const [parentTicketId, setParentTicketId] = useState<string | null>(
@@ -925,6 +928,7 @@ export function CreateTicketModal({
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             <StatusPicker
               value={status}
+              bots={bots}
               onChange={setStatus}
               className="border border-border/70 bg-muted/30"
             />
@@ -966,10 +970,14 @@ export function CreateTicketModal({
           <div className="flex items-center justify-between border-t pt-3">
             <span className="text-[11px] text-muted-foreground">
               {status === "backlog"
-                ? "放入「待规划」不会自动触发 Agent 执行"
-                : assigneeBotId
-                  ? "创建后将自动唤醒负责 Bot 在独立工单线程中执行"
-                  : "未指定负责人时仅创建工单"}
+                ? "放入 Backlog 不会自动触发 Agent 执行"
+                : isCompleted(status)
+                  ? "创建为已完成/已取消状态不会触发 Agent 执行"
+                  : assigneeBotId
+                    ? "创建后将自动唤醒负责 Bot 在独立工单线程中执行"
+                    : stepHandlerBot
+                      ? `未指定负责人时，创建后将按工作流自动交给 ${stepHandlerBot.name}`
+                      : "未指定负责人时仅创建工单"}
             </span>
             <div className="flex items-center gap-2">
               <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>

@@ -102,7 +102,7 @@ var permissionProxyTools = []map[string]any{
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"status":     map[string]any{"type": "string", "enum": []string{"backlog", "todo", "doing", "review", "blocked", "done", "closed"}, "description": "Filter by status."},
+				"status":     map[string]any{"type": "string", "description": "Filter by workflow status key (e.g. backlog, todo, doing, review, blocked, done, closed, or any custom board column key)."},
 				"ownerBotId": map[string]any{"type": "string", "description": "Filter by owner bot id."},
 				"cursor":     map[string]any{"type": "string", "description": "nextCursor from the previous page. Omit for the first page."},
 			},
@@ -129,7 +129,7 @@ var permissionProxyTools = []map[string]any{
 			"properties": map[string]any{
 				"title":          map[string]any{"type": "string", "description": "Short ticket title."},
 				"description":    map[string]any{"type": "string", "description": "Optional detail."},
-				"status":         map[string]any{"type": "string", "enum": []string{"backlog", "todo", "doing", "review", "blocked", "done", "closed"}},
+				"status":         map[string]any{"type": "string", "description": "Workflow status key (e.g. backlog, todo, doing, review, blocked, done, closed, or any custom board column key)."},
 				"priority":       map[string]any{"type": "string", "enum": []string{"low", "normal", "high", "urgent"}, "description": "Priority. Defaults to normal."},
 				"dueDate":        map[string]any{"type": "string", "description": "Optional ISO date string."},
 				"labels":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -150,7 +150,7 @@ var permissionProxyTools = []map[string]any{
 				"title":          map[string]any{"type": "string"},
 				"description":    map[string]any{"type": "string"},
 				"priority":       map[string]any{"type": "string", "enum": []string{"low", "normal", "high", "urgent"}},
-				"status":         map[string]any{"type": "string", "enum": []string{"backlog", "todo", "doing", "review", "blocked", "done", "closed"}},
+				"status":         map[string]any{"type": "string", "description": "Workflow status key (e.g. backlog, todo, doing, review, blocked, done, closed, or any custom board column key)."},
 				"dueDate":        map[string]any{"type": "string"},
 				"labels":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"parentTicketId": map[string]any{"type": "string"},

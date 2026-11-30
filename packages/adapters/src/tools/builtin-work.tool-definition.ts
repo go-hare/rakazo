@@ -3,7 +3,6 @@ import {
   TICKET_COMMENT_MAX_LENGTH,
   TICKET_DESCRIPTION_MAX_LENGTH,
   TICKET_PRIORITIES,
-  TICKET_STATUSES,
   TICKET_TITLE_MAX_LENGTH,
 } from "@rakazo/contracts";
 import {
@@ -255,7 +254,11 @@ export const workTools: ConnectorTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        status: { type: "string", enum: TICKET_STATUSES, description: "Filter by status." },
+        status: {
+          type: "string",
+          description:
+            "Filter by workflow status key (e.g. backlog, todo, doing, review, blocked, done, closed, or any custom board column key).",
+        },
         ownerBotId: { type: "string", description: "Filter by owner bot id." },
         cursor: {
           type: "string",
@@ -316,7 +319,11 @@ export const workTools: ConnectorTool[] = [
         title: { type: "string", maxLength: TICKET_TITLE_MAX_LENGTH },
         description: { type: "string", maxLength: TICKET_DESCRIPTION_MAX_LENGTH },
         priority: { type: "string", enum: TICKET_PRIORITIES },
-        status: { type: "string", enum: TICKET_STATUSES },
+        status: {
+          type: "string",
+          description:
+            "Target workflow status key (e.g. backlog, todo, doing, review, blocked, done, closed, or any custom board column key).",
+        },
         ownerBotId: { type: "string" },
       },
       required: ["id"],

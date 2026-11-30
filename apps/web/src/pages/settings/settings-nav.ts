@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Volume2,
   Wallet,
+  Workflow,
 } from "lucide-react";
 import type { ComponentType } from "react";
 import type { SettingsSection } from "../shell/shell-overlay-url";
@@ -41,6 +42,12 @@ export function useSettingsNavItems(available: {
     // Ordered by how many people need each page: the essentials, then optional features, then
     // the account's usage and admin pages.
     { id: "general", label: t`General`, icon: Settings },
+    {
+      id: "workflows",
+      label: "工作流",
+      icon: Workflow,
+      description: "自定义看板状态列顺序，以及工单进入每列时的自动交接 Bot 与阶段指令。",
+    },
     { id: "models", label: t`Models`, icon: Cpu, description: t`Which LLMs your bots use.` },
     {
       id: "confirmations",

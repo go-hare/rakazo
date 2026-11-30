@@ -61,10 +61,12 @@ describe("ticket contracts", () => {
     completedAt: null,
   };
 
-  it("accepts a ticket document and rejects unknown statuses", () => {
+  it("accepts built-in and custom workflow status keys and rejects malformed status keys", () => {
     expect(TicketSchema.parse(ticket).status).toBe("todo");
     expect(TicketSchema.parse({ ...ticket, status: "closed" }).status).toBe("closed");
-    expect(() => TicketSchema.parse({ ...ticket, status: "archived" })).toThrow();
+    expect(TicketSchema.parse({ ...ticket, status: "qa_review" }).status).toBe("qa_review");
+    expect(() => TicketSchema.parse({ ...ticket, status: "Bad Status!" })).toThrow();
+    expect(() => TicketSchema.parse({ ...ticket, status: "" })).toThrow();
   });
 
   it("orders statuses with backlog first, closed last, and treats done and closed as completed", () => {

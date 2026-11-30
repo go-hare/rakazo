@@ -39,6 +39,7 @@ import {
   MulticaTableView,
 } from "./board/BoardViews";
 import { TicketDetailView } from "./board/TicketDetailView";
+import { BoardWorkflowProvider } from "./board/workflow-context";
 
 const PREFS_STORAGE_KEY = "rakazo.multica-board.prefs.v1";
 
@@ -151,6 +152,7 @@ export function BoardPage() {
           opened = true;
           for await (const event of stream) {
             if (!active) return;
+            void queryClient.invalidateQueries({ queryKey: queries.boards.get.key() });
             refreshTicketQueries(event.ticketId);
             await refreshTickets();
           }
@@ -408,17 +410,19 @@ export function BoardPage() {
       );
     }
     return (
-      <TicketDetailView
-        ticket={target}
-        allTickets={allTickets}
-        bots={bots}
-        mode="page"
-        onBack={() => navigate("/app/board")}
-        onOpenTicket={(next) => navigate(`/app/board/${next.ref}`)}
-        onUpdateTicket={(patch) => void handleUpdateTicket(patch)}
-        onDeleteTicket={(id) => void handleDeleteTicket(id)}
-        onCreateSubIssue={handleCreateSubIssue}
-      />
+      <BoardWorkflowProvider workflow={boardQuery.data?.workflow}>
+        <TicketDetailView
+          ticket={target}
+          allTickets={allTickets}
+          bots={bots}
+          mode="page"
+          onBack={() => navigate("/app/board")}
+          onOpenTicket={(next) => navigate(`/app/board/${next.ref}`)}
+          onUpdateTicket={(patch) => void handleUpdateTicket(patch)}
+          onDeleteTicket={(id) => void handleDeleteTicket(id)}
+          onCreateSubIssue={handleCreateSubIssue}
+        />
+      </BoardWorkflowProvider>
     );
   }
 
@@ -452,7 +456,8 @@ export function BoardPage() {
   };
 
   return (
-    <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
+    <BoardWorkflowProvider workflow={boardQuery.data?.workflow}>
+      <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
       <BoardHeader
         boardName={boardQuery.data?.name ?? t`Board`}
         tickets={allTickets}
@@ -556,6 +561,7 @@ export function BoardPage() {
           onSubmit={(payload) => void handleCreateTicket(payload)}
         />
       ) : null}
-    </div>
+      </div>
+    </BoardWorkflowProvider>
   );
 }

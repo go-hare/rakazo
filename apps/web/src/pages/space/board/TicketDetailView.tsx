@@ -75,6 +75,7 @@ import {
   TicketBotAvatar,
 } from "./board-icons";
 import type { TicketPatch } from "./BoardViews";
+import { useBoardWorkflow } from "./workflow-context";
 
 function formatElapsed(isoStart: string | null | undefined, nowMs: number): string {
   if (!isoStart) return "";
@@ -216,7 +217,8 @@ export function TicketDetailView({
     () => allTickets.filter((t) => t.parentTicketId === ticket.id),
     [allTickets, ticket.id],
   );
-  const subDoneCount = subIssues.filter((t) => t.status === "done" || t.status === "closed").length;
+  const { isCompleted } = useBoardWorkflow();
+  const subDoneCount = subIssues.filter((t) => isCompleted(t.status)).length;
 
   const timeline = useMemo<TimelineItem[]>(() => {
     const items: TimelineItem[] = [
@@ -536,6 +538,7 @@ export function TicketDetailView({
                   <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                     <StatusPicker
                       value={ticket.status}
+                      bots={bots}
                       onChange={(status) => onUpdateTicket({ id: ticket.id, status })}
                       className="border border-border/70 bg-muted/30"
                     />
@@ -1021,6 +1024,7 @@ export function TicketDetailView({
                   <span className="text-[12px] text-muted-foreground">状态</span>
                   <StatusPicker
                     value={ticket.status}
+                    bots={bots}
                     onChange={(status) => onUpdateTicket({ id: ticket.id, status })}
                   />
 

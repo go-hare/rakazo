@@ -5,7 +5,7 @@ import type {
   TicketPriority,
   TicketStatus,
 } from "@rakazo/contracts";
-import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
+import { TICKET_PRIORITIES } from "@rakazo/contracts";
 import {
   Checkbox,
   Input,
@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { useTicketPriorityLabels } from "../ticket-priority";
-import { useTicketStatusLabels } from "../ticket-status";
+import { useBoardWorkflow } from "./workflow-context";
 import {
   AgentWorkingIndicator,
   AssigneePicker,
@@ -245,17 +245,18 @@ export function MulticaBoardView({
   onHideStatus,
   onHoverCard,
 }: SharedViewProps) {
-  const statusLabels = useTicketStatusLabels();
+  const { columnKeys, statusLabel, handlerBotId } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropColKey, setDropColKey] = useState<string | null>(null);
 
-  const visibleStatuses = TICKET_STATUSES.filter((s) => !prefs.hiddenStatuses.includes(s));
+  const visibleStatuses = columnKeys.filter((s) => !prefs.hiddenStatuses.includes(s));
 
   type BoardColumnSpec = {
     key: string;
     label: string;
     icon?: React.ReactNode;
+    handoffBot?: Bot;
     items: Ticket[];
     onDropTicket: (ticketId: string) => void;
     onCreate: () => void;
@@ -292,15 +293,19 @@ export function MulticaBoardView({
       onCreate: () => onQuickCreate({ status: "todo" }),
     }));
   } else {
-    columns = visibleStatuses.map((status) => ({
-      key: status,
-      label: statusLabels[status],
-      icon: <StatusIcon status={status} className="size-3.5" />,
-      items: tickets.filter((t) => t.status === status),
-      onDropTicket: (id) => onUpdateTicket({ id, status }),
-      onCreate: () => onQuickCreate({ status }),
-      onHide: () => onHideStatus(status),
-    }));
+    columns = visibleStatuses.map((status) => {
+      const handoffId = handlerBotId(status);
+      return {
+        key: status,
+        label: statusLabel(status),
+        icon: <StatusIcon status={status} className="size-3.5" />,
+        handoffBot: handoffId ? bots.find((b) => b.id === handoffId) : undefined,
+        items: tickets.filter((t) => t.status === status),
+        onDropTicket: (id) => onUpdateTicket({ id, status }),
+        onCreate: () => onQuickCreate({ status }),
+        onHide: () => onHideStatus(status),
+      };
+    });
   }
 
   return (
@@ -348,6 +353,15 @@ export function MulticaBoardView({
                 <span className="text-[12px] tabular-nums text-muted-foreground">
                   {col.items.length}
                 </span>
+                {col.handoffBot ? (
+                  <span
+                    title={`移入此列时自动交给 ${col.handoffBot.name}`}
+                    className="inline-flex min-w-0 items-center gap-1 rounded-full bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground ring-1 ring-border/60"
+                  >
+                    <TicketBotAvatar bot={col.handoffBot} size={12} />
+                    <span className="max-w-16 truncate">{col.handoffBot.name}</span>
+                  </span>
+                ) : null}
               </div>
               <div className="flex items-center gap-0.5">
                 {col.onHide ? (
@@ -428,9 +442,9 @@ export function MulticaListView({
   onUpdateTicket,
   onQuickCreate,
 }: SharedViewProps) {
-  const statusLabels = useTicketStatusLabels();
+  const { columnKeys, statusLabel } = useBoardWorkflow();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const visibleStatuses = TICKET_STATUSES.filter((s) => !prefs.hiddenStatuses.includes(s));
+  const visibleStatuses = columnKeys.filter((s) => !prefs.hiddenStatuses.includes(s));
 
   return (
     <div className="mx-auto max-w-6xl space-y-3 p-4">
@@ -451,7 +465,7 @@ export function MulticaListView({
                   <ChevronDown className="size-3.5 text-muted-foreground" />
                 )}
                 <StatusIcon status={status} />
-                <span>{statusLabels[status]}</span>
+                <span>{statusLabel(status)}</span>
                 <span className="font-normal tabular-nums text-muted-foreground">
                   {items.length}
                 </span>
@@ -549,7 +563,8 @@ export function MulticaTableView({
   onUpdateTicket,
   onQuickCreate,
 }: SharedViewProps) {
-  const statusLabels = useTicketStatusLabels();
+  const { columnKeys, statusLabel } = useBoardWorkflow();
+  const statusLabels = Object.fromEntries(columnKeys.map((k) => [k, statusLabel(k)]));
   const priorityLabels = useTicketPriorityLabels();
   const [tableSearch, setTableSearch] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -719,9 +734,9 @@ export function MulticaTableView({
   const groups =
     prefs.groupBy === "none"
       ? [{ key: "all", label: "", items: visibleTickets.filter((t) => !t.parentTicketId) }]
-      : TICKET_STATUSES.filter((s) => !prefs.hiddenStatuses.includes(s)).map((status) => ({
+      : columnKeys.filter((s) => !prefs.hiddenStatuses.includes(s)).map((status) => ({
           key: status,
-          label: statusLabels[status],
+          label: statusLabel(status),
           status,
           items: visibleTickets.filter((t) => t.status === status && !t.parentTicketId),
         }));
@@ -827,9 +842,9 @@ export function MulticaSwimlaneView({
   onQuickCreate,
   onHoverCard,
 }: SharedViewProps) {
-  const statusLabels = useTicketStatusLabels();
+  const { columnKeys, statusLabel } = useBoardWorkflow();
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const visibleStatuses = TICKET_STATUSES.filter((s) => !prefs.hiddenStatuses.includes(s));
+  const visibleStatuses = columnKeys.filter((s) => !prefs.hiddenStatuses.includes(s));
 
   type Lane = {
     key: string;
@@ -882,7 +897,7 @@ export function MulticaSwimlaneView({
               className="flex w-[250px] shrink-0 items-center gap-1.5 px-2 text-[12px] font-semibold"
             >
               <StatusIcon status={status} />
-              <span>{statusLabels[status]}</span>
+              <span>{statusLabel(status)}</span>
             </div>
           ))}
         </div>

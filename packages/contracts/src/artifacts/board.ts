@@ -11,13 +11,516 @@ export const TICKET_STATUSES = [
   "done",
   "closed",
 ] as const;
-export const TicketStatusSchema = z.enum(TICKET_STATUSES);
+export type BuiltinTicketStatus = (typeof TICKET_STATUSES)[number];
+export const TicketStatusKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(
+    /^[a-z][a-z0-9_-]*$/,
+    "Status key must start with a lowercase letter and contain only lowercase letters, digits, underscores, or hyphens",
+  );
+export const TicketStatusSchema = TicketStatusKeySchema;
 export type TicketStatus = z.infer<typeof TicketStatusSchema>;
 
+export const BOARD_STATUS_CATEGORIES = ["unstarted", "started", "done", "closed"] as const;
+export const BoardStatusCategorySchema = z.enum(BOARD_STATUS_CATEGORIES);
+export type BoardStatusCategory = z.infer<typeof BoardStatusCategorySchema>;
+
+export const BOARD_STATUS_ICONS = [
+  "dotted",
+  "circle",
+  "half",
+  "three_quarters",
+  "check",
+  "slash",
+  "cross",
+] as const;
+export const BoardStatusIconSchema = z.enum(BOARD_STATUS_ICONS);
+export type BoardStatusIcon = z.infer<typeof BoardStatusIconSchema>;
+
+export const BoardStatusConfigSchema = z.object({
+  key: TicketStatusKeySchema,
+  name: z.string().trim().min(1).max(40),
+  description: z.string().max(240).default(""),
+  category: BoardStatusCategorySchema,
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .default("#6b7280"),
+  icon: BoardStatusIconSchema,
+  isSystem: z.boolean().default(false),
+});
+export type BoardStatusConfig = z.infer<typeof BoardStatusConfigSchema>;
+
+export const BoardWorkflowHandlerSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("none") }),
+  z.object({ type: z.literal("bot"), botId: Id }),
+]);
+export type BoardWorkflowHandler = z.infer<typeof BoardWorkflowHandlerSchema>;
+
+export const BoardWorkflowStepSchema = z.object({
+  statusKey: TicketStatusKeySchema,
+  handler: BoardWorkflowHandlerSchema.default({ type: "none" }),
+  instructions: z.string().max(4000).default(""),
+  nextStatusKey: TicketStatusKeySchema.nullable().optional(),
+  backStatusKey: TicketStatusKeySchema.nullable().optional(),
+});
+export type BoardWorkflowStep = z.infer<typeof BoardWorkflowStepSchema>;
+
+export const BoardWorkflowSchema = z.object({
+  name: z.string().trim().min(1).max(80).default("默认工作流"),
+  description: z.string().max(300).default(""),
+  statuses: z.array(BoardStatusConfigSchema).min(3).max(40),
+  steps: z.array(BoardWorkflowStepSchema).min(3).max(30),
+});
+export type BoardWorkflow = z.infer<typeof BoardWorkflowSchema>;
+
+export const DEFAULT_BOARD_STATUSES: readonly BoardStatusConfig[] = [
+  {
+    key: "backlog",
+    name: "Backlog",
+    description: "暂存想法，不自动触发 Bot",
+    category: "unstarted",
+    color: "#9ca3af",
+    icon: "dotted",
+    isSystem: true,
+  },
+  {
+    key: "todo",
+    name: "待办",
+    description: "就绪待处理",
+    category: "unstarted",
+    color: "#6b7280",
+    icon: "circle",
+    isSystem: true,
+  },
+  {
+    key: "doing",
+    name: "进行中",
+    description: "正在开发或执行",
+    category: "started",
+    color: "#eab308",
+    icon: "half",
+    isSystem: true,
+  },
+  {
+    key: "review",
+    name: "审核中",
+    description: "等待验收或审查",
+    category: "started",
+    color: "#22c55e",
+    icon: "three_quarters",
+    isSystem: true,
+  },
+  {
+    key: "blocked",
+    name: "已阻塞",
+    description: "因外部原因暂时阻塞",
+    category: "started",
+    color: "#ef4444",
+    icon: "slash",
+    isSystem: true,
+  },
+  {
+    key: "done",
+    name: "完成",
+    description: "已完成交付",
+    category: "done",
+    color: "#3b82f6",
+    icon: "check",
+    isSystem: true,
+  },
+  {
+    key: "closed",
+    name: "已取消",
+    description: "已关闭或取消",
+    category: "closed",
+    color: "#71717a",
+    icon: "cross",
+    isSystem: true,
+  },
+];
+
+export const DEFAULT_BOARD_WORKFLOW: BoardWorkflow = {
+  name: "默认工作流",
+  description: "标准 7 列看板流程，支持随时自定义列顺序与每列自动交接 Bot。",
+  statuses: DEFAULT_BOARD_STATUSES.map((s) => ({ ...s })),
+  steps: DEFAULT_BOARD_STATUSES.map((s) => ({
+    statusKey: s.key,
+    handler: { type: "none" as const },
+    instructions: "",
+    nextStatusKey: null,
+    backStatusKey: null,
+  })),
+};
+
+export const WORKFLOW_FIXED_STATUSES = new Set<string>([
+  "backlog",
+  "todo",
+  "blocked",
+  "done",
+  "closed",
+]);
+
+export function statusAcceptsWorkflowHandoff(
+  statusKey: string,
+  workflow?: BoardWorkflow | null,
+): boolean {
+  if (statusKey === "backlog" || statusKey === "blocked" || statusKey === "done" || statusKey === "closed") {
+    return false;
+  }
+  if (workflow) {
+    const entry = workflow.statuses.find((s) => s.key === statusKey);
+    if (entry && (entry.category === "done" || entry.category === "closed")) return false;
+  }
+  return true;
+}
+
+/** Ensures built-in statuses exist, deduplicates keys, and preserves valid anchor ordering. */
+export function normalizeBoardWorkflow(raw: unknown): BoardWorkflow {
+  const parsed = BoardWorkflowSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ...DEFAULT_BOARD_WORKFLOW,
+      statuses: DEFAULT_BOARD_WORKFLOW.statuses.map((s) => ({ ...s })),
+      steps: DEFAULT_BOARD_WORKFLOW.steps.map((s) => ({ ...s, handler: { ...s.handler } })),
+    };
+  }
+  const input = parsed.data;
+  const statusMap = new Map<string, BoardStatusConfig>();
+  for (const s of input.statuses) {
+    if (!statusMap.has(s.key)) {
+      statusMap.set(s.key, { ...s });
+    }
+  }
+  for (const builtin of DEFAULT_BOARD_STATUSES) {
+    const existing = statusMap.get(builtin.key);
+    if (!existing) {
+      statusMap.set(builtin.key, { ...builtin });
+    } else {
+      statusMap.set(builtin.key, {
+        ...existing,
+        category: builtin.category,
+        isSystem: true,
+      });
+    }
+  }
+  const statuses = Array.from(statusMap.values());
+
+  const stepMap = new Map<string, BoardWorkflowStep>();
+  const middleOrder: string[] = [];
+  let includeBacklog = false;
+  let includeBlocked = false;
+  for (const step of input.steps) {
+    if (!statusMap.has(step.statusKey) || stepMap.has(step.statusKey)) continue;
+    stepMap.set(step.statusKey, {
+      statusKey: step.statusKey,
+      handler: step.handler.type === "bot" ? { type: "bot", botId: step.handler.botId } : { type: "none" },
+      instructions: step.instructions ?? "",
+      nextStatusKey: step.nextStatusKey ?? null,
+      backStatusKey: step.backStatusKey ?? null,
+    });
+    if (step.statusKey === "backlog") includeBacklog = true;
+    else if (step.statusKey === "blocked") includeBlocked = true;
+    else if (!WORKFLOW_FIXED_STATUSES.has(step.statusKey)) middleOrder.push(step.statusKey);
+  }
+
+  const makeStep = (key: string): BoardWorkflowStep =>
+    stepMap.get(key) ?? {
+      statusKey: key,
+      handler: { type: "none" },
+      instructions: "",
+      nextStatusKey: null,
+      backStatusKey: null,
+    };
+
+  const orderedKeys = [
+    ...(includeBacklog ? ["backlog"] : []),
+    "todo",
+    ...middleOrder,
+    ...(includeBlocked ? ["blocked"] : []),
+    "done",
+    "closed",
+  ];
+  const validStepSet = new Set(orderedKeys);
+  const steps = orderedKeys.map((key) => {
+    const step = makeStep(key);
+    const accepts = statusAcceptsWorkflowHandoff(key, { ...input, statuses, steps: [] });
+    return {
+      statusKey: key,
+      handler: accepts ? step.handler : ({ type: "none" } as const),
+      instructions: accepts ? step.instructions : "",
+      nextStatusKey:
+        accepts && step.nextStatusKey && validStepSet.has(step.nextStatusKey) && step.nextStatusKey !== key
+          ? step.nextStatusKey
+          : null,
+      backStatusKey:
+        accepts && step.backStatusKey && validStepSet.has(step.backStatusKey) && step.backStatusKey !== key
+          ? step.backStatusKey
+          : null,
+    };
+  });
+
+  return {
+    name: input.name || DEFAULT_BOARD_WORKFLOW.name,
+    description: input.description ?? "",
+    statuses,
+    steps,
+  };
+}
+
 /** `done` is finished-but-open for review; `closed` is terminal, so both stamp completion. */
-export function isTicketCompletedStatus(status: TicketStatus): boolean {
+export function isTicketCompletedStatus(
+  status: TicketStatus,
+  workflow?: BoardWorkflow | null,
+): boolean {
+  if (workflow) {
+    const entry = workflow.statuses.find((s) => s.key === status);
+    if (entry) return entry.category === "done" || entry.category === "closed";
+  }
   return status === "done" || status === "closed";
 }
+
+export function resolveWorkflowNextStatusKey(
+  workflow: BoardWorkflow,
+  statusKey: string,
+): string | null {
+  const idx = workflow.steps.findIndex((s) => s.statusKey === statusKey);
+  if (idx < 0) return null;
+  const step = workflow.steps[idx];
+  if (!step) return null;
+  if (step.nextStatusKey && workflow.steps.some((s) => s.statusKey === step.nextStatusKey)) {
+    return step.nextStatusKey;
+  }
+  if (isTicketCompletedStatus(statusKey, workflow)) return null;
+  for (let i = idx + 1; i < workflow.steps.length; i += 1) {
+    const candidate = workflow.steps[i];
+    if (!candidate || candidate.statusKey === "blocked") continue;
+    const entry = workflow.statuses.find((s) => s.key === candidate.statusKey);
+    if (entry?.category === "closed") continue;
+    return candidate.statusKey;
+  }
+  return null;
+}
+
+export function buildWorkflowHandoffPrompt(input: {
+  ref: string;
+  title: string;
+  workflow: BoardWorkflow;
+  step: BoardWorkflowStep;
+  isNewTicket?: boolean;
+}): string {
+  const statusOf = (key: string) => input.workflow.statuses.find((s) => s.key === key);
+  const currentMeta = statusOf(input.step.statusKey);
+  const stageLabel = currentMeta ? `${currentMeta.name} (${currentMeta.key})` : input.step.statusKey;
+  const lines: string[] = [
+    input.isNewTicket
+      ? `Ticket ${input.ref} ("${input.title}") was created in stage "${stageLabel}" and handed off to you.`
+      : `Ticket ${input.ref} ("${input.title}") moved to stage "${stageLabel}" and was handed off to you.`,
+  ];
+  if (input.step.instructions.trim()) {
+    lines.push("", "Stage instructions:", input.step.instructions.trim());
+  }
+  const nextKey = resolveWorkflowNextStatusKey(input.workflow, input.step.statusKey);
+  const backKey = input.step.backStatusKey ?? null;
+  const hasBlocked = input.workflow.steps.some((s) => s.statusKey === "blocked");
+  const transitionLines: string[] = [];
+  if (nextKey) {
+    const nextMeta = statusOf(nextKey);
+    transitionLines.push(
+      `- When this stage is complete, update the ticket status to "${nextKey}" (${nextMeta?.name ?? nextKey}) via ticket_update.`,
+    );
+  }
+  if (backKey) {
+    const backMeta = statusOf(backKey);
+    transitionLines.push(
+      `- If the work needs changes or rework, comment clearly and send it back to "${backKey}" (${backMeta?.name ?? backKey}) via ticket_update.`,
+    );
+  }
+  if (hasBlocked && input.step.statusKey !== "blocked") {
+    transitionLines.push(
+      `- If blocked by external dependencies, set status to "blocked" and explain why in a comment.`,
+    );
+  }
+  if (transitionLines.length > 0) {
+    lines.push("", "Workflow transitions:", ...transitionLines);
+  }
+  lines.push(
+    "",
+    "Read the full ticket description and comment history with ticket_get before acting, post concise updates with ticket_comment, and move the status with ticket_update when done.",
+  );
+  return lines.join("\n");
+}
+
+export interface BoardWorkflowTemplate {
+  id: "default" | "engineering" | "content" | "triage";
+  name: string;
+  summary: string;
+  build: (existingStatuses?: readonly BoardStatusConfig[]) => BoardWorkflow;
+}
+
+function buildTemplateWorkflow(
+  name: string,
+  description: string,
+  customStatuses: readonly BoardStatusConfig[],
+  stepKeys: readonly string[],
+  existingStatuses?: readonly BoardStatusConfig[],
+  defaultInstructions?: Record<string, { instructions: string; backStatusKey?: string }>,
+): BoardWorkflow {
+  const map = new Map<string, BoardStatusConfig>();
+  for (const s of DEFAULT_BOARD_STATUSES) map.set(s.key, { ...s });
+  for (const s of existingStatuses ?? []) {
+    if (!map.has(s.key)) map.set(s.key, { ...s });
+  }
+  for (const s of customStatuses) map.set(s.key, { ...s });
+  return normalizeBoardWorkflow({
+    name,
+    description,
+    statuses: Array.from(map.values()),
+    steps: stepKeys.map((statusKey) => ({
+      statusKey,
+      handler: { type: "none" as const },
+      instructions: defaultInstructions?.[statusKey]?.instructions ?? "",
+      nextStatusKey: null,
+      backStatusKey: defaultInstructions?.[statusKey]?.backStatusKey ?? null,
+    })),
+  });
+}
+
+export const BOARD_WORKFLOW_TEMPLATES: readonly BoardWorkflowTemplate[] = [
+  {
+    id: "default",
+    name: "默认工作流",
+    summary: "Backlog → 待办 → 进行中 → 审核中 → 已阻塞 → 完成 → 已取消",
+    build: (existing) =>
+      buildTemplateWorkflow(
+        "默认工作流",
+        "标准 7 列看板流程，可按需调整列顺序或为每列配置交接 Bot。",
+        [],
+        ["backlog", "todo", "doing", "review", "blocked", "done", "closed"],
+        existing,
+      ),
+  },
+  {
+    id: "engineering",
+    name: "研发交付",
+    summary: "开发 → 审查 → QA 测试，适合代码实现、Code Review 与测试验收",
+    build: (existing) =>
+      buildTemplateWorkflow(
+        "研发交付",
+        "需求经由开发、代码审查与 QA 验证后交付完成。",
+        [
+          {
+            key: "qa",
+            name: "QA 测试",
+            description: "执行集成测试与回归验证",
+            category: "started",
+            color: "#8b5cf6",
+            icon: "three_quarters",
+            isSystem: false,
+          },
+        ],
+        ["backlog", "todo", "doing", "review", "qa", "blocked", "done", "closed"],
+        existing,
+        {
+          doing: { instructions: "完成代码实现与单元测试，自测通过后提交审查。" },
+          review: {
+            instructions: "检查实现质量、边界条件与安全性；通过后交给 QA，需修改时写明原因退回进行中。",
+            backStatusKey: "doing",
+          },
+          qa: {
+            instructions: "验证核心场景与回归用例；全部通过后移至完成，发现问题退回进行中。",
+            backStatusKey: "doing",
+          },
+        },
+      ),
+  },
+  {
+    id: "content",
+    name: "内容生产",
+    summary: "起草 → 审校 → 待发布，适合文档、文章与营销内容协作",
+    build: (existing) =>
+      buildTemplateWorkflow(
+        "内容生产",
+        "内容从起草、编辑审校到待发布上线的协作流水线。",
+        [
+          {
+            key: "drafting",
+            name: "起草中",
+            description: "撰写初稿内容",
+            category: "started",
+            color: "#f59e0b",
+            icon: "half",
+            isSystem: false,
+          },
+          {
+            key: "editing",
+            name: "审校中",
+            description: "校对事实、结构与表达",
+            category: "started",
+            color: "#10b981",
+            icon: "three_quarters",
+            isSystem: false,
+          },
+          {
+            key: "ready_to_publish",
+            name: "待发布",
+            description: "定稿等待排版与发布",
+            category: "started",
+            color: "#06b6d4",
+            icon: "three_quarters",
+            isSystem: false,
+          },
+        ],
+        ["backlog", "todo", "drafting", "editing", "ready_to_publish", "done", "closed"],
+        existing,
+        {
+          drafting: { instructions: "根据需求完成初稿并补充必要参考资料。" },
+          editing: {
+            instructions: "审核逻辑、事实与行文风格；需重写时写明批注退回起草中。",
+            backStatusKey: "drafting",
+          },
+        },
+      ),
+  },
+  {
+    id: "triage",
+    name: "社区与工单维护",
+    summary: "分类排查 → 处理中 → 等待回复，适合问题分诊与客户支持",
+    build: (existing) =>
+      buildTemplateWorkflow(
+        "社区与工单维护",
+        "对反馈先分诊定位，再处理跟进或等待用户补充信息。",
+        [
+          {
+            key: "triaging",
+            name: "分类排查",
+            description: "复现问题、补充标签与优先级",
+            category: "started",
+            color: "#ec4899",
+            icon: "circle",
+            isSystem: false,
+          },
+          {
+            key: "waiting_reply",
+            name: "等待回复",
+            description: "已回复并等待进一步确认",
+            category: "started",
+            color: "#6366f1",
+            icon: "three_quarters",
+            isSystem: false,
+          },
+        ],
+        ["backlog", "todo", "triaging", "doing", "waiting_reply", "blocked", "done", "closed"],
+        existing,
+        {
+          triaging: { instructions: "核对复现步骤、补充严重级别，明确根因后转入处理中。" },
+        },
+      ),
+  },
+];
 
 export const TICKET_PRIORITIES = ["low", "normal", "high", "urgent"] as const;
 export const TicketPrioritySchema = z.enum(TICKET_PRIORITIES);
@@ -74,10 +577,29 @@ export const BoardSchema = z.object({
   spaceId: Id,
   name: z.string(),
   ticketPrefix: z.string(),
+  workflow: BoardWorkflowSchema.default(DEFAULT_BOARD_WORKFLOW),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Board = z.infer<typeof BoardSchema>;
+
+export const UpdateBoardWorkflowInput = z.object({
+  boardId: Id.optional(),
+  workflow: BoardWorkflowSchema,
+  statusMapping: z.record(z.string(), TicketStatusKeySchema).optional(),
+});
+export type UpdateBoardWorkflowInput = z.infer<typeof UpdateBoardWorkflowInput>;
+
+export const UpdateBoardWorkflowOutput = z.object({
+  board: BoardSchema,
+  migratedCount: z.number().int().nonnegative(),
+});
+export type UpdateBoardWorkflowOutput = z.infer<typeof UpdateBoardWorkflowOutput>;
+
+export const BoardStatusCountsOutput = z.object({
+  counts: z.record(z.string(), z.number().int().nonnegative()),
+});
+export type BoardStatusCountsOutput = z.infer<typeof BoardStatusCountsOutput>;
 
 export const RenameBoardInput = z
   .object({

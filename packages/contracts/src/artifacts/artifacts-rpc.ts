@@ -14,6 +14,7 @@ import {
   BatchUpdateTicketsInput,
   BoardEventSchema,
   BoardSchema,
+  BoardStatusCountsOutput,
   CommentTicketInput,
   CreateTicketInput,
   DeleteTicketInput,
@@ -28,6 +29,8 @@ import {
   TicketRunSchema,
   TicketSchema,
   TicketThreadMessageSchema,
+  UpdateBoardWorkflowInput,
+  UpdateBoardWorkflowOutput,
   UpdateTicketInput,
 } from "./board.js";
 import { PageAskEventSchema, PageAskInputSchema } from "./page-abilities.js";
@@ -58,6 +61,8 @@ export const artifactsRpc = {
     list: oc.output(z.array(BoardSchema)),
     get: oc.output(BoardSchema),
     rename: oc.input(RenameBoardInput).output(BoardSchema),
+    updateWorkflow: oc.input(UpdateBoardWorkflowInput).output(UpdateBoardWorkflowOutput),
+    statusCounts: oc.output(BoardStatusCountsOutput),
     subscribe: oc.output(eventIterator(BoardEventSchema)),
   },
   tickets: {

@@ -1,5 +1,15 @@
-import type { Bot, Ticket, TicketPriority, TicketStatus } from "@rakazo/contracts";
-import { TICKET_PRIORITIES, TICKET_STATUSES } from "@rakazo/contracts";
+import type {
+  BoardWorkflow,
+  Bot,
+  Ticket,
+  TicketPriority,
+  TicketStatus,
+} from "@rakazo/contracts";
+import {
+  isTicketCompletedStatus,
+  TICKET_PRIORITIES,
+  TICKET_STATUSES,
+} from "@rakazo/contracts";
 
 export type BoardViewMode = "board" | "list" | "table" | "swimlane";
 export type BoardGroupBy = "status" | "assignee" | "priority" | "none";
@@ -102,8 +112,11 @@ export function countActiveFilters(filters: BoardFilters): number {
   return n;
 }
 
-export function isTicketOverdue(ticket: Pick<Ticket, "dueDate" | "status">): boolean {
-  if (!ticket.dueDate || ticket.status === "done" || ticket.status === "closed") return false;
+export function isTicketOverdue(
+  ticket: Pick<Ticket, "dueDate" | "status">,
+  workflow?: BoardWorkflow | null,
+): boolean {
+  if (!ticket.dueDate || isTicketCompletedStatus(ticket.status, workflow)) return false;
   const due = new Date(ticket.dueDate);
   if (Number.isNaN(due.getTime())) return false;
   const today = new Date();
