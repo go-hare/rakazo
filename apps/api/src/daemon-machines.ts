@@ -311,14 +311,12 @@ export function mountDaemonMachines(
     }
     const body = (await c.req.json().catch(() => null)) as {
       name?: unknown;
-      image?: unknown;
       idleTimeoutSec?: unknown;
     } | null;
     try {
       const created = await runAsSystem("create cloud sandbox daemon machine", () =>
         cloudSandboxes.createCloudSandbox(user.userId, {
           name: typeof body?.name === "string" ? body.name : undefined,
-          image: typeof body?.image === "string" ? body.image : undefined,
           idleTimeoutSec:
             typeof body?.idleTimeoutSec === "number" && body.idleTimeoutSec >= 60
               ? Math.floor(body.idleTimeoutSec)
@@ -359,6 +357,12 @@ export function mountDaemonMachines(
     );
     if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
       return c.json({ error: "Cloud machine not found" }, 404);
+    }
+    const busy = await runAsSystem("check active turns before sleeping cloud sandbox", () =>
+      machines.store.hasActiveTurns(machineId),
+    );
+    if (busy) {
+      return c.json({ error: "当前云沙箱有正在执行的任务，请等待完成或停止后再休眠。" }, 409);
     }
     await runAsSystem("sleep cloud sandbox machine", () =>
       cloudSandboxes.sleepCloudSandbox(machineId),
@@ -705,7 +709,15 @@ export function createDaemonRunGateway(
         return "unassigned" as const;
       }
 
-      const machine = await machines.store.getMachine(pin.machineId);
+      const machine =
+        typeof machines.store.getMachine === "function"
+          ? await machines.store.getMachine(pin.machineId)
+          : {
+              id: pin.machineId,
+              name: pin.machineId,
+              kind: "local" as const,
+              sandboxProvider: null,
+            };
       if (!machine) {
         return failRunDirectly(
           input,

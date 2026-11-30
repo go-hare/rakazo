@@ -59,7 +59,44 @@ const HOP_BY_HOP_HEADERS = new Set([
   "authorization",
   "x-api-key",
   "x-goog-api-key",
+  "cookie",
+  "origin",
+  "referer",
+  "x-forwarded-for",
+  "x-real-ip",
 ]);
+
+const ALLOWED_POST_PATHS = [
+  /^\/(v1\/)?messages(\/count_tokens)?$/,
+  /^\/(v1\/)?chat\/completions$/,
+  /^\/(v1\/)?completions$/,
+  /^\/(v1\/)?responses$/,
+  /^\/(v1\/)?embeddings$/,
+  /^\/(v1beta\/)?models\/[a-zA-Z0-9._-]+:(generateContent|streamGenerateContent|countTokens)$/,
+];
+
+const ALLOWED_GET_PATHS = [/^\/(v1\/|v1beta\/)?models(\/[a-zA-Z0-9._-]+)?$/];
+
+export function isAllowedModelProxyRequest(method: string, restPath: string): boolean {
+  if (
+    !restPath.startsWith("/") ||
+    restPath.includes("..") ||
+    restPath.includes("\\") ||
+    restPath.includes("//") ||
+    /%2e/i.test(restPath) ||
+    /%2f/i.test(restPath)
+  ) {
+    return false;
+  }
+  const upper = method.toUpperCase();
+  if (upper === "POST") {
+    return ALLOWED_POST_PATHS.some((re) => re.test(restPath));
+  }
+  if (upper === "GET") {
+    return ALLOWED_GET_PATHS.some((re) => re.test(restPath));
+  }
+  return false;
+}
 
 function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
@@ -552,6 +589,10 @@ export function mountDaemonModelProxyRoutes(app: Hono, proxy: DaemonModelProxy) 
     const prefix = `/api/daemon-model-proxy/${turnToken}`;
     let restPath = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : "";
     if (!restPath.startsWith("/")) restPath = `/${restPath}`;
+    const method = c.req.method.toUpperCase();
+    if (!isAllowedModelProxyRequest(method, restPath)) {
+      return c.json({ error: { message: "Model proxy endpoint or method not allowed" } }, 403);
+    }
     // Avoid double /v1 when both upstreamBaseUrl and client path include /v1.
     if (grant.upstreamBaseUrl.endsWith("/v1") && restPath.startsWith("/v1/")) {
       restPath = restPath.slice(3);
@@ -571,7 +612,6 @@ export function mountDaemonModelProxyRoutes(app: Hono, proxy: DaemonModelProxy) 
       headers.set("anthropic-version", "2023-06-01");
     }
 
-    const method = c.req.method.toUpperCase();
     const hasBody = method !== "GET" && method !== "HEAD";
     const body = hasBody ? await c.req.arrayBuffer() : undefined;
 

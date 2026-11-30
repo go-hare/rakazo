@@ -4,6 +4,7 @@ import {
   buildCliProxyConfig,
   checkCliProtocolCompatibility,
   createDaemonModelProxy,
+  isAllowedModelProxyRequest,
   mountDaemonModelProxyRoutes,
 } from "./daemon-model-proxy.js";
 
@@ -110,5 +111,42 @@ describe("daemon-model-proxy", () => {
       { method: "POST" },
     );
     expect(afterRevoke.status).toBe(401);
+  });
+
+  it("blocks path traversal, disallowed endpoints, and disallowed HTTP methods with 403", async () => {
+    expect(isAllowedModelProxyRequest("POST", "/v1/messages")).toBe(true);
+    expect(isAllowedModelProxyRequest("POST", "/chat/completions")).toBe(true);
+    expect(isAllowedModelProxyRequest("GET", "/v1/models")).toBe(true);
+    expect(isAllowedModelProxyRequest("POST", "/../billing/keys")).toBe(false);
+    expect(isAllowedModelProxyRequest("POST", "/%2e%2e/organization/api_keys")).toBe(false);
+    expect(isAllowedModelProxyRequest("POST", "/v1/organization/api_keys")).toBe(false);
+    expect(isAllowedModelProxyRequest("DELETE", "/v1/messages")).toBe(false);
+
+    const proxy = createDaemonModelProxy();
+    const app = new Hono();
+    mountDaemonModelProxyRoutes(app, proxy);
+    const { token, revoke } = proxy.issueGrant({
+      protocol: "openai",
+      provider: "openai",
+      modelId: "gpt-4o",
+      upstreamBaseUrl: "https://api.openai.example/v1",
+      headers: { Authorization: "Bearer sk-real-secret" },
+    });
+
+    try {
+      const blockedAdmin = await app.request(
+        `http://127.0.0.1/api/daemon-model-proxy/${token}/organization/api_keys`,
+        { method: "GET" },
+      );
+      expect(blockedAdmin.status).toBe(403);
+
+      const blockedMethod = await app.request(
+        `http://127.0.0.1/api/daemon-model-proxy/${token}/chat/completions`,
+        { method: "DELETE" },
+      );
+      expect(blockedMethod.status).toBe(403);
+    } finally {
+      revoke();
+    }
   });
 });

@@ -9,6 +9,18 @@ const DEFAULT_CLOUD_SANDBOX_IMAGE =
   process.env.RAKAZO_CLOUD_SANDBOX_IMAGE?.trim() || "rakazo-sandbox:latest";
 const DEFAULT_CLOUD_CWD = "/workspace";
 const DEFAULT_IDLE_TIMEOUT_SEC = 1800;
+const MAX_CLOUD_SANDBOXES_PER_USER = Math.max(
+  1,
+  Number.parseInt(process.env.RAKAZO_MAX_CLOUD_SANDBOXES_PER_USER || "3", 10) || 3,
+);
+
+function sanitizeMachineName(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw ?? "")
+    .replace(/[\r\n\t\0]+/g, " ")
+    .trim()
+    .slice(0, 64);
+  return cleaned || fallback;
+}
 
 export type MachinesHub = ReturnType<typeof createMachines>;
 
@@ -74,18 +86,26 @@ export function createCloudSandboxManager(deps: {
 
   async function createCloudSandbox(
     userId: string,
-    input: { name?: string; image?: string; idleTimeoutSec?: number } = {},
+    input: { name?: string; idleTimeoutSec?: number } = {},
   ) {
-    const image = input.image?.trim() || DEFAULT_CLOUD_SANDBOX_IMAGE;
+    const image = DEFAULT_CLOUD_SANDBOX_IMAGE;
     await ensureDockerReady(image);
 
     const existing = await deps.machines.store.list(userId);
     const cloudCount = existing.filter((m) => m.kind === "cloud").length;
-    const name = input.name?.trim() || `Cloud Sandbox ${cloudCount + 1}`;
+    if (cloudCount >= MAX_CLOUD_SANDBOXES_PER_USER) {
+      throw new Error(
+        `每个账号最多同时创建 ${MAX_CLOUD_SANDBOXES_PER_USER} 个云沙箱，请先移除闲置云沙箱后再创建。`,
+      );
+    }
+    const name = sanitizeMachineName(input.name, `Cloud Sandbox ${cloudCount + 1}`);
     const shortId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const volumeName = `rakazo-ws-${shortId}`;
     const containerName = `rakazo-sandbox-${shortId}`;
-    const idleTimeoutSec = input.idleTimeoutSec ?? DEFAULT_IDLE_TIMEOUT_SEC;
+    const idleTimeoutSec = Math.min(
+      86_400,
+      Math.max(60, input.idleTimeoutSec ?? DEFAULT_IDLE_TIMEOUT_SEC),
+    );
 
     const issued = await deps.machines.store.issueCloud({
       userId,
@@ -109,6 +129,10 @@ export function createCloudSandboxManager(deps: {
           "rakazo.managed=true",
           "--label",
           `rakazo.machine_id=${issued.id}`,
+          "--memory=2g",
+          "--cpus=2",
+          "--pids-limit=256",
+          "--security-opt=no-new-privileges:true",
           "--add-host=host.docker.internal:host-gateway",
           "-v",
           `${volumeName}:${DEFAULT_CLOUD_CWD}`,

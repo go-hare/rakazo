@@ -140,6 +140,11 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
   const [probing, setProbing] = useState(false);
 
   useEffect(() => {
+    setExpanded(false);
+  }, [botId]);
+
+  useEffect(() => {
+    if (expanded) return;
     const nextRuntime = savedRuntimeValue || runtimeChoices[0]?.value || "";
     const [nextMachineId] = nextRuntime.split("::");
     const nextMachine = machines.find((m) => m.id === nextMachineId);
@@ -151,7 +156,16 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
         ? pin.useRakazoModel
         : nextMachine?.kind === "cloud",
     );
-  }, [botId, savedRuntimeValue, pin?.cwd, pin?.permission, pin?.useRakazoModel, machines, runtimeChoices]);
+  }, [
+    botId,
+    expanded,
+    savedRuntimeValue,
+    pin?.cwd,
+    pin?.permission,
+    pin?.useRakazoModel,
+    machines,
+    runtimeChoices,
+  ]);
 
   const selectedMachine = useMemo(() => {
     if (!runtimeValue) return undefined;
