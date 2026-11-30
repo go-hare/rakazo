@@ -261,22 +261,37 @@ export function SidebarRoster({
                   (item.kind === "bot" && !inGroup && active?.id === item.chat.id) ||
                   (item.kind === "group" && inGroup && activeGroup?.id === item.chat.id);
                 const compact = botsSidebarDensity === "compact";
-                const workStatusLabel =
-                  item.kind === "bot" ? rosterWorkStatusLabel(item.chat.status) : null;
+                const groupMembers =
+                  item.kind === "group" && item.chat.id === activeSnapshot?.groupId
+                    ? (activeSnapshot.members ?? item.chat.members)
+                    : item.kind === "group"
+                      ? item.chat.members
+                      : [];
+                // Each sidebar row reflects ONLY its own conversation thread:
+                // - Bot DM row uses `threadStatus` (so group-chat work doesn't spin the DM row).
+                // - Group row uses the group's own thread status (`item.chat.status` / active member).
+                const rowStatus =
+                  item.kind === "bot"
+                    ? (item.chat.threadStatus ?? item.chat.status)
+                    : (item.chat.status ??
+                        groupMembers.find((member) => member.status && member.status !== "idle")
+                          ?.status ??
+                        "idle");
+                const workStatusLabel = rosterWorkStatusLabel(rowStatus);
                 const rowError =
                   item.kind === "bot" &&
                   (rosterHasUndismissedRunError(item.chat.runErrorId, dismissedRunErrorIds) ||
                     (active?.id === item.chat.id && Boolean(displayedRunError)));
                 const compactStatusLabel =
-                  (compact || mini || tiles) && item.kind === "bot"
+                  compact || mini || tiles
                     ? rowError
                       ? t`Error`
-                      : compactRosterStatusLabel(item.chat.status)
+                      : compactRosterStatusLabel(rowStatus)
                     : null;
                 const previewLine =
                   workStatusLabel ??
                   (item.kind === "bot"
-                    ? item.chat.preview || (item.chat.status !== "idle" ? item.chat.status : "")
+                    ? item.chat.preview || (rowStatus !== "idle" ? rowStatus : "")
                     : item.chat.preview ||
                       item.chat.members.map((member) => member.name).join(", "));
                 const rosterLine = compact ? compactStatusLabel : previewLine;
@@ -295,12 +310,6 @@ export function SidebarRoster({
                 const rowSameList =
                   Boolean(draggedBotId) && groupBotIds.includes(draggedBotId ?? "");
                 const rowDropKey = `row:${item.kind}:${item.chat.id}`;
-                const groupMembers =
-                  item.kind === "group" && item.chat.id === activeSnapshot?.groupId
-                    ? (activeSnapshot.members ?? item.chat.members)
-                    : item.kind === "group"
-                      ? item.chat.members
-                      : [];
                 const avatarSize = tiles ? 56 : mini ? 40 : compact ? 28 : 38;
                 const avatar =
                   item.kind === "bot" ? (
@@ -309,7 +318,7 @@ export function SidebarRoster({
                       color={item.chat.color}
                       identity={item.chat.id}
                       size={avatarSize}
-                      status={item.chat.status}
+                      status={rowStatus}
                     />
                   ) : (
                     <GroupAvatar members={groupMembers} size={avatarSize} />
@@ -498,11 +507,7 @@ export function SidebarRoster({
                             <div
                               dir="auto"
                               data-roster-status={
-                                rowError
-                                  ? "error"
-                                  : item.kind === "bot"
-                                    ? item.chat.status
-                                    : undefined
+                                rowError ? "error" : rowStatus !== "idle" ? rowStatus : undefined
                               }
                               className={`mt-0.5 flex items-center gap-1 text-label ${
                                 rowError
@@ -564,7 +569,7 @@ export function SidebarRoster({
                                   color={item.chat.color}
                                   identity={item.chat.id}
                                   size={18}
-                                  status={item.chat.status}
+                                  status={rowStatus}
                                 />
                               ) : (
                                 <GroupAvatar members={groupMembers} size={18} />

@@ -33,6 +33,7 @@ export const GroupSchema = z.object({
   members: z.array(GroupMemberSchema),
   threadId: Id,
   preview: z.string(),
+  status: z.string().optional(),
   unread: z.boolean(),
   /** Hidden from the viewer's chat list until then; past, the chat has just woken. */
   snoozedUntil: z.string().nullable().optional(),

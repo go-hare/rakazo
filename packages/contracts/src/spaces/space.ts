@@ -40,6 +40,7 @@ export const SpaceGroupSchema = GroupSchema.pick({
   sectionId: true,
   members: true,
   preview: true,
+  status: true,
   unread: true,
   snoozedUntil: true,
   updatedAt: true,

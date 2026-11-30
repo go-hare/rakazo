@@ -67,6 +67,7 @@ describe("listSpaceGroupsForSpaces", () => {
           },
         ],
         preview: "Escalation pending",
+        status: "running",
         unread: true,
         snoozedUntil: "2026-08-21T09:00:00.000Z",
         updatedAt: "2026-08-20T00:00:00.000Z",
@@ -76,6 +77,51 @@ describe("listSpaceGroupsForSpaces", () => {
     expect(query.select).not.toHaveProperty("userId");
     expect(query.select).not.toHaveProperty("archivedAt");
     expect(query.select).not.toHaveProperty("createdAt");
+  });
+
+  it("ignores active member runs belonging to another thread when computing group status", async () => {
+    const findMany = vi.fn().mockResolvedValue([
+      {
+        id: "group-2",
+        spaceId: "workspace-2",
+        name: "Quiet crew",
+        pinned: false,
+        sectionId: null,
+        updatedAt: new Date("2026-08-20T00:00:00.000Z"),
+        thread: {
+          id: "thread-group-2",
+          reads: [],
+        },
+        members: [
+          {
+            bot: {
+              id: "bot-1",
+              name: "Chief",
+              color: "#111",
+              avatarSet: "organic",
+              runs: [{ status: "running", threadId: "thread-dm-chief" }],
+            },
+          },
+          {
+            bot: {
+              id: "bot-2",
+              name: "cc",
+              color: "#222",
+              avatarSet: "organic",
+              runs: [],
+            },
+          },
+        ],
+      },
+    ]);
+    const repos = createGroupRepos({
+      chatGroup: { findMany },
+      $queryRaw: vi.fn().mockResolvedValue([]),
+    } as unknown as PrismaClient);
+
+    const listed = await repos.listSpaceGroupsForSpaces(["workspace-2"], "user-1");
+    expect(listed[0]?.status).toBe("idle");
+    expect(listed[0]?.members.map((m) => m.status)).toEqual(["idle", "idle"]);
   });
 });
 

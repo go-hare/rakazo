@@ -43,7 +43,7 @@ type GroupRecord = {
       name: string;
       color: string;
       avatarSet?: string;
-      runs: Array<{ status: string }>;
+      runs: Array<{ status: string; threadId?: string }>;
     } | null;
   }>;
 };
@@ -53,6 +53,7 @@ type SpaceGroupRecord = Pick<
   "id" | "spaceId" | "name" | "pinned" | "sectionId" | "updatedAt" | "members"
 > & {
   thread: {
+    id: string;
     reads: Array<{ unread: boolean; snoozedUntil: Date | null }>;
     messages: Array<{ blocks: unknown }>;
   } | null;
@@ -63,14 +64,31 @@ function presentMembers<T extends { bot: object | null }>(members: T[]) {
   return members.filter((member): member is T & { bot: NonNullable<T["bot"]> } => !!member.bot);
 }
 
-function mapGroupMembers(members: GroupRecord["members"]): GroupMember[] {
+function groupThreadRuns(
+  runs: ReadonlyArray<{ status: string; threadId?: string }>,
+  groupThreadId: string,
+): Array<{ status: string }> {
+  return runs.filter((run) => run.threadId === undefined || run.threadId === groupThreadId);
+}
+
+function mapGroupMembers(
+  members: GroupRecord["members"],
+  groupThreadId: string,
+): GroupMember[] {
   return presentMembers(members).map(({ bot }) => ({
     botId: bot.id,
     name: bot.name,
     color: bot.color,
     avatarSet: resolveBotAvatarSet(bot.avatarSet),
-    status: primaryActiveRun(bot.runs)?.status ?? "idle",
+    status: primaryActiveRun(groupThreadRuns(bot.runs, groupThreadId))?.status ?? "idle",
   }));
+}
+
+function groupRunStatus(members: GroupRecord["members"], groupThreadId: string): string {
+  const active = presentMembers(members).flatMap(({ bot }) =>
+    groupThreadRuns(bot.runs, groupThreadId),
+  );
+  return primaryActiveRun(active)?.status ?? "idle";
 }
 
 function mapGroup(group: GroupRecord): Group {
@@ -83,9 +101,10 @@ function mapGroup(group: GroupRecord): Group {
     pinned: group.pinned,
     sectionId: group.sectionId,
     archivedAt: group.archivedAt?.toISOString() ?? null,
-    members: mapGroupMembers(group.members),
+    members: mapGroupMembers(group.members, group.thread.id),
     threadId: group.thread.id,
     preview,
+    status: groupRunStatus(group.members, group.thread.id),
     unread: unreadFor(group.thread),
     snoozedUntil: snoozedUntilFor(group.thread),
     updatedAt: group.updatedAt.toISOString(),
@@ -101,8 +120,9 @@ function mapSpaceGroup(group: SpaceGroupRecord): SpaceGroup {
     name: group.name,
     pinned: group.pinned,
     sectionId: group.sectionId,
-    members: mapGroupMembers(group.members),
+    members: mapGroupMembers(group.members, group.thread.id),
     preview: previewFromBlocks(group.thread.messages[0]?.blocks),
+    status: groupRunStatus(group.members, group.thread.id),
     unread: unreadFor(group.thread),
     snoozedUntil: snoozedUntilFor(group.thread),
     updatedAt: group.updatedAt.toISOString(),
