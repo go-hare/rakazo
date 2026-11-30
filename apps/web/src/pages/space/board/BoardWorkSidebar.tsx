@@ -48,6 +48,7 @@ import {
 import { useMemo, useState } from "react";
 import { StatusIcon } from "./board-icons";
 import type { BoardFilters } from "./board-state";
+import { filterAndSortTickets } from "./board-state";
 import { useBoardWorkflow } from "./workflow-context";
 
 export type WorkNavScope =
@@ -189,10 +190,12 @@ export function BoardWorkSidebar({
   const [saving, setSaving] = useState(false);
   const [deletingProject, setDeletingProject] = useState<BoardProjectConfig | null>(null);
 
-  const isCollapsed = (key: string) => Boolean(collapsedMap[key]);
-  const toggleCollapsed = (key: string) => {
+  const isCollapsed = (key: string, defaultCollapsed = false) =>
+    key in collapsedMap ? Boolean(collapsedMap[key]) : defaultCollapsed;
+  const toggleCollapsed = (key: string, defaultCollapsed = false) => {
     setCollapsedMap((prev) => {
-      const next = { ...prev, [key]: !prev[key] };
+      const current = key in prev ? Boolean(prev[key]) : defaultCollapsed;
+      const next = { ...prev, [key]: !current };
       saveCollapsedMap(next);
       return next;
     });
@@ -231,6 +234,13 @@ export function BoardWorkSidebar({
   const [viewName, setViewName] = useState("");
 
   const runningTickets = useMemo(() => tickets.filter((t) => Boolean(t.activeRun)), [tickets]);
+  const backlogTickets = useMemo(
+    () =>
+      tickets
+        .filter((t) => t.status === "backlog")
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+    [tickets],
+  );
   const activeTickets = useMemo(
     () =>
       tickets
@@ -240,10 +250,10 @@ export function BoardWorkSidebar({
   );
   const noProjectTickets = useMemo(() => tickets.filter((t) => !t.projectId), [tickets]);
   const noProjectActivePreview = useMemo(
-    () => activeTickets.filter((t) => !t.projectId).slice(0, 3),
+    () => activeTickets.filter((t) => !t.projectId).slice(0, 5),
     [activeTickets],
   );
-  const allActivePreview = useMemo(() => activeTickets.slice(0, 3), [activeTickets]);
+  const allActivePreview = useMemo(() => activeTickets.slice(0, 5), [activeTickets]);
 
   const allInboxEvents = useMemo<InboxEvent[]>(() => {
     const out: InboxEvent[] = [];
@@ -443,8 +453,42 @@ export function BoardWorkSidebar({
         : "text-foreground/80 hover:bg-sidebar-accent/60 hover:text-foreground"
     }`;
 
-  const renderNestedTickets = (items: Ticket[]) => {
-    if (items.length === 0) return null;
+  const renderNodeChevron = (key: string, label: string, defaultCollapsed = false) => {
+    const collapsed = isCollapsed(key, defaultCollapsed);
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        title={collapsed ? `展开${label}列表` : `收起${label}列表`}
+        aria-label={collapsed ? `展开${label}列表` : `收起${label}列表`}
+        aria-expanded={!collapsed}
+        onClick={(e) => {
+          e.stopPropagation();
+          toggleCollapsed(key, defaultCollapsed);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleCollapsed(key, defaultCollapsed);
+          }
+        }}
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+      >
+        {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
+      </span>
+    );
+  };
+
+  const renderNestedTickets = (items: Ticket[], showEmpty = false) => {
+    if (items.length === 0) {
+      if (!showEmpty) return null;
+      return (
+        <div className="mt-0.5 ml-3.5 border-s border-border/70 py-1 pl-3.5 text-[11px] text-muted-foreground/70">
+          暂无任务
+        </div>
+      );
+    }
     return (
       <div className="mt-0.5 ml-3.5 space-y-0.5 border-s border-border/70 pl-2">
         {items.map((t) => {
@@ -707,105 +751,126 @@ export function BoardWorkSidebar({
                   <span className="text-[11px] tabular-nums text-muted-foreground">
                     {tickets.length}
                   </span>
-                  {allActivePreview.length > 0 ? (
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      title={isCollapsed("node:all") ? "展开进行中任务" : "收起进行中任务"}
-                      aria-label={isCollapsed("node:all") ? "展开全部任务列表" : "收起全部任务列表"}
-                      aria-expanded={!isCollapsed("node:all")}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleCollapsed("node:all");
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          toggleCollapsed("node:all");
-                        }
-                      }}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      {isCollapsed("node:all") ? (
-                        <ChevronRight className="size-3" />
-                      ) : (
-                        <ChevronDown className="size-3" />
-                      )}
-                    </span>
-                  ) : null}
+                  {renderNodeChevron("node:all", "全部任务", false)}
                 </button>
-                {!isCollapsed("node:all") ? renderNestedTickets(allActivePreview) : null}
+                {!isCollapsed("node:all", false) ? renderNestedTickets(allActivePreview, true) : null}
               </div>
 
-              <button
-                type="button"
-                onClick={() => onSelectScope({ kind: "builtin", id: "active" })}
-                className={navBtnClass(isSelected({ kind: "builtin", id: "active" }))}
-              >
-                <UserCircle className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">我的工作</span>
-                {activeTickets.length > 0 ? (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onSelectScope({ kind: "builtin", id: "active" })}
+                  className={navBtnClass(isSelected({ kind: "builtin", id: "active" }))}
+                >
+                  <UserCircle className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">我的工作</span>
                   <span className="text-[11px] tabular-nums text-muted-foreground">
                     {activeTickets.length}
                   </span>
-                ) : null}
-              </button>
+                  {renderNodeChevron("node:active", "我的工作", true)}
+                </button>
+                {!isCollapsed("node:active", true)
+                  ? renderNestedTickets(activeTickets.slice(0, 5), true)
+                  : null}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => onSelectScope({ kind: "builtin", id: "running" })}
-                className={navBtnClass(isSelected({ kind: "builtin", id: "running" }))}
-              >
-                <BotIcon className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">运行中</span>
-                {runningTickets.length > 0 ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--mc-brand)_14%,transparent)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--mc-brand)]">
-                    <span className="size-1.5 animate-pulse rounded-full bg-[var(--mc-brand)]" />
-                    {runningTickets.length}
-                  </span>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onSelectScope({ kind: "builtin", id: "backlog" })}
-                className={navBtnClass(isSelected({ kind: "builtin", id: "backlog" }))}
-              >
-                <CircleDashed className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">待规划</span>
-              </button>
-
-              {savedViews.map((view) => (
-                <div key={view.id} className="group flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => onSelectScope({ kind: "saved", id: view.id })}
-                    className={navBtnClass(isSelected({ kind: "saved", id: view.id }))}
-                  >
-                    <Bookmark className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{view.name}</span>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      title={`删除视图「${view.name}」`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void deleteSavedView(view);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.stopPropagation();
-                          void deleteSavedView(view);
-                        }
-                      }}
-                      className="hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive group-hover:inline-flex"
-                    >
-                      <Trash2 className="size-3" />
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onSelectScope({ kind: "builtin", id: "running" })}
+                  className={navBtnClass(isSelected({ kind: "builtin", id: "running" }))}
+                >
+                  <BotIcon className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">运行中</span>
+                  {runningTickets.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--mc-brand)_14%,transparent)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--mc-brand)]">
+                      <span className="size-1.5 animate-pulse rounded-full bg-[var(--mc-brand)]" />
+                      {runningTickets.length}
                     </span>
-                  </button>
-                </div>
-              ))}
+                  ) : (
+                    <span className="text-[11px] tabular-nums text-muted-foreground">0</span>
+                  )}
+                  {renderNodeChevron("node:running", "运行中", true)}
+                </button>
+                {!isCollapsed("node:running", true)
+                  ? renderNestedTickets(runningTickets.slice(0, 5), true)
+                  : null}
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onSelectScope({ kind: "builtin", id: "backlog" })}
+                  className={navBtnClass(isSelected({ kind: "builtin", id: "backlog" }))}
+                >
+                  <CircleDashed className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">待规划</span>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {backlogTickets.length}
+                  </span>
+                  {renderNodeChevron("node:backlog", "待规划", true)}
+                </button>
+                {!isCollapsed("node:backlog", true)
+                  ? renderNestedTickets(backlogTickets.slice(0, 5), true)
+                  : null}
+              </div>
+
+              {savedViews.map((view) => {
+                const viewKey = `node:saved:${view.id}`;
+                const viewMatches = filterAndSortTickets(
+                  tickets,
+                  {
+                    search: "",
+                    statuses: view.statuses,
+                    priorities: view.priorities,
+                    assigneeIds: view.assigneeIds,
+                    labels: view.labels,
+                    projectIds: view.projectIds ?? [],
+                    customProperties: view.customProperties ?? {},
+                    runningOnly: view.runningOnly,
+                  },
+                  { showSubIssues: true, sortBy: "updated_at", sortDir: "asc" },
+                );
+                return (
+                  <div key={view.id}>
+                    <div className="group flex items-center">
+                      <button
+                        type="button"
+                        onClick={() => onSelectScope({ kind: "saved", id: view.id })}
+                        className={navBtnClass(isSelected({ kind: "saved", id: view.id }))}
+                      >
+                        <Bookmark className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 flex-1 truncate">{view.name}</span>
+                        <span className="text-[11px] tabular-nums text-muted-foreground group-hover:hidden">
+                          {viewMatches.length}
+                        </span>
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          title={`删除视图「${view.name}」`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void deleteSavedView(view);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.stopPropagation();
+                              void deleteSavedView(view);
+                            }
+                          }}
+                          className="hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive group-hover:inline-flex"
+                        >
+                          <Trash2 className="size-3" />
+                        </span>
+                        {renderNodeChevron(viewKey, `视图「${view.name}」`, true)}
+                      </button>
+                    </div>
+                    {!isCollapsed(viewKey, true)
+                      ? renderNestedTickets(viewMatches.slice(0, 5), true)
+                      : null}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
         </section>
@@ -858,42 +923,17 @@ export function BoardWorkSidebar({
                   <span className="text-[11px] tabular-nums text-muted-foreground">
                     {noProjectTickets.length}
                   </span>
-                  {noProjectActivePreview.length > 0 ? (
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      title={isCollapsed("node:project:__none__") ? "展开无项目任务" : "收起无项目任务"}
-                      aria-label={isCollapsed("node:project:__none__") ? "展开无项目任务列表" : "收起无项目任务列表"}
-                      aria-expanded={!isCollapsed("node:project:__none__")}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleCollapsed("node:project:__none__");
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          toggleCollapsed("node:project:__none__");
-                        }
-                      }}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      {isCollapsed("node:project:__none__") ? (
-                        <ChevronRight className="size-3" />
-                      ) : (
-                        <ChevronDown className="size-3" />
-                      )}
-                    </span>
-                  ) : null}
+                  {renderNodeChevron("node:project:__none__", "无项目任务", false)}
                 </button>
-                {!isCollapsed("node:project:__none__")
-                  ? renderNestedTickets(noProjectActivePreview)
+                {!isCollapsed("node:project:__none__", false)
+                  ? renderNestedTickets(noProjectActivePreview, true)
                   : null}
               </div>
 
               {projects.map((project) => {
-                const count = tickets.filter((t) => t.projectId === project.id).length;
-                const preview = activeTickets.filter((t) => t.projectId === project.id).slice(0, 3);
+                const projectTickets = tickets.filter((t) => t.projectId === project.id);
+                const count = projectTickets.length;
+                const preview = activeTickets.filter((t) => t.projectId === project.id).slice(0, 5);
                 const nodeKey = `node:project:${project.id}`;
                 return (
                   <div key={project.id}>
@@ -944,36 +984,10 @@ export function BoardWorkSidebar({
                             <Trash2 className="size-3" />
                           </span>
                         </span>
-                        {preview.length > 0 ? (
-                          <span
-                            role="button"
-                            tabIndex={0}
-                            title={isCollapsed(nodeKey) ? `展开「${project.name}」任务` : `收起「${project.name}」任务`}
-                            aria-label={isCollapsed(nodeKey) ? `展开「${project.name}」任务列表` : `收起「${project.name}」任务列表`}
-                            aria-expanded={!isCollapsed(nodeKey)}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleCollapsed(nodeKey);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                toggleCollapsed(nodeKey);
-                              }
-                            }}
-                            className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-                          >
-                            {isCollapsed(nodeKey) ? (
-                              <ChevronRight className="size-3" />
-                            ) : (
-                              <ChevronDown className="size-3" />
-                            )}
-                          </span>
-                        ) : null}
+                        {renderNodeChevron(nodeKey, `「${project.name}」任务`, true)}
                       </button>
                     </div>
-                    {!isCollapsed(nodeKey) ? renderNestedTickets(preview) : null}
+                    {!isCollapsed(nodeKey, true) ? renderNestedTickets(preview, true) : null}
                   </div>
                 );
               })}
