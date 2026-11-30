@@ -481,6 +481,24 @@ export function normalizeBoardWorkflow(raw: unknown): BoardWorkflow {
   };
 }
 
+export function resolveTicketWorkflow(
+  workflow: BoardWorkflow,
+  projectId?: string | null,
+): BoardWorkflow {
+  if (!projectId) return workflow;
+  const project = (workflow.projects ?? []).find((p) => p.id === projectId);
+  if (!project?.workflowId) return workflow;
+  const matched = (workflow.workflows ?? []).find((w) => w.id === project.workflowId);
+  if (!matched) return workflow;
+  return {
+    ...workflow,
+    name: matched.name,
+    description: matched.description,
+    steps: matched.steps,
+    activeWorkflowId: matched.id,
+  };
+}
+
 /** `done` is finished-but-open for review; `closed` is terminal, so both stamp completion. */
 export function isTicketCompletedStatus(
   status: TicketStatus,

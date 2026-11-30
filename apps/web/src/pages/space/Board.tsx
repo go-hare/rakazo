@@ -6,7 +6,7 @@ import type {
   TicketPriority,
   TicketStatus,
 } from "@rakazo/contracts";
-import { isTicketCompletedStatus } from "@rakazo/contracts";
+import { isTicketCompletedStatus, resolveTicketWorkflow } from "@rakazo/contracts";
 import { abortableDelay, isRetryableError, reconnectDelayMs, retryDelayMs } from "@rakazo/core";
 import { fetchFresh } from "@rakazo/core/query";
 import { buttonVariants, Spinner, toast } from "@rakazo/ui-web";
@@ -107,22 +107,9 @@ export function BoardPage() {
   const baseWorkflow = boardQuery.data?.workflow;
   const effectiveWorkflow = useMemo<BoardWorkflow | undefined>(() => {
     if (!baseWorkflow) return undefined;
-    if (scope.kind === "project" && scope.id !== "__none__") {
-      const project = (baseWorkflow.projects ?? []).find((p) => p.id === scope.id);
-      if (project?.workflowId) {
-        const matched = (baseWorkflow.workflows ?? []).find((w) => w.id === project.workflowId);
-        if (matched) {
-          return {
-            ...baseWorkflow,
-            name: matched.name,
-            description: matched.description,
-            steps: matched.steps,
-            activeWorkflowId: matched.id,
-          };
-        }
-      }
-    }
-    return baseWorkflow;
+    const projectId =
+      scope.kind === "project" && scope.id !== "__none__" ? scope.id : null;
+    return resolveTicketWorkflow(baseWorkflow, projectId);
   }, [baseWorkflow, scope]);
 
   // Prune stale status filters if the active workflow removed a custom column.
@@ -472,9 +459,11 @@ export function BoardPage() {
   const handleCreateSubIssue = useCallback(
     async (payload: { title: string; parentTicketId: string; assigneeBotId: string | null }) => {
       try {
+        const parent = allTickets.find((item) => item.id === payload.parentTicketId);
         const created = await rpc.tickets.create({
           title: payload.title,
           parentTicketId: payload.parentTicketId,
+          ...(parent?.projectId ? { projectId: parent.projectId } : {}),
           assigneeBotId: payload.assigneeBotId,
           status: "todo",
           priority: "normal",
@@ -485,20 +474,33 @@ export function BoardPage() {
         toast.error(errorText(err));
       }
     },
-    [refreshBoard],
+    [allTickets, refreshBoard],
   );
 
   const handlePersistWorkflow = useCallback(
     async (next: BoardWorkflow, successMessage: string) => {
       try {
-        await rpc.boards.updateWorkflow({ workflow: next });
-        await queryClient.invalidateQueries({ queryKey: queries.boards.get.key() });
+        // Merge only sidebar-owned catalogs (projects / savedViews) onto the Space's baseWorkflow
+        // so creating or editing a project while viewing another project's workflow never overwrites
+        // the Space's default active workflow.
+        const merged = baseWorkflow
+          ? {
+              ...baseWorkflow,
+              projects: next.projects ?? baseWorkflow.projects ?? [],
+              savedViews: next.savedViews ?? baseWorkflow.savedViews ?? [],
+            }
+          : next;
+        await rpc.boards.updateWorkflow({ workflow: merged });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: queries.boards.get.key() }),
+          queryClient.invalidateQueries({ queryKey: ticketsOptions.queryKey }),
+        ]);
         toast.success(successMessage);
       } catch (err) {
         toast.error(errorText(err));
       }
     },
-    [queryClient, queries.boards.get],
+    [baseWorkflow, queryClient, queries.boards.get, ticketsOptions.queryKey],
   );
 
   const activeProjectId = scope.kind === "project" && scope.id !== "__none__" ? scope.id : null;
@@ -510,6 +512,12 @@ export function BoardPage() {
       scope={scope}
       onSelectScope={(next) => {
         setScope(next);
+        if (next.kind === "builtin" && next.id === "backlog" && prefs.hiddenStatuses.includes("backlog")) {
+          updatePrefs({
+            ...prefs,
+            hiddenStatuses: prefs.hiddenStatuses.filter((s) => s !== "backlog"),
+          });
+        }
         if (ticketRef) navigate("/app/board");
       }}
       onOpenTicket={(target) => navigate(`/app/board/${target.ref}`)}
@@ -524,6 +532,21 @@ export function BoardPage() {
       onPersistWorkflow={handlePersistWorkflow}
     />
   ) : null;
+
+  const createModalNode =
+    createDefaults !== null ? (
+      <CreateTicketModal
+        open
+        onOpenChange={(open) => {
+          if (!open) setCreateDefaults(null);
+        }}
+        bots={bots}
+        tickets={allTickets}
+        defaults={createDefaults}
+        submitting={busy}
+        onSubmit={(payload) => void handleCreateTicket(payload)}
+      />
+    ) : null;
 
   // Full-Page Issue Detail route (`/app/board/RAK-1`)
   if (ticketRef) {
@@ -549,12 +572,16 @@ export function BoardPage() {
                 返回看板
               </Link>
             </div>
+            {createModalNode}
           </div>
         </BoardWorkflowProvider>
       );
     }
+    const detailWorkflow = baseWorkflow
+      ? resolveTicketWorkflow(baseWorkflow, target.projectId)
+      : effectiveWorkflow;
     return (
-      <BoardWorkflowProvider workflow={effectiveWorkflow}>
+      <BoardWorkflowProvider workflow={detailWorkflow}>
         <div className="flex h-full min-w-0 overflow-hidden bg-background text-foreground">
           {sidebarNode}
           <div className="min-w-0 flex-1 overflow-hidden">
@@ -568,8 +595,10 @@ export function BoardPage() {
               onUpdateTicket={(patch) => void handleUpdateTicket(patch)}
               onDeleteTicket={(id) => void handleDeleteTicket(id)}
               onCreateSubIssue={handleCreateSubIssue}
+              onExpandSidebar={!workSidebarOpen ? () => toggleWorkSidebar(true) : undefined}
             />
           </div>
+          {createModalNode}
         </div>
       </BoardWorkflowProvider>
     );
@@ -726,19 +755,7 @@ export function BoardPage() {
       ) : null}
 
         {/* Create Ticket Modal */}
-        {createDefaults !== null ? (
-          <CreateTicketModal
-            open
-            onOpenChange={(open) => {
-              if (!open) setCreateDefaults(null);
-            }}
-            bots={bots}
-            tickets={allTickets}
-            defaults={createDefaults}
-            submitting={busy}
-            onSubmit={(payload) => void handleCreateTicket(payload)}
-          />
-        ) : null}
+        {createModalNode}
         </div>
       </div>
     </BoardWorkflowProvider>

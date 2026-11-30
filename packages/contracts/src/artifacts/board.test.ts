@@ -5,6 +5,7 @@ import {
   isTicketCompletedStatus,
   normalizeBoardWorkflow,
   parseTicketRef,
+  resolveTicketWorkflow,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
   TicketSchema,
@@ -176,5 +177,70 @@ describe("ticket contracts", () => {
         customProperties: { module: "Web", hours: 3, verified: true, empty: null },
       }).customProperties,
     ).toEqual({ module: "Web", hours: 3, verified: true, empty: null });
+  });
+
+  it("resolves a project's bound workflow when present and falls back to the space workflow otherwise", () => {
+    const base = normalizeBoardWorkflow({
+      name: "默认工作流",
+      description: "",
+      statuses: [
+        { key: "todo", name: "待办", description: "", category: "unstarted", color: "#6b7280", icon: "circle", isSystem: true },
+        { key: "qa_stage", name: "QA 回归", description: "", category: "started", color: "#8b5cf6", icon: "three_quarters", isSystem: false },
+        { key: "done", name: "完成", description: "", category: "done", color: "#3b82f6", icon: "check", isSystem: true },
+        { key: "closed", name: "已取消", description: "", category: "closed", color: "#71717a", icon: "cross", isSystem: true },
+      ],
+      steps: [
+        { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+        { statusKey: "done", handler: { type: "none" }, instructions: "" },
+        { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+      ],
+      activeWorkflowId: "default",
+      workflows: [
+        {
+          id: "default",
+          name: "默认工作流",
+          description: "",
+          isDefault: true,
+          steps: [
+            { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+            { statusKey: "done", handler: { type: "none" }, instructions: "" },
+            { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+          ],
+        },
+        {
+          id: "release",
+          name: "发版流程",
+          description: "Release flow",
+          isDefault: false,
+          steps: [
+            { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+            { statusKey: "qa_stage", handler: { type: "bot", botId: "bot-qa" }, instructions: "Run QA" },
+            { statusKey: "done", handler: { type: "none" }, instructions: "" },
+            { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+          ],
+        },
+      ],
+      projects: [
+        { id: "proj-rel", name: "发布项目", description: "", color: "#6366f1", workflowId: "release" },
+        { id: "proj-def", name: "常规项目", description: "", color: "#3b82f6", workflowId: null },
+      ],
+      savedViews: [
+        { id: "view-1", name: "高优视图", statuses: [], priorities: ["high"], assigneeIds: [], labels: [], runningOnly: false },
+      ],
+    });
+
+    expect(base.projects).toHaveLength(2);
+    expect(base.savedViews).toHaveLength(1);
+    expect(resolveTicketWorkflow(base, null).activeWorkflowId).toBe("default");
+    expect(resolveTicketWorkflow(base, "proj-def").activeWorkflowId).toBe("default");
+    expect(resolveTicketWorkflow(base, "unknown-proj").activeWorkflowId).toBe("default");
+
+    const projectWf = resolveTicketWorkflow(base, "proj-rel");
+    expect(projectWf.activeWorkflowId).toBe("release");
+    expect(projectWf.steps.some((s) => s.statusKey === "qa_stage")).toBe(true);
+    expect(projectWf.steps.find((s) => s.statusKey === "qa_stage")?.handler).toEqual({
+      type: "bot",
+      botId: "bot-qa",
+    });
   });
 });

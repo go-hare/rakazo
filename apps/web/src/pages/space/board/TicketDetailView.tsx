@@ -44,6 +44,7 @@ import {
   Link2,
   Maximize2,
   MoreHorizontal,
+  PanelLeftOpen,
   PanelRight,
   Play,
   Plus,
@@ -137,6 +138,7 @@ export function TicketDetailView({
   onUpdateTicket,
   onDeleteTicket,
   onCreateSubIssue,
+  onExpandSidebar,
 }: {
   ticket: Ticket;
   allTickets: Ticket[];
@@ -148,6 +150,7 @@ export function TicketDetailView({
   onUpdateTicket: (patch: TicketPatch) => void;
   onDeleteTicket: (id: string) => void;
   onCreateSubIssue: (payload: { title: string; parentTicketId: string; assigneeBotId: string | null }) => Promise<void>;
+  onExpandSidebar?: () => void;
 }) {
   const queries = useSpaceQueries();
   const queryClient = useQueryClient();
@@ -409,6 +412,17 @@ export function TicketDetailView({
       {/* Top Breadcrumb Header (Multica style h-12) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
         <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+          {mode === "page" && onExpandSidebar ? (
+            <button
+              type="button"
+              title="展开工作侧栏"
+              aria-label="展开工作侧栏"
+              onClick={onExpandSidebar}
+              className="hidden size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex"
+            >
+              <PanelLeftOpen className="size-4" />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onBack}
@@ -1138,7 +1152,11 @@ export function TicketDetailView({
                       <OptionSelect
                         size="sm"
                         aria-label="所属项目"
-                        value={ticket.projectId ?? "__none__"}
+                        value={
+                          ticket.projectId && projects.some((p) => p.id === ticket.projectId)
+                            ? ticket.projectId
+                            : "__none__"
+                        }
                         options={[
                           { value: "__none__", label: "无项目" },
                           ...projects.map((p) => ({ value: p.id, label: p.name })),

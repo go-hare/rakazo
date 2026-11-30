@@ -498,4 +498,96 @@ describe("ticket mutations", () => {
     expect(wakePrompt).toContain('"done"');
     expect(wakePrompt).toContain('"doing"');
   });
+
+  it("resolves a ticket's project-bound workflow for status validation and bot handoffs", async () => {
+    const s = mutationDeps();
+    s.prisma.board.findUnique.mockResolvedValue({
+      id: "board-1",
+      spaceId: "ws",
+      name: "Board",
+      ticketPrefix: "RAK",
+      nextNumber: 5,
+      workflowConfig: {
+        name: "默认工作流",
+        description: "",
+        statuses: [
+          { key: "todo", name: "待办", description: "", category: "unstarted", color: "#6b7280", icon: "circle", isSystem: true },
+          { key: "doing", name: "进行中", description: "", category: "started", color: "#eab308", icon: "half", isSystem: true },
+          { key: "sec_audit", name: "安全审计", description: "", category: "started", color: "#ef4444", icon: "three_quarters", isSystem: false },
+          { key: "done", name: "完成", description: "", category: "done", color: "#3b82f6", icon: "check", isSystem: true },
+          { key: "closed", name: "已取消", description: "", category: "closed", color: "#71717a", icon: "cross", isSystem: true },
+        ],
+        steps: [
+          { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+          { statusKey: "doing", handler: { type: "none" }, instructions: "" },
+          { statusKey: "done", handler: { type: "none" }, instructions: "" },
+          { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+        ],
+        activeWorkflowId: "default",
+        workflows: [
+          {
+            id: "default",
+            name: "默认工作流",
+            description: "",
+            isDefault: true,
+            steps: [
+              { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+              { statusKey: "doing", handler: { type: "none" }, instructions: "" },
+              { statusKey: "done", handler: { type: "none" }, instructions: "" },
+              { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+            ],
+          },
+          {
+            id: "proj-wf",
+            name: "项目专属流",
+            description: "",
+            isDefault: false,
+            steps: [
+              { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+              {
+                statusKey: "sec_audit",
+                handler: { type: "bot", botId: "bot-sec" },
+                instructions: "执行安全漏洞扫描并输出报告",
+                nextStatusKey: "done",
+                backStatusKey: "todo",
+              },
+              { statusKey: "done", handler: { type: "none" }, instructions: "" },
+              { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+            ],
+          },
+        ],
+        projects: [
+          { id: "proj-sec", name: "安全核心", description: "", color: "#ef4444", icon: "target", workflowId: "proj-wf" },
+        ],
+      },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never);
+    s.tx.ticket.findFirst.mockResolvedValue({
+      ...ticket({ id: "t1", status: "todo", projectId: "proj-sec", assigneeBotId: "bot-dev" }),
+    } as never);
+    s.tx.ticket.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...ticket({ id: "t1", status: String(data.status ?? "sec_audit"), projectId: "proj-sec" }),
+      assigneeBotId: (data.assigneeBotId as string | null) ?? "bot-dev",
+    }));
+
+    const result = await updateTicket(s.deps, {
+      spaceId: "ws",
+      botId: "bot-dev",
+      userId: "user-1",
+      id: "t1",
+      status: "sec_audit",
+    });
+
+    expect("ticket" in result && result.ticket.status).toBe("sec_audit");
+    expect("ticket" in result && result.ticket.assigneeBotId).toBe("bot-sec");
+    expect(s.changes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketId: "t1",
+        assigneeBotId: "bot-sec",
+        wakeAssignee: true,
+        wakePrompt: expect.stringContaining("执行安全漏洞扫描并输出报告"),
+      }),
+    );
+  });
 });

@@ -262,6 +262,17 @@ export function boardsRoutes(ctx: RouterContext) {
             });
             migrated += res.count;
           }
+          // Clear dangling projectId references on tickets whose project was deleted.
+          const validProjectIds = (normalized.projects ?? []).map((p) => p.id);
+          await tx.ticket.updateMany({
+            where: {
+              boardId: board.id,
+              spaceId: context.actor.spaceId,
+              projectId:
+                validProjectIds.length > 0 ? { notIn: validProjectIds } : { not: null },
+            },
+            data: { projectId: null },
+          });
           const saved = await tx.board.update({
             where: { id: board.id },
             data: { workflowConfig: normalized as unknown as Prisma.InputJsonValue },
