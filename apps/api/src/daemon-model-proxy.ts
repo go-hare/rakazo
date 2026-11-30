@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import {
   findConnectedModelCredential,
@@ -349,13 +349,86 @@ export function buildCliProxyConfig(input: {
   };
 }
 
-export function createDaemonModelProxy() {
+const STATELESS_TOKEN_PREFIX = "rmp1_";
+
+function deriveProxyCipherKey(signingKey: string | Buffer): Buffer {
+  return createHash("sha256")
+    .update("rakazo:daemon-model-proxy:v1:")
+    .update(signingKey)
+    .digest();
+}
+
+function sealStatelessGrant(
+  key: Buffer,
+  payload: Omit<DaemonModelProxyGrant, "token"> & { jti: string },
+): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${STATELESS_TOKEN_PREFIX}${Buffer.concat([iv, tag, encrypted]).toString("base64url")}`;
+}
+
+function openStatelessGrant(
+  key: Buffer,
+  token: string,
+): (DaemonModelProxyGrant & { jti: string }) | null {
+  if (!token.startsWith(STATELESS_TOKEN_PREFIX)) return null;
+  try {
+    const raw = Buffer.from(token.slice(STATELESS_TOKEN_PREFIX.length), "base64url");
+    if (raw.length < 12 + 16 + 2) return null;
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const ciphertext = raw.subarray(28);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    const decoded = JSON.parse(
+      Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8"),
+    ) as Partial<DaemonModelProxyGrant & { jti: string }>;
+    if (
+      typeof decoded.jti !== "string" ||
+      typeof decoded.protocol !== "string" ||
+      typeof decoded.provider !== "string" ||
+      typeof decoded.modelId !== "string" ||
+      typeof decoded.upstreamBaseUrl !== "string" ||
+      !decoded.headers ||
+      typeof decoded.headers !== "object" ||
+      typeof decoded.expiresAt !== "number"
+    ) {
+      return null;
+    }
+    return {
+      jti: decoded.jti,
+      token,
+      protocol: decoded.protocol as DaemonModelProtocol,
+      provider: decoded.provider,
+      modelId: decoded.modelId,
+      upstreamBaseUrl: decoded.upstreamBaseUrl,
+      headers: decoded.headers,
+      spaceId: decoded.spaceId,
+      userId: decoded.userId,
+      botId: decoded.botId,
+      runId: decoded.runId,
+      expiresAt: decoded.expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function createDaemonModelProxy(options?: { signingKey?: string | Buffer }) {
+  const cipherKey = options?.signingKey ? deriveProxyCipherKey(options.signingKey) : null;
   const grants = new Map<string, DaemonModelProxyGrant>();
+  const revokedJtis = new Map<string, number>();
 
   function sweepExpired() {
     const now = Date.now();
     for (const [token, grant] of grants.entries()) {
       if (grant.expiresAt <= now) grants.delete(token);
+    }
+    for (const [jti, expiresAt] of revokedJtis.entries()) {
+      if (expiresAt <= now) revokedJtis.delete(jti);
     }
   }
 
@@ -364,28 +437,41 @@ export function createDaemonModelProxy() {
     revoke: () => void;
   } {
     sweepExpired();
-    const token = `rmp_${randomBytes(24).toString("hex")}`;
+    const expiresAt = Date.now() + DEFAULT_GRANT_TTL_MS;
+    const jti = randomBytes(12).toString("hex");
+    const token = cipherKey
+      ? sealStatelessGrant(cipherKey, { ...input, expiresAt, jti })
+      : `rmp_${randomBytes(24).toString("hex")}`;
     grants.set(token, {
       ...input,
       token,
-      expiresAt: Date.now() + DEFAULT_GRANT_TTL_MS,
+      expiresAt,
     });
     return {
       token,
       revoke: () => {
         grants.delete(token);
+        if (cipherKey) revokedJtis.set(jti, expiresAt);
       },
     };
   }
 
   function lookupGrant(token: string): DaemonModelProxyGrant | null {
+    const now = Date.now();
     const grant = grants.get(token);
-    if (!grant) return null;
-    if (grant.expiresAt <= Date.now()) {
-      grants.delete(token);
+    if (grant) {
+      if (grant.expiresAt <= now) {
+        grants.delete(token);
+        return null;
+      }
+      return grant;
+    }
+    if (!cipherKey) return null;
+    const opened = openStatelessGrant(cipherKey, token);
+    if (!opened || opened.expiresAt <= now || revokedJtis.has(opened.jti)) {
       return null;
     }
-    return grant;
+    return opened;
   }
 
   async function resolveTurnModel(

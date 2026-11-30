@@ -5,11 +5,8 @@ import type { Duplex } from "node:stream";
 import type { ArtifactStore, JobPublisher, SecretStore } from "@rakazo/adapter-kit";
 import type { TicketChangeNotifier } from "@rakazo/adapters";
 import {
-  BUILTIN_AGENT_SKILLS,
-  clearTicketWorktreeMetadata,
   createMachines,
   handleTicketRunCompleted,
-  isSupportedDaemonAgent,
   markTicketDoingOnRunStart,
   notifyTicketChatBridge,
   recordTicketWorktreeMetadata,
@@ -23,7 +20,6 @@ import type { BoardEvents, FinalizeRunInput, Prisma, PrismaClient, ThreadEvents 
 import {
   createLiveDaemonAsk,
   finalizeRun,
-  personalOrOrganizationItemIn,
   recordUsage,
   runAsSystem,
   runAsTenant,
@@ -33,7 +29,13 @@ import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 import type { CloudSandboxManager } from "./cloud-sandbox-machines.js";
 import { dockerReachableApiUrl, isCloudSandboxProviderId } from "./cloud-sandbox-machines.js";
+import { mountDaemonBotRoutes } from "./daemon-bot-skills-routes.js";
 import type { DaemonModelProxy } from "./daemon-model-proxy.js";
+import {
+  dispatchTicketWorktreeCleanup,
+  mountDaemonWorktreeRoutes,
+  type TicketWorktreeRecord,
+} from "./daemon-worktree-routes.js";
 import { createDaemonPresentation } from "./daemon-presentation.js";
 import { handleDaemonTeam } from "./daemon-team.js";
 import { loadDaemonTurnContext } from "./daemon-turn-context.js";
@@ -313,50 +315,10 @@ export function cancelDaemonTurn(run: DaemonRunStop) {
 
 export async function pushTicketWorktreeCleanup(
   prisma: PrismaClient,
-  ticket: {
-    id: string;
-    spaceId: string;
-    number?: number;
-    board?: { ticketPrefix: string } | null;
-    customProperties?: unknown;
-  },
+  ticket: TicketWorktreeRecord,
   machines: ReturnType<typeof startDaemonMachines> | null = boundMachines,
 ): Promise<boolean> {
-  if (!machines) return false;
-  const props =
-    ticket.customProperties &&
-    typeof ticket.customProperties === "object" &&
-    !Array.isArray(ticket.customProperties)
-      ? (ticket.customProperties as Record<string, unknown>)
-      : {};
-  const branch = typeof props._worktreeBranch === "string" ? props._worktreeBranch.trim() : "";
-  const path = typeof props._worktreePath === "string" ? props._worktreePath.trim() : "";
-  if (!branch && !path) return false;
-
-  let machineId =
-    typeof props._worktreeMachineId === "string" ? props._worktreeMachineId.trim() : "";
-  if (!machineId && typeof prisma.run?.findFirst === "function") {
-    const lastRun = await prisma.run
-      .findFirst({
-        where: { spaceId: ticket.spaceId, ticketId: ticket.id, deviceId: { not: null } },
-        orderBy: { createdAt: "desc" },
-        select: { deviceId: true },
-      })
-      .catch(() => null);
-    machineId = lastRun?.deviceId ?? "";
-  }
-  if (!machineId) return false;
-
-  const ticketRef =
-    ticket.board?.ticketPrefix && typeof ticket.number === "number"
-      ? `${ticket.board.ticketPrefix}-${ticket.number}`
-      : undefined;
-  return machines.push(machineId, {
-    type: "worktree_cleanup",
-    ...(path ? { path } : {}),
-    ...(branch ? { branch } : {}),
-    ...(ticketRef ? { ticketRef } : {}),
-  });
+  return dispatchTicketWorktreeCleanup(prisma, ticket, machines);
 }
 
 export function mountDaemonMachines(
@@ -553,43 +515,6 @@ export function mountDaemonMachines(
       );
     }
   });
-  app.post("/api/tickets/:ticketId/worktree/cleanup", async (c) => {
-    const user = await session(c.req.raw);
-    if (!user) return c.json({ error: "sign in first" }, 401);
-    const ticketId = c.req.param("ticketId");
-    const ticket = await runAsSystem("resolve ticket for worktree cleanup", () =>
-      prisma.ticket.findFirst({
-        where: {
-          id: ticketId,
-          space: { memberships: { some: { userId: user.userId } } },
-        },
-        select: {
-          id: true,
-          spaceId: true,
-          number: true,
-          customProperties: true,
-          board: { select: { ticketPrefix: true } },
-        },
-      }),
-    );
-    if (!ticket) return c.json({ error: "Ticket not found" }, 404);
-    const activeRun = await runAsSystem("check active ticket runs before worktree cleanup", () =>
-      prisma.run.findFirst({
-        where: { spaceId: ticket.spaceId, ticketId: ticket.id, status: { in: ["queued", "running"] } },
-        select: { id: true },
-      }),
-    );
-    if (activeRun) {
-      return c.json({ error: "工单正在执行中，请先停止执行后再清理 Worktree。" }, 409);
-    }
-    const dispatched = await runAsSystem("dispatch ticket worktree cleanup to daemon", () =>
-      pushTicketWorktreeCleanup(prisma, ticket, machines),
-    );
-    await runAsTenant({ spaceId: ticket.spaceId, userId: user.userId }, () =>
-      clearTicketWorktreeMetadata({ prisma, boardEvents }, { spaceId: ticket.spaceId, ticketId: ticket.id }),
-    );
-    return c.json({ ok: true, dispatched });
-  });
   app.delete("/api/machines/:machineId", async (c) => {
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
@@ -614,178 +539,25 @@ export function mountDaemonMachines(
     );
     const target = owned.find((m) => m.id === machineId);
     if (!target) return c.json({ error: "Machine not found" }, 404);
-    const sent = machines.push(machineId, { type: "probe" });
+    const membership =
+      typeof prisma.spaceMember?.findFirst === "function"
+        ? await runAsSystem("resolve space for durable probe command", () =>
+            prisma.spaceMember.findFirst({
+              where: { userId: user.userId },
+              select: { spaceId: true },
+            }),
+          )
+        : null;
+    const sent =
+      membership?.spaceId && typeof machines.enqueueControl === "function"
+        ? await runAsSystem("enqueue durable probe command", () =>
+            machines.enqueueControl(machineId, membership.spaceId, "probe", {}, 30_000),
+          )
+        : machines.push(machineId, { type: "probe" });
     return c.json({ ok: true, sent });
   });
-  app.get("/api/bots/:botId/skills", async (c) => {
-    const user = await session(c.req.raw);
-    if (!user) return c.json({ error: "sign in first" }, 401);
-    const bot = await runAsSystem("resolve bot for skills list", () =>
-      prisma.bot.findFirst({
-        where: {
-          id: c.req.param("botId"),
-          space: { memberships: { some: { userId: user.userId } } },
-        },
-        select: { id: true, spaceId: true },
-      }),
-    );
-    if (!bot) return c.json({ error: "没有这个 bot" }, 404);
-    const [bindings, dbSkills] = await runAsTenant(
-      { spaceId: bot.spaceId, userId: user.userId },
-      () =>
-        Promise.all([
-          prisma.botSkill.findMany({
-            where: { botId: bot.id, spaceId: bot.spaceId },
-            orderBy: [{ createdAt: "asc" }],
-            select: { skillId: true },
-          }),
-          prisma.agentSkill.findMany({
-            where: personalOrOrganizationItemIn({ spaceId: bot.spaceId, userId: user.userId }),
-            orderBy: [{ updatedAt: "desc" }],
-            select: {
-              id: true,
-              name: true,
-              description: true,
-              content: true,
-              source: true,
-            },
-          }),
-        ]),
-    );
-    const dbNames = new Set(dbSkills.map((s) => s.name.trim().toLowerCase()));
-    const builtinSkills = BUILTIN_AGENT_SKILLS.filter(
-      (s) => !dbNames.has(s.name.trim().toLowerCase()),
-    ).map((s) => ({
-      id: `builtin:${s.name}`,
-      name: s.name,
-      description: s.description,
-      content: s.content,
-      source: "builtin" as const,
-      readOnly: true,
-    }));
-    const catalog = [
-      ...dbSkills.map((s) => ({
-        id: s.id,
-        name: s.name,
-        description: s.description,
-        content: s.content,
-        source: s.source === "plugin" || s.source === "builtin" ? s.source : ("user" as const),
-        readOnly: s.source !== "user",
-      })),
-      ...builtinSkills,
-    ];
-    const validIds = new Set(catalog.map((s) => s.id));
-    const skillIds = bindings.map((b) => b.skillId).filter((id) => validIds.has(id));
-    return c.json({ skillIds, skills: catalog });
-  });
-  app.put("/api/bots/:botId/skills", async (c) => {
-    const user = await session(c.req.raw);
-    if (!user) return c.json({ error: "sign in first" }, 401);
-    const bot = await runAsSystem("resolve bot for skills update", () =>
-      prisma.bot.findFirst({
-        where: {
-          id: c.req.param("botId"),
-          space: { memberships: { some: { userId: user.userId } } },
-        },
-        select: { id: true, spaceId: true },
-      }),
-    );
-    if (!bot) return c.json({ error: "没有这个 bot" }, 404);
-    const body = (await c.req.json().catch(() => null)) as { skillIds?: unknown } | null;
-    if (!Array.isArray(body?.skillIds)) {
-      return c.json({ error: "skillIds must be an array" }, 400);
-    }
-    const requested = Array.from(
-      new Set(
-        body.skillIds
-          .filter((item): item is string => typeof item === "string")
-          .map((item) => item.trim())
-          .filter(Boolean),
-      ),
-    ).slice(0, 50);
-
-    const savedIds = await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, async () => {
-      const dbSkills = await prisma.agentSkill.findMany({
-        where: personalOrOrganizationItemIn({ spaceId: bot.spaceId, userId: user.userId }),
-        select: { id: true },
-      });
-      const validIds = new Set<string>([
-        ...dbSkills.map((s) => s.id),
-        ...BUILTIN_AGENT_SKILLS.map((s) => `builtin:${s.name}`),
-      ]);
-      const validRequested = requested.filter((id) => validIds.has(id));
-      await prisma.$transaction(async (tx) => {
-        await tx.botSkill.deleteMany({ where: { botId: bot.id, spaceId: bot.spaceId } });
-        if (validRequested.length > 0) {
-          await tx.botSkill.createMany({
-            data: validRequested.map((skillId) => ({
-              botId: bot.id,
-              skillId,
-              spaceId: bot.spaceId,
-              userId: user.userId,
-            })),
-            skipDuplicates: true,
-          });
-        }
-      });
-      return validRequested;
-    });
-    return c.json({ ok: true, skillIds: savedIds });
-  });
-  app.post("/api/bots/:botId/machine", async (c) => {
-    const user = await session(c.req.raw);
-    if (!user) return c.json({ error: "sign in first" }, 401);
-    const bot = await runAsSystem("resolve a bot in the signed-in account's spaces", () =>
-      prisma.bot.findFirst({
-        where: {
-          id: c.req.param("botId"),
-          space: { memberships: { some: { userId: user.userId } } },
-        },
-        select: { id: true, spaceId: true },
-      }),
-    );
-    if (!bot) return c.json({ error: "没有这个 bot" }, 404);
-    const body = (await c.req.json().catch(() => null)) as {
-      machineId?: unknown;
-      cwd?: unknown;
-      agent?: unknown;
-      permission?: unknown;
-      useRakazoModel?: unknown;
-    } | null;
-    if (body?.machineId === "") {
-      await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, () =>
-        machines.unpin(bot.id, user.userId),
-      );
-      return c.json({ ok: true });
-    }
-    const machineId = typeof body?.machineId === "string" ? body.machineId : "";
-    const cwd = typeof body?.cwd === "string" ? body.cwd : "";
-    const agent = typeof body?.agent === "string" && body.agent ? body.agent : undefined;
-    const permission =
-      typeof body?.permission === "string" &&
-      (body.permission === "default" ||
-        body.permission === "acceptEdits" ||
-        body.permission === "bypassPermissions" ||
-        body.permission === "plan")
-        ? body.permission
-        : undefined;
-    const useRakazoModel =
-      typeof body?.useRakazoModel === "boolean"
-        ? body.useRakazoModel
-        : body?.useRakazoModel === null
-          ? null
-          : undefined;
-    if (agent !== undefined && !isSupportedDaemonAgent(agent)) {
-      return c.json({ error: "不支持这个 agent" }, 400);
-    }
-    const pinned = await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, () =>
-      machines.pin(bot.id, machineId, cwd, agent, user.userId, permission, useRakazoModel),
-    );
-    if (!pinned) {
-      return c.json({ error: "没有这台机器，或者没给目录" }, 400);
-    }
-    return c.json({ ok: true });
-  });
+  mountDaemonWorktreeRoutes(app, { machines, session, prisma, boardEvents });
+  mountDaemonBotRoutes(app, { machines, session, prisma });
 }
 
 export function acceptDaemonUpgrade(

@@ -1,5 +1,6 @@
 import { t } from "@lingui/core/macro";
 import { readBoundedJsonResponse } from "@rakazo/core";
+import { queryClient } from "./query/query";
 
 export interface DaemonMachineAgent {
   id: string;
@@ -221,6 +222,10 @@ export async function refreshDaemonMachinesCache(force = false): Promise<DaemonM
     .then((snap) => {
       cachedDaemonSnapshot = snap;
       for (const listener of daemonListeners) listener();
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          Array.isArray(query.queryKey) && query.queryKey[1] === "daemonMachines",
+      });
       return snap;
     })
     .catch(() => cachedDaemonSnapshot)

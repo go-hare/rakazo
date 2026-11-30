@@ -37,6 +37,7 @@ import { useChatMenu } from "./shell/chat/chat-context-menu";
 import { ChatHeader } from "./shell/chat/chat-header";
 import type { ChatToIssueDraft } from "./shell/chat/chat-to-issue-dialog";
 import { ChatToIssueDialog } from "./shell/chat/chat-to-issue-dialog";
+import { TicketPrefixContext } from "./shell/chat/ticket-prefix-context";
 import { Transcript } from "./shell/chat/transcript";
 import { useChatRead } from "./shell/chat/use-chat-read";
 import { useMessageActions } from "./shell/chat/use-message-actions";
@@ -1039,12 +1040,21 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
     </BotsSidebarLayout>
   );
 
+  const boardPrefixQuery = useQuery({
+    ...queries.boards.get.queryOptions(),
+    enabled: hasLab(bootstrapMe?.labs, "board"),
+    staleTime: 60_000,
+  });
+  const boardTicketPrefix = boardPrefixQuery.data?.ticketPrefix || "RAK";
+
   // Render nothing until the first bot list lands so the chat chrome does not flash a bot-less state.
   return (
     <SpaceRpcProvider spaceId={shellSpaceId}>
       {initialBotsLoaded || initialLoadFailed ? (
         <InboundOriginProvider value={bootstrapMe?.inboundOrigin}>
-          <PagesProvider value={pages}>{shell}</PagesProvider>
+          <TicketPrefixContext.Provider value={boardTicketPrefix}>
+            <PagesProvider value={pages}>{shell}</PagesProvider>
+          </TicketPrefixContext.Provider>
         </InboundOriginProvider>
       ) : (
         <PageLoading />

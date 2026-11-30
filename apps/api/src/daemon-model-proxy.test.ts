@@ -242,4 +242,35 @@ describe("daemon-model-proxy", () => {
       g2.revoke();
     }
   });
+
+  it("supports stateless AES-256-GCM signed grants across restarts and replicas", () => {
+    const signingKey = "test-cluster-encryption-key-32bytes!";
+    const replicaA = createDaemonModelProxy({ signingKey });
+    const replicaB = createDaemonModelProxy({ signingKey });
+    const otherKey = createDaemonModelProxy({ signingKey: "different-key" });
+
+    const { token, revoke } = replicaA.issueGrant({
+      protocol: "openai",
+      provider: "openai",
+      modelId: "gpt-4o",
+      upstreamBaseUrl: "https://api.openai.example/v1",
+      headers: { Authorization: "Bearer sk-secret" },
+      spaceId: "sp-1",
+      userId: "u-1",
+      botId: "b-1",
+      runId: "r-1",
+    });
+
+    expect(token.startsWith("rmp1_")).toBe(true);
+    // Replica B (fresh memory) verifies and decrypts the token seamlessly.
+    const opened = replicaB.lookupGrant(token);
+    expect(opened?.upstreamBaseUrl).toBe("https://api.openai.example/v1");
+    expect(opened?.headers.Authorization).toBe("Bearer sk-secret");
+    expect(opened?.runId).toBe("r-1");
+    // Wrong key rejects the token.
+    expect(otherKey.lookupGrant(token)).toBeNull();
+    // Revoking on issuing instance immediately blocks reuse there.
+    revoke();
+    expect(replicaA.lookupGrant(token)).toBeNull();
+  });
 });

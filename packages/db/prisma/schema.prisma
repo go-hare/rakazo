@@ -1166,6 +1166,7 @@ model DaemonMachine {
   id String @id
   userId String
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  spaceId String?
   name String
   kind String @default("local")
   sandboxProvider String?
@@ -1187,6 +1188,7 @@ model DaemonMachine {
   assignments DaemonAssignment[]
   commands DaemonCommand[]
   @@index([userId])
+  @@index([spaceId])
   @@index([kind, status])
   @@map("daemon_machines")
 }
@@ -2986,9 +2988,15 @@ model Ticket {
   parentTicketId   String?
   parent          Ticket?   @relation("TicketSubIssues", fields: [parentTicketId], references: [id], onDelete: SetNull)
   children        Ticket[]  @relation("TicketSubIssues")
-  threadId        String?   @unique
-  thread          Thread?   @relation("TicketThread", fields: [threadId], references: [id], onDelete: SetNull)
-  assigneeBotId   String?
+  threadId             String?   @unique
+  thread               Thread?   @relation("TicketThread", fields: [threadId], references: [id], onDelete: SetNull)
+  sourceThreadId       String?
+  worktreeBranch       String?
+  worktreePath         String?
+  worktreeMachineId    String?
+  worktreeChangedFiles Int?
+  worktreeSummary      String?
+  assigneeBotId        String?
   assigneeBot     Bot?      @relation("TicketAssigneeBot", fields: [assigneeBotId], references: [id], onDelete: SetNull)
   createdByBotId  String?
   createdByBot    Bot?      @relation("TicketCreatorBot", fields: [createdByBotId], references: [id], onDelete: SetNull)
@@ -3005,6 +3013,7 @@ model Ticket {
   @@index([boardId, status])
   @@index([boardId, projectId])
   @@index([parentTicketId])
+  @@index([sourceThreadId])
   @@map("tickets")
 }
 

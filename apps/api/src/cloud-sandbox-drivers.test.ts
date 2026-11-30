@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  buildKubernetesSandboxNetworkPolicy,
   createDaytonaSandboxDriver,
   createE2BSandboxDriver,
   createKubernetesSandboxDriver,
@@ -342,5 +343,13 @@ describe("cloud-sandbox-drivers", () => {
 
     const podLogs = await k8s.logs("rakazo-sandbox-k9", 50);
     expect(podLogs).toContain("k8s daemon log line");
+
+    const netpol = buildKubernetesSandboxNetworkPolicy({
+      namespace: "rakazo",
+      apiCidrs: ["10.96.0.10/32"],
+    });
+    expect(netpol.kind).toBe("NetworkPolicy");
+    expect(JSON.stringify(netpol.spec)).toContain("169.254.0.0/16");
+    expect(JSON.stringify(netpol.spec)).toContain("10.96.0.10/32");
   });
 });

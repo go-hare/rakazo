@@ -187,6 +187,14 @@ export function createDockerSandboxDriver(
       const image = req.gui ? guiImage() : cliImage();
       const containerName = `rakazo-sandbox-${req.shortId}`;
       const dockerServerUrl = dockerReachableApiUrl(req.serverUrl);
+      const sandboxNetwork = env.RAKAZO_DOCKER_SANDBOX_NETWORK?.trim();
+      const needsHostGateway = (() => {
+        try {
+          return new URL(dockerServerUrl).hostname === "host.docker.internal";
+        } catch {
+          return false;
+        }
+      })();
       const args = [
         "run",
         "-d",
@@ -202,7 +210,12 @@ export function createDockerSandboxDriver(
         "--cpus=2",
         "--pids-limit=256",
         "--security-opt=no-new-privileges:true",
-        "--add-host=host.docker.internal:host-gateway",
+        "--cap-drop=NET_RAW",
+        "--cap-drop=SYS_ADMIN",
+        "--cap-drop=SYS_PTRACE",
+        "--cap-drop=MKNOD",
+        ...(sandboxNetwork ? ["--network", sandboxNetwork] : []),
+        ...(needsHostGateway ? ["--add-host=host.docker.internal:host-gateway"] : []),
         "-v",
         `${req.workspaceVolume}:${req.cwd}`,
         "-e",
@@ -390,7 +403,10 @@ export function createKubernetesSandboxDriver(
                   limits: { memory: "2Gi", cpu: "2" },
                   requests: { memory: "512Mi", cpu: "250m" },
                 },
-                securityContext: { allowPrivilegeEscalation: false },
+                securityContext: {
+                  allowPrivilegeEscalation: false,
+                  capabilities: { drop: ["ALL"] },
+                },
               },
             ],
             volumes: [{ name: "workspace", persistentVolumeClaim: { claimName: pvcName } }],
@@ -455,7 +471,10 @@ export function createKubernetesSandboxDriver(
                     limits: { memory: "2Gi", cpu: "2" },
                     requests: { memory: "512Mi", cpu: "250m" },
                   },
-                  securityContext: { allowPrivilegeEscalation: false },
+                  securityContext: {
+                  allowPrivilegeEscalation: false,
+                  capabilities: { drop: ["ALL"] },
+                },
                 },
               ],
               volumes: [{ name: "workspace", persistentVolumeClaim: { claimName: req.workspaceVolume } }],
@@ -709,6 +728,60 @@ export function createDaytonaSandboxDriver(
       }).catch(() => null);
       if (!res || !res.ok) return "(Daytona 驱动暂未返回远程日志)";
       return await res.text();
+    },
+  };
+}
+
+export function buildKubernetesSandboxNetworkPolicy(options: {
+  namespace?: string;
+  apiCidrs?: string[];
+  allowPublicInternet?: boolean;
+}) {
+  const ns = options.namespace?.trim() || "default";
+  const egress: Array<Record<string, unknown>> = [
+    // Always allow DNS lookups.
+    {
+      ports: [
+        { protocol: "UDP", port: 53 },
+        { protocol: "TCP", port: 53 },
+      ],
+    },
+  ];
+  for (const cidr of options.apiCidrs ?? []) {
+    egress.push({ to: [{ ipBlock: { cidr } }] });
+  }
+  if (options.allowPublicInternet !== false) {
+    // Allow public internet while blocking RFC1918 private networks & cloud metadata (169.254.169.254).
+    egress.push({
+      to: [
+        {
+          ipBlock: {
+            cidr: "0.0.0.0/0",
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"],
+          },
+        },
+      ],
+    });
+  }
+  return {
+    apiVersion: "networking.k8s.io/v1",
+    kind: "NetworkPolicy",
+    metadata: {
+      name: "rakazo-sandbox-egress-isolation",
+      namespace: ns,
+    },
+    spec: {
+      podSelector: {
+        matchLabels: { "rakazo.managed": "true" },
+      },
+      policyTypes: ["Ingress", "Egress"],
+      ingress: [
+        // Only allow GUI proxy ingress to noVNC port 6080 when GUI is enabled.
+        {
+          ports: [{ protocol: "TCP", port: 6080 }],
+        },
+      ],
+      egress,
     },
   };
 }

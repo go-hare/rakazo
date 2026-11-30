@@ -1,9 +1,9 @@
 import { useLingui } from "@lingui/react/macro";
 import { buttonVariants } from "@rakazo/ui-web";
-import { MessagesSquare, SquareKanban } from "lucide-react";
+import { MessagesSquare, Settings, SquareKanban } from "lucide-react";
 import type { ReactNode } from "react";
 import { createContext, Suspense, use } from "react";
-import { Link, Outlet, useMatch } from "react-router-dom";
+import { Link, Outlet, useLocation, useMatch } from "react-router-dom";
 import { IconTooltip } from "../../components/IconTooltip";
 import { WindowChrome } from "../../components/WindowChrome";
 import { desktopBridge } from "../../lib/platform/desktop";
@@ -36,8 +36,11 @@ export function AppRailLayout({ enabled }: { enabled: boolean }) {
 /** As wide as the macOS window controls, which sit at its top on desktop. */
 function AppRail() {
   const { t } = useLingui();
+  const location = useLocation();
   // Match both /app/board and issue detail sub-routes like /app/board/RAK-5.
   const onBoard = useMatch({ path: "/app/board", end: false }) !== null;
+  const settingsOpen = new URLSearchParams(location.search).has("settings");
+  const settingsTarget = `${location.pathname}?settings=general`;
   return (
     <nav
       data-testid="app-rail"
@@ -51,6 +54,11 @@ function AppRail() {
       <RailLink to="/app/board" label={t`Board`} active={onBoard}>
         <SquareKanban strokeWidth={1.75} />
       </RailLink>
+      <div className="mt-auto">
+        <RailLink to={settingsTarget} label={t`Settings`} active={settingsOpen}>
+          <Settings strokeWidth={1.75} />
+        </RailLink>
+      </div>
     </nav>
   );
 }

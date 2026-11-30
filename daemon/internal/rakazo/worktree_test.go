@@ -162,4 +162,39 @@ func TestResolveIssueWorktreeCreatesReusesAndIsolatesConcurrently(t *testing.T) 
 	if _, ok := ParseCloudFrame([]byte(`{"type":"worktree_cleanup"}`)); ok {
 		t.Fatalf("expected empty worktree_cleanup frame to be rejected")
 	}
+
+	// ParseCloudFrame accepts valid worktree_action (diff / merge) and rejects invalid actions.
+	if f, ok := ParseCloudFrame([]byte(`{"type":"worktree_action","requestId":"req-1","action":"diff","path":"/tmp/.rakazo-worktrees/r/rak-12","branch":"issue/rak-12"}`)); !ok || f.Action != "diff" {
+		t.Fatalf("expected valid worktree_action diff frame, got %+v ok=%v", f, ok)
+	}
+	if _, ok := ParseCloudFrame([]byte(`{"type":"worktree_action","requestId":"req-1","action":"rm","path":"/tmp/.rakazo-worktrees/r/rak-12"}`)); ok {
+		t.Fatalf("expected invalid worktree_action to be rejected")
+	}
+
+	// GetWorktreeDiff + MergeIssueWorktree end-to-end on RAK-12 worktree.
+	if err := os.WriteFile(filepath.Join(paths[1], "feature.txt"), []byte("new feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths[1], "README.md"), []byte("hello from rak-12\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, diff, err := GetWorktreeDiff(ctx, paths[1])
+	if err != nil || st == "" || diff == "" {
+		t.Fatalf("expected non-empty worktree diff & status, got st=%q diff=%q err=%v", st, diff, err)
+	}
+	if _, _, err := GetWorktreeDiff(ctx, repo); err == nil {
+		t.Fatalf("expected GetWorktreeDiff to reject main repo path")
+	}
+
+	targetBranch, sha, cleaned, err := MergeIssueWorktree(ctx, paths[1], "issue/rak-12", "feat(RAK-12): ship feature", true)
+	if err != nil || targetBranch == "" || sha == "" || !cleaned {
+		t.Fatalf("expected MergeIssueWorktree to succeed, got target=%q sha=%q cleaned=%v err=%v", targetBranch, sha, cleaned, err)
+	}
+	mergedContent, readErr := os.ReadFile(filepath.Join(repo, "feature.txt"))
+	if readErr != nil || string(mergedContent) != "new feature\n" {
+		t.Fatalf("expected feature.txt merged into main repo, got %q err=%v", string(mergedContent), readErr)
+	}
+	if _, statErr := os.Stat(paths[1]); !os.IsNotExist(statErr) {
+		t.Fatalf("expected merged worktree %q to be cleaned up", paths[1])
+	}
 }

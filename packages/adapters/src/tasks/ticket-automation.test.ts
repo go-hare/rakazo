@@ -442,6 +442,11 @@ describe("ticket-automation", () => {
           _worktreeChangedFiles: 2,
           _worktreeSummary: "2 files changed",
         },
+        worktreeBranch: "issue/rak-8",
+        worktreePath: "/tmp/.rakazo-worktrees/repo/rak-8",
+        worktreeMachineId: "m-1",
+        worktreeChangedFiles: 2,
+        worktreeSummary: "2 files changed",
       },
     });
 
@@ -452,7 +457,14 @@ describe("ticket-automation", () => {
     expect(cleared).toBe(true);
     expect(update).toHaveBeenLastCalledWith({
       where: { id: "t-wt" },
-      data: { customProperties: { _sourceThreadId: "th-1" } },
+      data: {
+        customProperties: { _sourceThreadId: "th-1" },
+        worktreeBranch: null,
+        worktreePath: null,
+        worktreeMachineId: null,
+        worktreeChangedFiles: null,
+        worktreeSummary: null,
+      },
     });
   });
 });

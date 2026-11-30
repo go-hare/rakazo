@@ -303,3 +303,140 @@ func CleanupIssueWorktree(ctx context.Context, worktreePath string, branch strin
 	}
 	return nil
 }
+
+const maxWorktreeDiffBytes = 64 * 1024
+
+// GetWorktreeDiff returns the short status and unified diff (bounded to 64KB)
+// for a Rakazo-managed issue worktree.
+func GetWorktreeDiff(ctx context.Context, worktreePath string) (string, string, error) {
+	cleanedPath := filepath.Clean(strings.TrimSpace(worktreePath))
+	if !isManagedWorktreePath(cleanedPath) {
+		return "", "", fmt.Errorf("refusing to inspect unmanaged worktree path %q", cleanedPath)
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", "", fmt.Errorf("git not found in PATH")
+	}
+	topLevel, err := runGit(ctx, cleanedPath, "rev-parse", "--show-toplevel")
+	if err != nil || topLevel == "" {
+		return "", "", fmt.Errorf("worktree directory is unavailable: %w", err)
+	}
+	if !isManagedWorktreePath(topLevel) {
+		return "", "", fmt.Errorf("refusing to inspect resolved unmanaged worktree %q", topLevel)
+	}
+	statusOut, err := runGit(ctx, topLevel, "status", "--short")
+	if err != nil {
+		return "", "", err
+	}
+	diffOut, _ := runGit(ctx, topLevel, "diff", "HEAD")
+	if len(diffOut) > maxWorktreeDiffBytes {
+		diffOut = diffOut[:maxWorktreeDiffBytes] + "\n... (diff truncated at 64KB)"
+	}
+	return statusOut, diffOut, nil
+}
+
+// MergeIssueWorktree commits any dirty changes in the isolated issue worktree
+// (when commitMessage is non-empty or defaults to a safe commit message),
+// merges `issue/<ref>` into the main repository's current branch, and optionally
+// cleans up the worktree and branch afterwards.
+func MergeIssueWorktree(
+	ctx context.Context,
+	worktreePath string,
+	branch string,
+	commitMessage string,
+	cleanupAfterMerge bool,
+) (targetBranch string, commitSHA string, cleanedUp bool, err error) {
+	cleanedPath := filepath.Clean(strings.TrimSpace(worktreePath))
+	cleanedBranch := strings.TrimSpace(branch)
+	if !isManagedWorktreePath(cleanedPath) {
+		return "", "", false, fmt.Errorf("refusing to merge unmanaged worktree path %q", cleanedPath)
+	}
+	if !issueBranchNameRe.MatchString(cleanedBranch) {
+		return "", "", false, fmt.Errorf("refusing to merge non-issue branch %q", cleanedBranch)
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", "", false, fmt.Errorf("git not found in PATH")
+	}
+
+	wtTopLevel, err := runGit(ctx, cleanedPath, "rev-parse", "--show-toplevel")
+	if err != nil || wtTopLevel == "" || !isManagedWorktreePath(wtTopLevel) {
+		return "", "", false, fmt.Errorf("worktree directory is unavailable or unmanaged")
+	}
+	commonDir, err := runGit(ctx, wtTopLevel, "rev-parse", "--git-common-dir")
+	if err != nil || commonDir == "" {
+		return "", "", false, fmt.Errorf("failed to resolve main git repository: %w", err)
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(wtTopLevel, commonDir)
+	}
+	commonDir = filepath.Clean(commonDir)
+	if filepath.Base(commonDir) != ".git" {
+		return "", "", false, fmt.Errorf("cannot locate main repository root from %q", commonDir)
+	}
+	mainRoot := filepath.Dir(commonDir)
+
+	repoMu := lockForGitRepo(commonDir)
+	repoMu.Lock()
+	defer repoMu.Unlock()
+
+	// Ensure main repository is on a named branch and has a clean working tree.
+	targetBranch, err = runGit(ctx, mainRoot, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil || targetBranch == "" || targetBranch == "HEAD" {
+		return "", "", false, fmt.Errorf("主仓库当前处于 detached HEAD 状态，无法自动合并")
+	}
+	if targetBranch == cleanedBranch {
+		return "", "", false, fmt.Errorf("主仓库当前就在 %s 分支上", cleanedBranch)
+	}
+	mainStatus, err := runGit(ctx, mainRoot, "status", "--porcelain")
+	if err != nil {
+		return "", "", false, err
+	}
+	if strings.TrimSpace(mainStatus) != "" {
+		return "", "", false, fmt.Errorf("主分支 %s 工作区存在未提交改动，请先提交或暂存后再合并", targetBranch)
+	}
+
+	// Stage and commit any pending work inside the issue worktree before merging.
+	wtStatus, err := runGit(ctx, wtTopLevel, "status", "--porcelain")
+	if err != nil {
+		return "", "", false, err
+	}
+	if strings.TrimSpace(wtStatus) != "" {
+		if _, err := runGit(ctx, wtTopLevel, "add", "-A"); err != nil {
+			return "", "", false, err
+		}
+		msg := strings.TrimSpace(commitMessage)
+		if msg == "" {
+			msg = fmt.Sprintf("chore(%s): apply issue worktree changes", strings.TrimPrefix(cleanedBranch, "issue/"))
+		}
+		// Provide fallback author identity via -c flags only if not configured globally.
+		if _, err := runGit(ctx, wtTopLevel,
+			"-c", "user.name=Rakazo Bot",
+			"-c", "user.email=bot@rakazo.local",
+			"commit", "-m", msg,
+		); err != nil {
+			return "", "", false, fmt.Errorf("提交工单 Worktree 变更失败: %w", err)
+		}
+	}
+
+	// Merge issue branch into main repository's current branch; abort cleanly on conflict.
+	if _, mergeErr := runGit(ctx, mainRoot,
+		"-c", "user.name=Rakazo Bot",
+		"-c", "user.email=bot@rakazo.local",
+		"merge", "--no-edit", cleanedBranch,
+	); mergeErr != nil {
+		_, _ = runGit(ctx, mainRoot, "merge", "--abort")
+		return "", "", false, fmt.Errorf("合并 %s 到 %s 时发生冲突（已自动回滚保持主分支干净）: %w", cleanedBranch, targetBranch, mergeErr)
+	}
+
+	commitSHA, _ = runGit(ctx, mainRoot, "rev-parse", "--short", "HEAD")
+
+	if cleanupAfterMerge {
+		if _, rmErr := runGit(ctx, mainRoot, "worktree", "remove", "--force", wtTopLevel); rmErr != nil {
+			_ = os.RemoveAll(wtTopLevel)
+		}
+		_, _ = runGit(ctx, mainRoot, "worktree", "prune")
+		_, _ = runGit(ctx, mainRoot, "branch", "-D", cleanedBranch)
+		cleanedUp = true
+	}
+
+	return targetBranch, commitSHA, cleanedUp, nil
+}

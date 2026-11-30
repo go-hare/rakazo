@@ -19,7 +19,7 @@ import type { ChildBotBlock, PeerExchange } from "@rakazo/core";
 import { isPeerReceiptBlocks, isToolActivityBlock, otherAuthor } from "@rakazo/core";
 import { BotAvatar, cn, resolvePersonaColorDef } from "@rakazo/ui-web";
 import { UserRound } from "lucide-react";
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useContext, useMemo } from "react";
 import { CollaborationMarker } from "../../../components/ai/CollaborationMarker";
 import { BuiCard } from "../../../components/ai/primitives";
 import { ComputerCard } from "../../../components/computers/ComputerCard";
@@ -65,6 +65,7 @@ import {
 } from "./message-cards";
 import { MessageHoverActions } from "./message-hover-actions";
 import { RoutineEventRow } from "./routine-event-row";
+import { TicketPrefixContext } from "./ticket-prefix-context";
 
 export const MessageView = memo(function MessageView({
   artifactTarget,
@@ -164,6 +165,7 @@ export const MessageView = memo(function MessageView({
   onCreateIssue?: (message: ThreadMessage) => void;
 }) {
   const { t } = useLingui();
+  const ticketPrefix = useContext(TicketPrefixContext);
   const isNarration =
     message.role === "bot" &&
     message.blocks.length > 0 &&
@@ -336,7 +338,9 @@ export const MessageView = memo(function MessageView({
                         renderMention={renderMention}
                         onOpenPage={openPage}
                       >
-                        {block.kind === "progress" ? block.text : linkifyTicketRefs(block.text)}
+                        {block.kind === "progress"
+                          ? block.text
+                          : linkifyTicketRefs(block.text, ticketPrefix)}
                       </ChatMarkdown>
                     </div>
                   );
@@ -685,7 +689,7 @@ export const MessageView = memo(function MessageView({
                 >
                   <div data-quote-message-id={quoteMessageId}>
                     <ChatMarkdown renderMention={renderMention} onOpenPage={openPage}>
-                      {linkifyTicketRefs(block.text)}
+                      {linkifyTicketRefs(block.text, ticketPrefix)}
                     </ChatMarkdown>
                   </div>
                 </div>

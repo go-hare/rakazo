@@ -286,6 +286,12 @@ export async function createTicket(
               })
             )._max.position ?? 0) + 1000
           : number * 1000;
+    const explicitSourceThread =
+      data.customProperties &&
+      typeof data.customProperties._sourceThreadId === "string" &&
+      data.customProperties._sourceThreadId.trim()
+        ? data.customProperties._sourceThreadId.trim()
+        : null;
     return tx.ticket.create({
       data: {
         boardId: board.id,
@@ -302,6 +308,7 @@ export async function createTicket(
         ...(data.customProperties !== undefined
           ? { customProperties: data.customProperties as object }
           : {}),
+        ...(explicitSourceThread ? { sourceThreadId: explicitSourceThread } : {}),
         projectId: data.projectId ?? null,
         parentTicketId: data.parentTicketId ?? null,
         assigneeBotId: finalAssigneeBotId,
@@ -576,9 +583,13 @@ export async function updateTicket(
         ? (row.customProperties as Record<string, unknown>)
         : {};
     const explicitSourceThreadId =
-      typeof finalProps._sourceThreadId === "string" && finalProps._sourceThreadId.trim()
+      (typeof (row as { sourceThreadId?: string | null }).sourceThreadId === "string" &&
+      (row as { sourceThreadId?: string | null }).sourceThreadId?.trim()
+        ? (row as { sourceThreadId?: string | null }).sourceThreadId!.trim()
+        : null) ??
+      (typeof finalProps._sourceThreadId === "string" && finalProps._sourceThreadId.trim()
         ? finalProps._sourceThreadId.trim()
-        : null;
+        : null);
     const notifyCompletedSourceChat =
       !input.skipCompletedChatNotify &&
       !wasCompleted &&

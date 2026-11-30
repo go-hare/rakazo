@@ -41,6 +41,7 @@ import {
   MulticaTableView,
 } from "./board/BoardViews";
 import { TicketDetailView } from "./board/TicketDetailView";
+import { BoardSettingsOverlay } from "./board/BoardSettingsOverlay";
 import type { WorkNavScope } from "./board/BoardWorkSidebar";
 import { BoardWorkSidebar, scopeTitle } from "./board/BoardWorkSidebar";
 import { BoardWorkflowProvider } from "./board/workflow-context";
@@ -637,6 +638,7 @@ export function BoardPage() {
               </Link>
             </div>
             {createModalNode}
+            <BoardSettingsOverlay />
           </div>
         </BoardWorkflowProvider>
       );
@@ -663,6 +665,7 @@ export function BoardPage() {
             />
           </div>
           {createModalNode}
+          <BoardSettingsOverlay />
         </div>
       </BoardWorkflowProvider>
     );
@@ -820,6 +823,7 @@ export function BoardPage() {
 
         {/* Create Ticket Modal */}
         {createModalNode}
+        <BoardSettingsOverlay />
         </div>
       </div>
     </BoardWorkflowProvider>

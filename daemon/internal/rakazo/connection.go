@@ -234,6 +234,7 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 
 		switch frame.Type {
 		case "probe":
+			ackIfNeeded(send, frame.CommandID, true)
 			go reprobeAndSend(true)
 		case "done_ack":
 			runner.AckTurnReport(frame.TurnID)
@@ -248,6 +249,7 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 		case "team_result":
 			runner.CompleteTeam(frame.ThreadID, frame.TurnID, frame.RequestID, frame.OK != nil && *frame.OK, frame.Text)
 		case "worktree_cleanup":
+			ackIfNeeded(send, frame.CommandID, true)
 			go func(path, branch, ticketRef string) {
 				cleanCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 				defer cancel()
@@ -257,6 +259,44 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 					logger.Info("cleaned up issue worktree", "ticket_ref", ticketRef, "branch", branch, "path", path)
 				}
 			}(frame.Path, frame.Branch, frame.TicketRef)
+		case "worktree_action":
+			ackIfNeeded(send, frame.CommandID, true)
+			go func(reqID, action, path, branch, commitMsg string, cleanup bool) {
+				actCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+				defer cancel()
+				resp := WorktreeActionResultFrame{
+					Type:      "worktree_action_result",
+					RequestID: reqID,
+					Action:    action,
+				}
+				switch action {
+				case "diff":
+					st, diff, err := GetWorktreeDiff(actCtx, path)
+					if err != nil {
+						resp.OK = false
+						resp.Error = err.Error()
+					} else {
+						resp.OK = true
+						resp.Status = st
+						resp.Diff = diff
+					}
+				case "merge":
+					target, sha, cleaned, err := MergeIssueWorktree(actCtx, path, branch, commitMsg, cleanup)
+					if err != nil {
+						resp.OK = false
+						resp.Error = err.Error()
+					} else {
+						resp.OK = true
+						resp.TargetBranch = target
+						resp.CommitSHA = sha
+						resp.CleanedUp = cleaned
+					}
+				default:
+					resp.OK = false
+					resp.Error = "unsupported worktree action"
+				}
+				send(resp)
+			}(frame.RequestID, frame.Action, frame.Path, frame.Branch, frame.CommitMessage, frame.CleanupAfterMerge)
 		case "turn":
 			ackIfNeeded(send, frame.CommandID, true)
 			// Bind turn lifetime to daemon outer ctx (not connCtx) so transient

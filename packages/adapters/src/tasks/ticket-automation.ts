@@ -103,6 +103,7 @@ export async function notifyTicketChatBridge(
         title: true,
         status: true,
         threadId: true,
+        sourceThreadId: true,
         assigneeBotId: true,
         createdByUserId: true,
         customProperties: true,
@@ -114,9 +115,12 @@ export async function notifyTicketChatBridge(
 
   const props = readProps(ticket.customProperties);
   const explicitSourceThreadId =
-    typeof props._sourceThreadId === "string" && props._sourceThreadId.trim()
+    (typeof ticket.sourceThreadId === "string" && ticket.sourceThreadId.trim()
+      ? ticket.sourceThreadId.trim()
+      : null) ??
+    (typeof props._sourceThreadId === "string" && props._sourceThreadId.trim()
       ? props._sourceThreadId.trim()
-      : null;
+      : null);
   let targetThreadId = explicitSourceThreadId;
 
   const speakerBotId = input.botId ?? ticket.assigneeBotId;
@@ -372,27 +376,44 @@ export async function recordTicketWorktreeMetadata(
   const ticket = await deps.prisma.ticket
     .findFirst({
       where: { id: input.ticketId, spaceId: input.spaceId },
-      select: { id: true, boardId: true, customProperties: true },
+      select: {
+        id: true,
+        boardId: true,
+        customProperties: true,
+        worktreeBranch: true,
+        worktreePath: true,
+        worktreeMachineId: true,
+        worktreeChangedFiles: true,
+        worktreeSummary: true,
+      },
     })
     .catch(() => null);
   if (!ticket) return;
   const props = readProps(ticket.customProperties);
+  const changedFiles =
+    typeof input.changedFiles === "number" && Number.isFinite(input.changedFiles)
+      ? Math.max(0, Math.floor(input.changedFiles))
+      : undefined;
+  const summary = input.summary !== undefined ? input.summary.slice(0, 400) : undefined;
   const nextProps: Record<string, string | number | boolean | null> = {
     ...props,
     _worktreeBranch: input.branch,
     ...(input.worktreePath ? { _worktreePath: input.worktreePath } : {}),
     ...(input.machineId ? { _worktreeMachineId: input.machineId } : {}),
-    ...(typeof input.changedFiles === "number" && Number.isFinite(input.changedFiles)
-      ? { _worktreeChangedFiles: Math.max(0, Math.floor(input.changedFiles)) }
-      : {}),
-    ...(input.summary !== undefined ? { _worktreeSummary: input.summary.slice(0, 400) } : {}),
+    ...(changedFiles !== undefined ? { _worktreeChangedFiles: changedFiles } : {}),
+    ...(summary !== undefined ? { _worktreeSummary: summary } : {}),
   };
   const unchanged =
     props._worktreeBranch === nextProps._worktreeBranch &&
     props._worktreePath === nextProps._worktreePath &&
     props._worktreeMachineId === nextProps._worktreeMachineId &&
     props._worktreeChangedFiles === nextProps._worktreeChangedFiles &&
-    props._worktreeSummary === nextProps._worktreeSummary;
+    props._worktreeSummary === nextProps._worktreeSummary &&
+    ticket.worktreeBranch === input.branch &&
+    (!input.worktreePath || ticket.worktreePath === input.worktreePath) &&
+    (!input.machineId || ticket.worktreeMachineId === input.machineId) &&
+    (changedFiles === undefined || ticket.worktreeChangedFiles === changedFiles) &&
+    (summary === undefined || ticket.worktreeSummary === summary);
   if (unchanged) {
     return;
   }
@@ -401,6 +422,11 @@ export async function recordTicketWorktreeMetadata(
       where: { id: ticket.id },
       data: {
         customProperties: nextProps,
+        worktreeBranch: input.branch,
+        ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+        ...(input.machineId ? { worktreeMachineId: input.machineId } : {}),
+        ...(changedFiles !== undefined ? { worktreeChangedFiles: changedFiles } : {}),
+        ...(summary !== undefined ? { worktreeSummary: summary } : {}),
       },
     })
     .catch(() => undefined);
@@ -410,7 +436,7 @@ export async function recordTicketWorktreeMetadata(
 }
 
 /**
- * Clears `_worktree*` metadata fields from a ticket after its isolated Git worktree is cleaned up.
+ * Clears `_worktree*` metadata fields and first-class columns from a ticket after cleanup.
  */
 export async function clearTicketWorktreeMetadata(
   deps: { prisma: PrismaClient; boardEvents?: BoardEvents },
@@ -420,13 +446,20 @@ export async function clearTicketWorktreeMetadata(
   const ticket = await deps.prisma.ticket
     .findFirst({
       where: { id: input.ticketId, spaceId: input.spaceId },
-      select: { id: true, boardId: true, customProperties: true },
+      select: {
+        id: true,
+        boardId: true,
+        customProperties: true,
+        worktreeBranch: true,
+        worktreePath: true,
+        worktreeMachineId: true,
+      },
     })
     .catch(() => null);
   if (!ticket) return false;
   const props = readProps(ticket.customProperties);
   const nextProps: Record<string, string | number | boolean | null> = {};
-  let removed = false;
+  let removed = Boolean(ticket.worktreeBranch || ticket.worktreePath || ticket.worktreeMachineId);
   for (const [k, v] of Object.entries(props)) {
     if (
       k === "_worktreeBranch" ||
@@ -444,7 +477,14 @@ export async function clearTicketWorktreeMetadata(
   await deps.prisma.ticket
     .update({
       where: { id: ticket.id },
-      data: { customProperties: nextProps },
+      data: {
+        customProperties: nextProps,
+        worktreeBranch: null,
+        worktreePath: null,
+        worktreeMachineId: null,
+        worktreeChangedFiles: null,
+        worktreeSummary: null,
+      },
     })
     .catch(() => undefined);
   await deps.boardEvents

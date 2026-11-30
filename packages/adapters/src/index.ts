@@ -76,7 +76,13 @@ export * from "./computers/screens/computer-screens.js";
 export * from "./computers/screens/computer-support.js";
 export { teamWorkspaceInstruction } from "./computers/screens/computer-support.prompt.js";
 export * from "./computers/screens/computer-tools.js";
-export type { DaemonAgentId, DaemonMachineAgent, MachineTurn } from "./daemon-machines-hub.js";
+export type {
+  DaemonAgentId,
+  DaemonMachineAgent,
+  MachineHub,
+  MachineTurn,
+  WorktreeActionResult,
+} from "./daemon-machines-hub.js";
 export {
   bridgeCloudGuiWebSocket,
   createMachines,

@@ -112,6 +112,18 @@ type DisconnectedGrace = {
   release: () => Promise<void>;
 };
 
+export interface WorktreeActionResult {
+  requestId: string;
+  action: "diff" | "merge";
+  ok: boolean;
+  error?: string;
+  status?: string;
+  diff?: string;
+  targetBranch?: string;
+  commitSha?: string;
+  cleanedUp?: boolean;
+}
+
 export interface MachineHub {
   store: Store;
   loginPage(callback: string, name: string): string;
@@ -156,6 +168,26 @@ export interface MachineHub {
   >;
   online(machineId: string): Promise<boolean>;
   push(machineId: string, frame: Record<string, unknown>): boolean;
+  enqueueControl(
+    machineId: string,
+    spaceId: string,
+    type: "probe" | "worktree_cleanup" | "worktree_action",
+    payload: Record<string, unknown>,
+    ttlMs?: number,
+  ): Promise<boolean>;
+  requestWorktreeAction(
+    machineId: string,
+    spaceId: string,
+    payload: {
+      action: "diff" | "merge";
+      path?: string;
+      branch?: string;
+      ticketRef?: string;
+      commitMessage?: string;
+      cleanupAfterMerge?: boolean;
+    },
+    timeoutMs?: number,
+  ): Promise<WorktreeActionResult>;
   send(machineId: string, spaceId: string, turn: MachineTurn): Promise<void>;
   cancel(machineId: string, threadId: string, turnId: string): Promise<boolean>;
   text(turnId: string): Turn | null;
@@ -173,6 +205,10 @@ export function createMachines(
   const server = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
   const report = (error: unknown) => getLogger().error("daemon machine", error);
   const failing = new Map<string, Map<string, Promise<void>>>();
+  const worktreeActionWaiters = new Map<
+    string,
+    { resolve: (res: WorktreeActionResult) => void; timer: ReturnType<typeof setTimeout> }
+  >();
   const failTurns = async (machineId: string, turns: string[]) => {
     await Promise.all(
       turns.map((turnId) => {
@@ -455,6 +491,27 @@ export function createMachines(
               }
               return;
             }
+            if (frame.type === "worktree_action_result" && typeof frame.requestId === "string") {
+              const waiter = worktreeActionWaiters.get(frame.requestId);
+              if (waiter) {
+                clearTimeout(waiter.timer);
+                worktreeActionWaiters.delete(frame.requestId);
+                waiter.resolve({
+                  requestId: frame.requestId,
+                  action: frame.action === "merge" ? "merge" : "diff",
+                  ok: Boolean(frame.ok),
+                  ...(typeof frame.error === "string" ? { error: frame.error } : {}),
+                  ...(typeof frame.status === "string" ? { status: frame.status } : {}),
+                  ...(typeof frame.diff === "string" ? { diff: frame.diff } : {}),
+                  ...(typeof frame.targetBranch === "string"
+                    ? { targetBranch: frame.targetBranch }
+                    : {}),
+                  ...(typeof frame.commitSha === "string" ? { commitSha: frame.commitSha } : {}),
+                  ...(typeof frame.cleanedUp === "boolean" ? { cleanedUp: frame.cleanedUp } : {}),
+                });
+              }
+              return;
+            }
             if (frame.type === "command_ack" || frame.type === "command_rejected") {
               if (typeof frame.commandId !== "string" || !awaitingAck.has(frame.commandId)) return;
               awaitingAck.delete(frame.commandId);
@@ -607,6 +664,79 @@ const result = await response.json(); if (result.callback) location.href = resul
       if (!client || client.socket.readyState !== client.socket.OPEN) return false;
       client.socket.send(JSON.stringify(frame));
       return true;
+    },
+    async enqueueControl(machineId, spaceId, type, payload, ttlMs = 60_000) {
+      try {
+        await store.enqueue({
+          machineId,
+          spaceId,
+          threadId: "__control__",
+          turnId: randomUUID(),
+          type,
+          payload: payload as Prisma.InputJsonValue,
+          expiresAt: new Date(Date.now() + ttlMs),
+        });
+        return true;
+      } catch {
+        // Fallback to best-effort direct push if store encryption/enqueue is unavailable in tests.
+        const client = live.get(machineId);
+        if (!client || client.socket.readyState !== client.socket.OPEN) return false;
+        client.socket.send(JSON.stringify({ ...payload, type }));
+        return true;
+      }
+    },
+    async requestWorktreeAction(machineId, spaceId, payload, timeoutMs = 15_000) {
+      const requestId = randomUUID();
+      const promise = new Promise<WorktreeActionResult>((resolve) => {
+        const timer = setTimeout(() => {
+          worktreeActionWaiters.delete(requestId);
+          resolve({
+            requestId,
+            action: payload.action,
+            ok: false,
+            error: "等待 Daemon 响应超时（请确认对应机器在线）",
+          });
+        }, timeoutMs);
+        timer.unref?.();
+        worktreeActionWaiters.set(requestId, { resolve, timer });
+      });
+
+      const frame = { ...payload, requestId, type: "worktree_action" };
+      const client = live.get(machineId);
+      let dispatched = false;
+      if (client && client.socket.readyState === client.socket.OPEN) {
+        client.socket.send(JSON.stringify(frame));
+        dispatched = true;
+      } else {
+        try {
+          await store.enqueue({
+            machineId,
+            spaceId,
+            threadId: "__control__",
+            turnId: requestId,
+            type: "worktree_action",
+            payload: { ...payload, requestId } as Prisma.InputJsonValue,
+            expiresAt: new Date(Date.now() + timeoutMs),
+          });
+          dispatched = true;
+        } catch {
+          dispatched = false;
+        }
+      }
+      if (!dispatched) {
+        const waiter = worktreeActionWaiters.get(requestId);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          worktreeActionWaiters.delete(requestId);
+        }
+        return {
+          requestId,
+          action: payload.action,
+          ok: false,
+          error: "目标机器当前离线，无法执行 Worktree 操作",
+        };
+      }
+      return promise;
     },
     async send(machineId, spaceId, turn) {
       await store.enqueue({

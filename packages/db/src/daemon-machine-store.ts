@@ -5,7 +5,13 @@ import { encryptText, sealJson } from "./encryption/content-crypto.js";
 import { contentEncryptionOf } from "./encryption/content-encryption.js";
 import { spaceTakesWork } from "./spaces/spaces.js";
 
-export type DaemonCommandType = "turn" | "answer" | "cancel";
+export type DaemonCommandType =
+  | "turn"
+  | "answer"
+  | "cancel"
+  | "probe"
+  | "worktree_cleanup"
+  | "worktree_action";
 export interface DaemonCommandInput {
   machineId: string;
   spaceId: string;
@@ -542,12 +548,12 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
     async machinesWithFailedTurns() {
       return prisma.$queryRaw<
         Array<{ machineId: string }>
-      >`SELECT DISTINCT "machineId" FROM daemon_commands WHERE status IN ('uncertain', 'rejected') OR (status = 'pending' AND "expiresAt" <= clock_timestamp())`;
+      >`SELECT DISTINCT "machineId" FROM daemon_commands WHERE type = 'turn' AND (status IN ('uncertain', 'rejected') OR (status = 'pending' AND "expiresAt" <= clock_timestamp()))`;
     },
     async failedTurns(machineId: string) {
       const turns = await prisma.$queryRaw<
         Array<{ turnId: string }>
-      >`SELECT DISTINCT "turnId" FROM daemon_commands WHERE "machineId" = ${machineId} AND (status IN ('uncertain', 'rejected') OR (status = 'pending' AND "expiresAt" <= clock_timestamp()))`;
+      >`SELECT DISTINCT "turnId" FROM daemon_commands WHERE "machineId" = ${machineId} AND type = 'turn' AND (status IN ('uncertain', 'rejected') OR (status = 'pending' AND "expiresAt" <= clock_timestamp()))`;
       return turns.map((turn) => turn.turnId);
     },
     async settleFailedTurn(machineId: string, turnId: string) {

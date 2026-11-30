@@ -39,10 +39,13 @@ type CloudFrame struct {
 	Permission      string                     `json:"permission,omitempty"`
 	Model           string                     `json:"model,omitempty"`
 	Effort          string                     `json:"effort,omitempty"`
-	TicketRef       string                     `json:"ticketRef,omitempty"`
-	Branch          string                     `json:"branch,omitempty"`
-	Path            string                     `json:"path,omitempty"`
-	System          string                     `json:"system,omitempty"`
+	TicketRef         string                     `json:"ticketRef,omitempty"`
+	Branch            string                     `json:"branch,omitempty"`
+	Path              string                     `json:"path,omitempty"`
+	Action            string                     `json:"action,omitempty"`
+	CommitMessage     string                     `json:"commitMessage,omitempty"`
+	CleanupAfterMerge bool                       `json:"cleanupAfterMerge,omitempty"`
+	System            string                     `json:"system,omitempty"`
 	Volatile        string                     `json:"volatile,omitempty"`
 	Images          []TurnImage                `json:"images,omitempty"`
 	Skills          []TurnSkill                `json:"skills,omitempty"`
@@ -132,6 +135,17 @@ func ParseCloudFrame(raw []byte) (*CloudFrame, bool) {
 			return nil, false
 		}
 		return &f, true
+	case "worktree_action":
+		if strings.TrimSpace(f.RequestID) == "" {
+			return nil, false
+		}
+		if f.Action != "diff" && f.Action != "merge" {
+			return nil, false
+		}
+		if strings.TrimSpace(f.Path) == "" && strings.TrimSpace(f.Branch) == "" {
+			return nil, false
+		}
+		return &f, true
 	default:
 		return nil, false
 	}
@@ -200,6 +214,19 @@ type WorktreeFrame struct {
 	Path         string `json:"path,omitempty"`
 	ChangedFiles int    `json:"changedFiles"`
 	Summary      string `json:"summary,omitempty"`
+}
+
+type WorktreeActionResultFrame struct {
+	Type         string `json:"type"`
+	RequestID    string `json:"requestId"`
+	Action       string `json:"action"`
+	OK           bool   `json:"ok"`
+	Error        string `json:"error,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Diff         string `json:"diff,omitempty"`
+	TargetBranch string `json:"targetBranch,omitempty"`
+	CommitSHA    string `json:"commitSha,omitempty"`
+	CleanedUp    bool   `json:"cleanedUp,omitempty"`
 }
 
 type AskFrame struct {

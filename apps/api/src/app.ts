@@ -568,7 +568,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     boardEvents,
   );
   const daemonApiBaseUrl = `http://${env.apiHost === "0.0.0.0" ? "127.0.0.1" : env.apiHost}:${env.port}`;
-  const daemonModelProxy = createDaemonModelProxy();
+  const daemonModelProxy = createDaemonModelProxy({ signingKey: env.encryptionKey });
   const cloudSandboxes = createCloudSandboxManager({
     machines: daemonMachines,
     apiBaseUrl: daemonApiBaseUrl,
