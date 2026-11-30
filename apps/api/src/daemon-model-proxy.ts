@@ -1,0 +1,607 @@
+import { randomBytes } from "node:crypto";
+import type { SecretStore } from "@rakazo/adapter-kit";
+import {
+  findConnectedModelCredential,
+  ORGANIZATION_MODEL_CONNECTION_PREFIX,
+  parseModelSecret,
+  refreshExpiredModelCredential,
+  resolveMemberMainModel,
+  selectedOrganizationModelConnection,
+  type StoredModelSecret,
+} from "@rakazo/adapters";
+import { canonicalPiProviderId, usableModelId } from "@rakazo/contracts";
+import type { PrismaClient } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
+import type { Hono } from "hono";
+
+export type DaemonModelProtocol = "anthropic" | "openai" | "google";
+
+export interface DaemonModelProxyGrant {
+  token: string;
+  protocol: DaemonModelProtocol;
+  provider: string;
+  modelId: string;
+  upstreamBaseUrl: string;
+  headers: Record<string, string>;
+  expiresAt: number;
+}
+
+export interface DaemonTurnModelInjection {
+  ok: true;
+  provider: string;
+  protocol: DaemonModelProtocol;
+  model: string;
+  env: Record<string, string>;
+  openCodeConfig?: Record<string, unknown>;
+  revoke: () => void;
+}
+
+export interface DaemonTurnModelError {
+  ok: false;
+  error: string;
+}
+
+export type DaemonTurnModelResult = DaemonTurnModelInjection | DaemonTurnModelError;
+
+const DEFAULT_GRANT_TTL_MS = 2 * 60 * 60 * 1000; // 2h safety cap; revoked immediately on turn end.
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+  "content-length",
+  "authorization",
+  "x-api-key",
+  "x-goog-api-key",
+]);
+
+function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function defaultUpstreamForProvider(provider: string): {
+  protocol: DaemonModelProtocol;
+  baseUrl: string;
+} | null {
+  const canonical = canonicalPiProviderId(provider).toLowerCase();
+  if (canonical === "anthropic") {
+    return { protocol: "anthropic", baseUrl: "https://api.anthropic.com/v1" };
+  }
+  if (canonical === "openai" || canonical === "openai-codex") {
+    return { protocol: "openai", baseUrl: "https://api.openai.com/v1" };
+  }
+  if (canonical === "openrouter") {
+    return { protocol: "openai", baseUrl: "https://openrouter.ai/api/v1" };
+  }
+  if (canonical === "deepseek") {
+    return { protocol: "openai", baseUrl: "https://api.deepseek.com/v1" };
+  }
+  if (canonical === "xai" || canonical === "grok") {
+    return { protocol: "openai", baseUrl: "https://api.x.ai/v1" };
+  }
+  if (canonical === "groq") {
+    return { protocol: "openai", baseUrl: "https://api.groq.com/openai/v1" };
+  }
+  if (canonical === "mistral") {
+    return { protocol: "openai", baseUrl: "https://api.mistral.ai/v1" };
+  }
+  if (canonical === "minimax") {
+    return { protocol: "openai", baseUrl: "https://api.minimax.io/v1" };
+  }
+  if (canonical === "moonshot" || canonical === "kimi") {
+    return { protocol: "openai", baseUrl: "https://api.moonshot.ai/v1" };
+  }
+  if (canonical === "google" || canonical === "gemini" || canonical === "google-gemini-cli") {
+    return { protocol: "google", baseUrl: "https://generativelanguage.googleapis.com/v1beta" };
+  }
+  return null;
+}
+
+function resolveUpstreamFromSecret(
+  provider: string,
+  secret: StoredModelSecret,
+): { protocol: DaemonModelProtocol; baseUrl: string; headers: Record<string, string> } | null {
+  if (secret.kind === "openai_compatible") {
+    const baseUrl = normalizeBaseUrl(secret.baseUrl);
+    if (!baseUrl) return null;
+    const protocol: DaemonModelProtocol =
+      secret.apiProtocol === "anthropic-messages" ? "anthropic" : "openai";
+    const headers: Record<string, string> = { ...(secret.headers ?? {}) };
+    if (secret.apiKey) {
+      if (protocol === "anthropic") {
+        headers["x-api-key"] = secret.apiKey;
+      } else {
+        headers.Authorization = `Bearer ${secret.apiKey}`;
+      }
+    }
+    return { protocol, baseUrl, headers };
+  }
+
+  const defaults = defaultUpstreamForProvider(provider);
+  if (!defaults) return null;
+
+  if (secret.kind === "api_key") {
+    const headers: Record<string, string> = {};
+    if (defaults.protocol === "anthropic") {
+      headers["x-api-key"] = secret.key;
+    } else if (defaults.protocol === "google") {
+      headers["x-goog-api-key"] = secret.key;
+    } else {
+      headers.Authorization = `Bearer ${secret.key}`;
+    }
+    return { ...defaults, headers };
+  }
+
+  if (secret.kind === "oauth" && !secret.reconnectRequired) {
+    const access = secret.credential?.access;
+    if (!access) return null;
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${access}`,
+    };
+    return { ...defaults, headers };
+  }
+
+  return null;
+}
+
+export function resolveEnvFallbackUpstream(
+  provider: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { protocol: DaemonModelProtocol; baseUrl: string; headers: Record<string, string> } | null {
+  const canonical = canonicalPiProviderId(provider).toLowerCase();
+  if (canonical === "anthropic" && env.ANTHROPIC_API_KEY?.trim()) {
+    return {
+      protocol: "anthropic",
+      baseUrl: normalizeBaseUrl(env.ANTHROPIC_BASE_URL || "https://api.anthropic.com/v1"),
+      headers: { "x-api-key": env.ANTHROPIC_API_KEY.trim() },
+    };
+  }
+  if ((canonical === "openai" || canonical === "openai-codex") && env.OPENAI_API_KEY?.trim()) {
+    return {
+      protocol: "openai",
+      baseUrl: normalizeBaseUrl(env.OPENAI_BASE_URL || "https://api.openai.com/v1"),
+      headers: { Authorization: `Bearer ${env.OPENAI_API_KEY.trim()}` },
+    };
+  }
+  if ((canonical === "google" || canonical === "gemini") && env.GEMINI_API_KEY?.trim()) {
+    return {
+      protocol: "google",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      headers: { "x-goog-api-key": env.GEMINI_API_KEY.trim() },
+    };
+  }
+  return null;
+}
+
+export function checkCliProtocolCompatibility(
+  agent: string,
+  protocol: DaemonModelProtocol,
+  provider: string,
+  modelId: string,
+): string | null {
+  const normalized = agent.trim().toLowerCase();
+  if (normalized === "opencode" || normalized === "pi") {
+    return null;
+  }
+  if (normalized === "claude") {
+    if (protocol !== "anthropic") {
+      return `当前模型（${provider}/${modelId}）使用 ${protocol} 协议，与 claude CLI 不兼容。请在「设置 → 模型」切换为 Anthropic 协议模型，或将 Bot 运行时切换为 opencode。`;
+    }
+    return null;
+  }
+  if (normalized === "codex") {
+    if (protocol !== "openai") {
+      return `当前模型（${provider}/${modelId}）使用 ${protocol} 协议，与 codex CLI 不兼容。请在「设置 → 模型」切换为 OpenAI 协议模型，或将 Bot 运行时切换为 opencode。`;
+    }
+    return null;
+  }
+  return null;
+}
+
+export function buildCliProxyConfig(input: {
+  agent: string;
+  protocol: DaemonModelProtocol;
+  modelId: string;
+  proxyBaseUrl: string;
+  turnToken: string;
+}): {
+  model: string;
+  env: Record<string, string>;
+  openCodeConfig?: Record<string, unknown>;
+} {
+  const normalized = input.agent.trim().toLowerCase();
+  const base = normalizeBaseUrl(input.proxyBaseUrl);
+
+  if (normalized === "opencode") {
+    const npmPkg =
+      input.protocol === "anthropic"
+        ? "@ai-sdk/anthropic"
+        : input.protocol === "google"
+          ? "@ai-sdk/google"
+          : "@ai-sdk/openai-compatible";
+    return {
+      model: `rakazo/${input.modelId}`,
+      env: {},
+      openCodeConfig: {
+        provider: {
+          rakazo: {
+            npm: npmPkg,
+            name: "Rakazo",
+            options: {
+              baseURL: base,
+              apiKey: input.turnToken,
+            },
+            models: {
+              [input.modelId]: {
+                name: input.modelId,
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  if (normalized === "claude") {
+    // Claude Code appends /v1/messages to ANTHROPIC_BASE_URL.
+    const claudeBase = base.endsWith("/v1") ? base.slice(0, -3) : base;
+    return {
+      model: input.modelId,
+      env: {
+        ANTHROPIC_BASE_URL: claudeBase,
+        ANTHROPIC_API_KEY: input.turnToken,
+      },
+    };
+  }
+
+  if (normalized === "codex") {
+    return {
+      model: input.modelId,
+      env: {
+        OPENAI_BASE_URL: base,
+        OPENAI_API_KEY: input.turnToken,
+      },
+    };
+  }
+
+  if (input.protocol === "anthropic") {
+    const claudeBase = base.endsWith("/v1") ? base.slice(0, -3) : base;
+    return {
+      model: input.modelId,
+      env: {
+        ANTHROPIC_BASE_URL: claudeBase,
+        ANTHROPIC_API_KEY: input.turnToken,
+      },
+    };
+  }
+  if (input.protocol === "google") {
+    return {
+      model: input.modelId,
+      env: {
+        GOOGLE_GENERATIVE_AI_API_KEY: input.turnToken,
+        GEMINI_API_KEY: input.turnToken,
+      },
+    };
+  }
+  return {
+    model: input.modelId,
+    env: {
+      OPENAI_BASE_URL: base,
+      OPENAI_API_KEY: input.turnToken,
+    },
+  };
+}
+
+export function createDaemonModelProxy() {
+  const grants = new Map<string, DaemonModelProxyGrant>();
+
+  function sweepExpired() {
+    const now = Date.now();
+    for (const [token, grant] of grants.entries()) {
+      if (grant.expiresAt <= now) grants.delete(token);
+    }
+  }
+
+  function issueGrant(input: Omit<DaemonModelProxyGrant, "token" | "expiresAt">): {
+    token: string;
+    revoke: () => void;
+  } {
+    sweepExpired();
+    const token = `rmp_${randomBytes(24).toString("hex")}`;
+    grants.set(token, {
+      ...input,
+      token,
+      expiresAt: Date.now() + DEFAULT_GRANT_TTL_MS,
+    });
+    return {
+      token,
+      revoke: () => {
+        grants.delete(token);
+      },
+    };
+  }
+
+  function lookupGrant(token: string): DaemonModelProxyGrant | null {
+    const grant = grants.get(token);
+    if (!grant) return null;
+    if (grant.expiresAt <= Date.now()) {
+      grants.delete(token);
+      return null;
+    }
+    return grant;
+  }
+
+  async function resolveTurnModel(
+    deps: {
+      prisma: PrismaClient;
+      secrets: SecretStore;
+      proxyOrigin: string;
+    },
+    input: {
+      botId: string;
+      spaceId: string;
+      userId: string;
+      agent: string;
+    },
+  ): Promise<DaemonTurnModelResult> {
+    const bot = await deps.prisma.bot.findFirst({
+      where: { id: input.botId, spaceId: input.spaceId },
+      select: {
+        modelProvider: true,
+        modelId: true,
+      },
+    });
+
+    let provider: string | null = null;
+    let modelId: string | null = null;
+    let secretCiphertext: string | null = null;
+    let secretRecordId: string | null = null;
+    let canRefreshUserOAuth = false;
+
+    const loadUserSecretRow = async (secretId: string) => {
+      const row = await deps.prisma.secret.findFirst({
+        where: { id: secretId, userId: input.userId, spaceId: null },
+        select: { id: true, ciphertext: true },
+      });
+      return row ?? null;
+    };
+
+    if (bot?.modelProvider && usableModelId(bot.modelId)) {
+      provider = bot.modelProvider;
+      modelId = usableModelId(bot.modelId);
+      const cred = await findConnectedModelCredential(
+        deps.prisma,
+        deps.secrets,
+        { userId: input.userId, spaceId: input.spaceId },
+        provider,
+        modelId!,
+      );
+      if (cred) {
+        const secretRow = await loadUserSecretRow(cred.secretId);
+        if (secretRow) {
+          secretCiphertext = secretRow.ciphertext;
+          secretRecordId = secretRow.id;
+          canRefreshUserOAuth = true;
+        }
+      }
+    }
+
+    if (!provider || !modelId || !secretCiphertext) {
+      const main = await resolveMemberMainModel(
+        { prisma: deps.prisma, secretStore: deps.secrets },
+        { userId: input.userId, spaceId: input.spaceId },
+      );
+      if (main?.provider && usableModelId(main.modelId)) {
+        provider = main.provider;
+        modelId = usableModelId(main.modelId);
+        if (main.organizationConnectionId) {
+          const orgConn = await selectedOrganizationModelConnection(
+            deps.prisma,
+            { userId: input.userId, spaceId: input.spaceId },
+            `${ORGANIZATION_MODEL_CONNECTION_PREFIX}${main.organizationConnectionId}`,
+            provider,
+            modelId!,
+          );
+          if (orgConn) {
+            secretCiphertext = orgConn.ciphertext;
+            secretRecordId = orgConn.secretId;
+            canRefreshUserOAuth = false;
+          }
+        } else if (main.credential) {
+          const secretRow = await loadUserSecretRow(main.credential.secretId);
+          if (secretRow) {
+            secretCiphertext = secretRow.ciphertext;
+            secretRecordId = secretRow.id;
+            canRefreshUserOAuth = true;
+          }
+        }
+      }
+    }
+
+    if (!provider || !modelId) {
+      return {
+        ok: false,
+        error: "尚未在「设置 → 模型」中配置默认模型，请先添加模型连接后再使用云沙箱或模型代理。",
+      };
+    }
+
+    let upstream: {
+      protocol: DaemonModelProtocol;
+      baseUrl: string;
+      headers: Record<string, string>;
+    } | null = null;
+
+    if (secretCiphertext && secretRecordId) {
+      try {
+        let plaintext = await deps.secrets.load(secretCiphertext, {
+          recordId: secretRecordId,
+        });
+        let secret = parseModelSecret(plaintext);
+        if (
+          secret.kind === "oauth" &&
+          !secret.reconnectRequired &&
+          canRefreshUserOAuth &&
+          typeof secret.credential?.expires === "number" &&
+          secret.credential.expires <= Date.now() + 60_000
+        ) {
+          await refreshExpiredModelCredential(
+            deps.prisma,
+            deps.secrets,
+            { userId: input.userId, spaceId: input.spaceId },
+            secretRecordId,
+            provider,
+          ).catch(() => undefined);
+          const freshRow = await loadUserSecretRow(secretRecordId);
+          if (freshRow) {
+            plaintext = await deps.secrets.load(freshRow.ciphertext, {
+              recordId: freshRow.id,
+            });
+            secret = parseModelSecret(plaintext);
+          }
+        }
+        upstream = resolveUpstreamFromSecret(provider, secret);
+      } catch (error) {
+        getLogger().warn("daemon model proxy failed to load model secret", {
+          provider,
+          modelId,
+          error,
+        });
+      }
+    }
+
+    if (!upstream) {
+      upstream = resolveEnvFallbackUpstream(provider);
+    }
+
+    if (!upstream) {
+      return {
+        ok: false,
+        error: `无法解析模型（${provider}/${modelId}）的可用凭据，请前往「设置 → 模型」检查或重新连接。`,
+      };
+    }
+
+    const compatError = checkCliProtocolCompatibility(
+      input.agent,
+      upstream.protocol,
+      provider,
+      modelId,
+    );
+    if (compatError) {
+      return { ok: false, error: compatError };
+    }
+
+    const { token, revoke } = issueGrant({
+      protocol: upstream.protocol,
+      provider,
+      modelId,
+      upstreamBaseUrl: upstream.baseUrl,
+      headers: upstream.headers,
+    });
+
+    const origin = normalizeBaseUrl(deps.proxyOrigin);
+    const proxyBaseUrl =
+      upstream.protocol === "anthropic"
+        ? `${origin}/api/daemon-model-proxy/${token}/v1`
+        : `${origin}/api/daemon-model-proxy/${token}`;
+
+    const cliConfig = buildCliProxyConfig({
+      agent: input.agent,
+      protocol: upstream.protocol,
+      modelId,
+      proxyBaseUrl,
+      turnToken: token,
+    });
+
+    return {
+      ok: true,
+      provider,
+      protocol: upstream.protocol,
+      model: cliConfig.model,
+      env: cliConfig.env,
+      openCodeConfig: cliConfig.openCodeConfig,
+      revoke,
+    };
+  }
+
+  return {
+    issueGrant,
+    lookupGrant,
+    resolveTurnModel,
+  };
+}
+
+export type DaemonModelProxy = ReturnType<typeof createDaemonModelProxy>;
+
+export function mountDaemonModelProxyRoutes(app: Hono, proxy: DaemonModelProxy) {
+  app.all("/api/daemon-model-proxy/:turnToken/*", async (c) => {
+    const turnToken = c.req.param("turnToken");
+    const grant = proxy.lookupGrant(turnToken);
+    if (!grant) {
+      return c.json({ error: { message: "Model proxy token expired or invalid" } }, 401);
+    }
+
+    const url = new URL(c.req.url);
+    const prefix = `/api/daemon-model-proxy/${turnToken}`;
+    let restPath = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : "";
+    if (!restPath.startsWith("/")) restPath = `/${restPath}`;
+    // Avoid double /v1 when both upstreamBaseUrl and client path include /v1.
+    if (grant.upstreamBaseUrl.endsWith("/v1") && restPath.startsWith("/v1/")) {
+      restPath = restPath.slice(3);
+    }
+    const targetUrl = `${grant.upstreamBaseUrl}${restPath}${url.search}`;
+
+    const headers = new Headers();
+    c.req.raw.headers.forEach((value, key) => {
+      if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
+        headers.set(key, value);
+      }
+    });
+    for (const [key, value] of Object.entries(grant.headers)) {
+      headers.set(key, value);
+    }
+    if (grant.protocol === "anthropic" && !headers.has("anthropic-version")) {
+      headers.set("anthropic-version", "2023-06-01");
+    }
+
+    const method = c.req.method.toUpperCase();
+    const hasBody = method !== "GET" && method !== "HEAD";
+    const body = hasBody ? await c.req.arrayBuffer() : undefined;
+
+    try {
+      const upstreamRes = await fetch(targetUrl, {
+        method,
+        headers,
+        body: body && body.byteLength > 0 ? body : undefined,
+        signal: c.req.raw.signal,
+      });
+
+      const resHeaders = new Headers();
+      upstreamRes.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (lower === "transfer-encoding" || lower === "connection" || lower === "content-encoding") {
+          return;
+        }
+        resHeaders.set(key, value);
+      });
+
+      return new Response(upstreamRes.body, {
+        status: upstreamRes.status,
+        headers: resHeaders,
+      });
+    } catch (error) {
+      getLogger().warn("daemon model proxy upstream request failed", {
+        provider: grant.provider,
+        modelId: grant.modelId,
+        targetUrl,
+        error,
+      });
+      return c.json({ error: { message: "Upstream model request failed" } }, 502);
+    }
+  });
+}

@@ -25,6 +25,15 @@ func Start(foreground, configStdin bool) error {
 		return serve(*cfg, false)
 	}
 
+	if envCfg, err := ReadEnvConfig(); err != nil {
+		return err
+	} else if envCfg != nil {
+		if cwd := strings.TrimSpace(os.Getenv("RAKAZO_CWD")); cwd != "" {
+			_ = os.MkdirAll(cwd, 0o755)
+		}
+		return serve(*envCfg, false)
+	}
+
 	cfg, err := ReadConfig()
 	if err != nil {
 		return err

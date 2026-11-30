@@ -137,17 +137,125 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
       }
       return { id, userId, name, token };
     },
+    async issueCloud(input: {
+      userId: string;
+      name: string;
+      sandboxProvider: string;
+      sandboxImage: string;
+      workspaceVolume: string;
+      defaultCwd: string;
+      idleTimeoutSec?: number;
+    }) {
+      const token = randomBytes(32).toString("hex");
+      const id = randomUUID();
+      await prisma.daemonMachine.create({
+        data: {
+          id,
+          userId: input.userId,
+          name: input.name,
+          kind: "cloud",
+          sandboxProvider: input.sandboxProvider,
+          sandboxImage: input.sandboxImage,
+          workspaceVolume: input.workspaceVolume,
+          defaultCwd: input.defaultCwd,
+          status: "starting",
+          idleTimeoutSec: input.idleTimeoutSec ?? 1800,
+          lastActiveAt: new Date(),
+          tokenHash: hashToken(token),
+        },
+      });
+      return { id, userId: input.userId, name: input.name, token };
+    },
+    async updateCloudMachine(
+      machineId: string,
+      patch: {
+        sandboxId?: string | null;
+        status?: "running" | "starting" | "sleeping" | "error";
+        lastActiveAt?: Date | null;
+      },
+    ) {
+      await prisma.daemonMachine.updateMany({
+        where: { id: machineId, revokedAt: null },
+        data: {
+          ...(patch.sandboxId !== undefined ? { sandboxId: patch.sandboxId } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.lastActiveAt !== undefined ? { lastActiveAt: patch.lastActiveAt } : {}),
+        },
+      });
+    },
+    async getMachine(machineId: string) {
+      return prisma.daemonMachine.findFirst({
+        where: { id: machineId, revokedAt: null },
+        select: {
+          id: true,
+          userId: true,
+          name: true,
+          kind: true,
+          sandboxProvider: true,
+          sandboxId: true,
+          sandboxImage: true,
+          workspaceVolume: true,
+          defaultCwd: true,
+          status: true,
+          idleTimeoutSec: true,
+          lastActiveAt: true,
+          leaseExpiresAt: true,
+        },
+      });
+    },
+    async listRunningCloudMachines() {
+      return prisma.daemonMachine.findMany({
+        where: { kind: "cloud", revokedAt: null, status: "running" },
+        select: {
+          id: true,
+          userId: true,
+          name: true,
+          sandboxProvider: true,
+          sandboxId: true,
+          idleTimeoutSec: true,
+          lastActiveAt: true,
+        },
+      });
+    },
+    async hasActiveTurns(machineId: string) {
+      const count = await prisma.daemonCommand.count({
+        where: {
+          machineId,
+          type: "turn",
+          status: { in: ["pending", "sending", "acknowledged"] },
+        },
+      });
+      return count > 0;
+    },
+    async touchMachineActivity(machineId: string) {
+      await prisma.daemonMachine.updateMany({
+        where: { id: machineId, revokedAt: null },
+        data: { lastActiveAt: new Date() },
+      });
+    },
     async authenticate(token: string) {
       if (!token) return null;
-      const rows = await prisma.$queryRaw<Array<{ id: string; userId: string; name: string }>>`
-        SELECT m.id, m."userId", m.name FROM daemon_machines m
+      const rows = await prisma.$queryRaw<
+        Array<{ id: string; userId: string; name: string; kind: string }>
+      >`
+        SELECT m.id, m."userId", m.name, m.kind FROM daemon_machines m
         WHERE m."tokenHash" = ${hashToken(token)} AND m."revokedAt" IS NULL AND ${validSession}`;
       return rows[0] ?? null;
     },
     async list(userId: string) {
       return prisma.daemonMachine.findMany({
         where: { userId, revokedAt: null },
-        select: { id: true, name: true, leaseExpiresAt: true },
+        select: {
+          id: true,
+          name: true,
+          kind: true,
+          sandboxProvider: true,
+          sandboxId: true,
+          defaultCwd: true,
+          status: true,
+          lastActiveAt: true,
+          leaseExpiresAt: true,
+        },
       });
     },
     async revoke(userId: string, machineId: string) {
@@ -185,6 +293,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
       cwd: string,
       agent?: string,
       permission?: string,
+      useRakazoModel?: boolean | null,
     ) {
       if (!cwd) return false;
       const perm =
@@ -205,12 +314,20 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         if (!machine.length || !bot) return false;
         await tx.daemonAssignment.upsert({
           where: { botId },
-          create: { botId, machineId, cwd, agent, permission: perm ?? "default" },
+          create: {
+            botId,
+            machineId,
+            cwd,
+            agent,
+            permission: perm ?? "default",
+            useRakazoModel: useRakazoModel ?? null,
+          },
           update: {
             machineId,
             cwd,
             agent: agent ?? null,
             ...(perm !== undefined ? { permission: perm } : {}),
+            ...(useRakazoModel !== undefined ? { useRakazoModel } : {}),
           },
         });
         return true;
@@ -225,13 +342,26 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
     async pinned(botId: string) {
       return prisma.daemonAssignment.findUnique({
         where: { botId },
-        select: { machineId: true, cwd: true, agent: true, permission: true },
+        select: {
+          machineId: true,
+          cwd: true,
+          agent: true,
+          permission: true,
+          useRakazoModel: true,
+        },
       });
     },
     async assignments(userId: string) {
       return prisma.daemonAssignment.findMany({
         where: { machine: { userId }, bot: { space: { memberships: { some: { userId } } } } },
-        select: { botId: true, machineId: true, cwd: true, agent: true, permission: true },
+        select: {
+          botId: true,
+          machineId: true,
+          cwd: true,
+          agent: true,
+          permission: true,
+          useRakazoModel: true,
+        },
       });
     },
     async acquireConnection(machineId: string, connectionId: string, leaseMs: number) {

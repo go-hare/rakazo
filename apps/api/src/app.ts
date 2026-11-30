@@ -131,6 +131,7 @@ import { mountScreenTarget } from "./computers/screen-proxy.js";
 import { storeInboundAttachment } from "./content/artifacts.js";
 import { mountPageAppRoutes } from "./content/page-app-routes.js";
 import { mountSharedPages } from "./content/shared-pages.js";
+import { createCloudSandboxManager } from "./cloud-sandbox-machines.js";
 import {
   acceptDaemonUpgrade,
   attachDaemonRuns,
@@ -139,6 +140,7 @@ import {
   mountDaemonMachines,
   startDaemonMachines,
 } from "./daemon-machines.js";
+import { createDaemonModelProxy, mountDaemonModelProxyRoutes } from "./daemon-model-proxy.js";
 import { apiEmail, emailErrorLogger } from "./email/email.js";
 import { mountEmailInboundRoute } from "./email/email-inbound.js";
 import { lifecycleEmailScheduler } from "./email/lifecycle-email.js";
@@ -563,6 +565,16 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     ticketChanges,
     boardEvents,
   );
+  const daemonApiBaseUrl = `http://${env.apiHost === "0.0.0.0" ? "127.0.0.1" : env.apiHost}:${env.port}`;
+  const daemonModelProxy = createDaemonModelProxy();
+  const cloudSandboxes = createCloudSandboxManager({
+    machines: daemonMachines,
+    apiBaseUrl: daemonApiBaseUrl,
+  });
+  if (env.nodeEnv !== "test") {
+    const stopReaper = cloudSandboxes.startIdleReaper();
+    shutdown.signal.addEventListener("abort", stopReaper, { once: true });
+  }
   bindDaemonMachines(daemonMachines);
 
   const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
@@ -607,7 +619,14 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       cloudAgent,
       userDevices: botUserDevices,
       paymentWallet,
-      daemonRuns: createDaemonRunGateway(daemonMachines, prisma, events, { artifacts, secrets }),
+      daemonRuns: createDaemonRunGateway(daemonMachines, prisma, events, {
+        artifacts,
+        secrets,
+        modelProxy: daemonModelProxy,
+        cloudSandboxes,
+        apiBaseUrl: daemonApiBaseUrl,
+        requireDaemon: env.nodeEnv !== "test" && process.env.RAKAZO_REQUIRE_DAEMON !== "0",
+      }),
       realtime,
       web,
       browser,
@@ -884,6 +903,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     sandboxProvider: env.sandboxProvider,
     prisma,
   });
+  mountDaemonModelProxyRoutes(app, daemonModelProxy);
   mountDaemonMachines(
     app,
     daemonMachines,
@@ -892,6 +912,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       return found ? { userId: found.user.id, sessionId: found.session.id } : null;
     },
     prisma,
+    cloudSandboxes,
   );
   if (userDeviceHub && userDevices) {
     mountUserDeviceRoutes(app, {

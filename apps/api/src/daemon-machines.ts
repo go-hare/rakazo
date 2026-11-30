@@ -11,7 +11,7 @@ import {
   RunJobPublisher,
 } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
-import type { BoardEvents, FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { BoardEvents, FinalizeRunInput, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   createLiveDaemonAsk,
   finalizeRun,
@@ -23,6 +23,9 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
+import type { CloudSandboxManager } from "./cloud-sandbox-machines.js";
+import { dockerReachableApiUrl } from "./cloud-sandbox-machines.js";
+import type { DaemonModelProxy } from "./daemon-model-proxy.js";
 import { createDaemonPresentation } from "./daemon-presentation.js";
 import { handleDaemonTeam } from "./daemon-team.js";
 import { loadDaemonTurnContext } from "./daemon-turn-context.js";
@@ -247,6 +250,7 @@ export function mountDaemonMachines(
   machines: ReturnType<typeof startDaemonMachines>,
   session: (request: Request) => Promise<{ userId: string; sessionId?: string } | null>,
   prisma: PrismaClient,
+  cloudSandboxes?: CloudSandboxManager,
 ) {
   app.get("/daemon/login", (c) => {
     const callback = c.req.query("callback") ?? "";
@@ -299,11 +303,80 @@ export function mountDaemonMachines(
     );
     return c.json(result);
   });
+  app.post("/api/machines/cloud", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    if (!cloudSandboxes) {
+      return c.json({ error: "当前服务端未启用云沙箱托管。" }, 501);
+    }
+    const body = (await c.req.json().catch(() => null)) as {
+      name?: unknown;
+      image?: unknown;
+      idleTimeoutSec?: unknown;
+    } | null;
+    try {
+      const created = await runAsSystem("create cloud sandbox daemon machine", () =>
+        cloudSandboxes.createCloudSandbox(user.userId, {
+          name: typeof body?.name === "string" ? body.name : undefined,
+          image: typeof body?.image === "string" ? body.image : undefined,
+          idleTimeoutSec:
+            typeof body?.idleTimeoutSec === "number" && body.idleTimeoutSec >= 60
+              ? Math.floor(body.idleTimeoutSec)
+              : undefined,
+        }),
+      );
+      return c.json({ machine: created }, 201);
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : "创建云沙箱失败" },
+        500,
+      );
+    }
+  });
+  app.post("/api/machines/:machineId/wake", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    if (!cloudSandboxes) return c.json({ error: "云沙箱未启用" }, 501);
+    const machineId = c.req.param("machineId");
+    const machine = await runAsSystem("verify cloud machine ownership for wake", () =>
+      machines.store.getMachine(machineId),
+    );
+    if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
+      return c.json({ error: "Cloud machine not found" }, 404);
+    }
+    const online = await runAsSystem("wake cloud sandbox machine", () =>
+      cloudSandboxes.wakeCloudSandbox(machineId),
+    );
+    return c.json({ ok: online, online });
+  });
+  app.post("/api/machines/:machineId/sleep", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    if (!cloudSandboxes) return c.json({ error: "云沙箱未启用" }, 501);
+    const machineId = c.req.param("machineId");
+    const machine = await runAsSystem("verify cloud machine ownership for sleep", () =>
+      machines.store.getMachine(machineId),
+    );
+    if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
+      return c.json({ error: "Cloud machine not found" }, 404);
+    }
+    await runAsSystem("sleep cloud sandbox machine", () =>
+      cloudSandboxes.sleepCloudSandbox(machineId),
+    );
+    return c.json({ ok: true });
+  });
   app.delete("/api/machines/:machineId", async (c) => {
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
-    if (!(await machines.store.revoke(user.userId, c.req.param("machineId")))) {
+    const machineId = c.req.param("machineId");
+    const target = await runAsSystem("load machine before revoke", () =>
+      machines.store.getMachine(machineId),
+    );
+    if (!(await machines.store.revoke(user.userId, machineId))) {
       return c.json({ error: "Machine not found" }, 404);
+    }
+    if (target && target.kind === "cloud" && cloudSandboxes) {
+      await cloudSandboxes.cleanupCloudSandbox(target).catch(() => undefined);
     }
     return c.json({ ok: true });
   });
@@ -452,6 +525,7 @@ export function mountDaemonMachines(
       cwd?: unknown;
       agent?: unknown;
       permission?: unknown;
+      useRakazoModel?: unknown;
     } | null;
     if (body?.machineId === "") {
       await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, () =>
@@ -470,11 +544,17 @@ export function mountDaemonMachines(
         body.permission === "plan")
         ? body.permission
         : undefined;
+    const useRakazoModel =
+      typeof body?.useRakazoModel === "boolean"
+        ? body.useRakazoModel
+        : body?.useRakazoModel === null
+          ? null
+          : undefined;
     if (agent !== undefined && !isSupportedDaemonAgent(agent)) {
       return c.json({ error: "不支持这个 agent" }, 400);
     }
     const pinned = await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, () =>
-      machines.pin(bot.id, machineId, cwd, agent, user.userId, permission),
+      machines.pin(bot.id, machineId, cwd, agent, user.userId, permission, useRakazoModel),
     );
     if (!pinned) {
       return c.json({ error: "没有这台机器，或者没给目录" }, 400);
@@ -555,8 +635,53 @@ export function createDaemonRunGateway(
   machines: ReturnType<typeof startDaemonMachines>,
   prisma: PrismaClient,
   events?: Pick<ThreadEvents, "append">,
-  options?: { artifacts?: ArtifactStore; secrets?: SecretStore },
+  options?: {
+    artifacts?: ArtifactStore;
+    secrets?: SecretStore;
+    modelProxy?: DaemonModelProxy;
+    cloudSandboxes?: CloudSandboxManager;
+    apiBaseUrl?: string;
+    requireDaemon?: boolean;
+  },
 ) {
+  async function failRunDirectly(
+    input: {
+      runId: string;
+      attemptId: string;
+      leaseOwner: string;
+      leaseFence: number;
+      botId: string;
+      spaceId: string;
+      threadId: string;
+    },
+    errorMessage: string,
+  ) {
+    const runRow = await prisma.run.findUnique({
+      where: { id: input.runId },
+      select: { taskId: true },
+    });
+    if (runRow) {
+      await finalizeRun(
+        prisma,
+        failed(
+          {
+            id: input.runId,
+            spaceId: input.spaceId,
+            threadId: input.threadId,
+            botId: input.botId,
+            taskId: runRow.taskId,
+          },
+          input.attemptId,
+          input.leaseOwner,
+          input.leaseFence,
+          errorMessage,
+          "",
+        ),
+      );
+    }
+    return "handled" as const;
+  }
+
   return {
     async run(input: {
       runId: string;
@@ -570,95 +695,179 @@ export function createDaemonRunGateway(
       signal: AbortSignal;
     }) {
       const pin = await machines.pinned(input.botId);
-      if (!pin) return "unassigned" as const;
-      const agent = isSupportedDaemonAgent(pin.agent) ? pin.agent : "claude";
-      const turnContext = await loadDaemonTurnContext(
-        { prisma, artifacts: options?.artifacts, secrets: options?.secrets },
-        {
-          runId: input.runId,
-          botId: input.botId,
-          spaceId: input.spaceId,
-          userId: input.userId,
-          signal: input.signal,
-        },
-      );
-      const runTicket = await prisma.run.findUnique({
-        where: { id: input.runId },
-        select: { ticket: { select: { permissionMode: true } } },
-      });
-      const effectivePermission =
-        runTicket?.ticket?.permissionMode || pin.permission || "default";
-      const turnId = randomUUID();
-      const submitted = await machines.store.submitTurn({
-        runId: input.runId,
-        attemptId: input.attemptId,
-        leaseOwner: input.leaseOwner,
-        leaseFence: input.leaseFence,
-        botId: input.botId,
-        spaceId: input.spaceId,
-        threadId: input.threadId,
-        userId: input.userId,
-        machineId: pin.machineId,
-        turnId,
-        payload: {
-          type: "turn",
-          botId: input.botId,
-          threadId: input.threadId,
-          turnId,
-          text: turnContext.text,
-          cwd: pin.cwd,
-          agent,
-          permission: effectivePermission,
-          ...(turnContext.system ? { system: turnContext.system } : {}),
-          ...(turnContext.images.length
-            ? {
-                images: turnContext.images.map(({ mime, data }) => ({ mime, data })),
-              }
-            : {}),
-          ...(Object.keys(turnContext.mcp).length ? { mcp: turnContext.mcp } : {}),
-          ...(turnContext.skills.length
-            ? {
-                skills: turnContext.skills.map(({ name, description, content, files }) => ({
-                  name,
-                  description,
-                  content,
-                  ...(files ? { files } : {}),
-                })),
-              }
-            : {}),
-        },
-      });
-      if (!submitted) throw new Error("Daemon turn was not submitted");
-      if (events) {
-        await events.append({
-          spaceId: input.spaceId,
-          threadId: input.threadId,
-          botId: input.botId,
-          type: "run.started",
-          runId: input.runId,
-          payload: {},
+      if (!pin) {
+        if (options?.requireDaemon) {
+          return failRunDirectly(
+            input,
+            "当前 Bot 未绑定运行时。请在右侧 Bot 面板或「设置 → 电脑」中选择本机或云沙箱运行时。",
+          );
+        }
+        return "unassigned" as const;
+      }
+
+      const machine = await machines.store.getMachine(pin.machineId);
+      if (!machine) {
+        return failRunDirectly(
+          input,
+          "当前 Bot 绑定的运行节点已被移除，请在右侧 Bot 面板重新绑定运行时。",
+        );
+      }
+
+      if (machine.kind === "cloud" && options?.cloudSandboxes) {
+        if (!machines.isOnline(machine.id)) {
+          const woke = await options.cloudSandboxes.wakeCloudSandbox(machine.id, 30_000);
+          if (!woke) {
+            return failRunDirectly(
+              input,
+              `云沙箱「${machine.name}」启动或唤醒失败，请在「设置 → 电脑」检查状态。`,
+            );
+          }
+        }
+        await machines.store.touchMachineActivity(machine.id).catch(() => undefined);
+      }
+
+      const agent = isSupportedDaemonAgent(pin.agent)
+        ? pin.agent
+        : machine.kind === "cloud"
+          ? "opencode"
+          : "claude";
+
+      const effectiveUseRakazoModel =
+        pin.useRakazoModel !== null && pin.useRakazoModel !== undefined
+          ? pin.useRakazoModel
+          : machine.kind === "cloud";
+
+      let modelInjection:
+        | {
+            model: string;
+            env: Record<string, string>;
+            openCodeConfig?: Record<string, unknown>;
+            revoke: () => void;
+          }
+        | undefined;
+
+      if (effectiveUseRakazoModel && options?.modelProxy && options.secrets) {
+        const localApiBase = options.apiBaseUrl || "http://127.0.0.1:3100";
+        const proxyOrigin =
+          machine.kind === "cloud" && machine.sandboxProvider === "docker"
+            ? dockerReachableApiUrl(localApiBase)
+            : localApiBase;
+        const resolved = await options.modelProxy.resolveTurnModel(
+          { prisma, secrets: options.secrets, proxyOrigin },
+          {
+            botId: input.botId,
+            spaceId: input.spaceId,
+            userId: input.userId,
+            agent,
+          },
+        );
+        if (!resolved.ok) {
+          return failRunDirectly(input, resolved.error);
+        }
+        modelInjection = resolved;
+      }
+
+      try {
+        const turnContext = await loadDaemonTurnContext(
+          { prisma, artifacts: options?.artifacts, secrets: options?.secrets },
+          {
+            runId: input.runId,
+            botId: input.botId,
+            spaceId: input.spaceId,
+            userId: input.userId,
+            signal: input.signal,
+          },
+        );
+        const runTicket = await prisma.run.findUnique({
+          where: { id: input.runId },
+          select: { ticket: { select: { permissionMode: true } } },
         });
-      }
-      await waitWhile(
-        async () =>
-          (
-            await prisma.run.findUnique({
-              where: { id: input.runId },
-              select: { status: true },
-            })
-          )?.status === "running",
-        input.signal,
-      );
-      if (!input.signal.aborted) {
-        await waitWhile(async () => {
-          const bot = await prisma.bot.findUnique({
-            where: { id: input.botId },
-            select: { daemonUncertainUntil: true },
+        const effectivePermission =
+          runTicket?.ticket?.permissionMode || pin.permission || "default";
+        const turnId = randomUUID();
+        const submitted = await machines.store.submitTurn({
+          runId: input.runId,
+          attemptId: input.attemptId,
+          leaseOwner: input.leaseOwner,
+          leaseFence: input.leaseFence,
+          botId: input.botId,
+          spaceId: input.spaceId,
+          threadId: input.threadId,
+          userId: input.userId,
+          machineId: pin.machineId,
+          turnId,
+          payload: {
+            type: "turn",
+            botId: input.botId,
+            threadId: input.threadId,
+            turnId,
+            text: turnContext.text,
+            cwd: pin.cwd,
+            agent,
+            permission: effectivePermission,
+            ...(modelInjection?.model ? { model: modelInjection.model } : {}),
+            ...(modelInjection && Object.keys(modelInjection.env).length
+              ? { env: modelInjection.env }
+              : {}),
+            ...(modelInjection?.openCodeConfig
+              ? { openCodeConfig: modelInjection.openCodeConfig as Prisma.InputJsonObject }
+              : {}),
+            ...(turnContext.system ? { system: turnContext.system } : {}),
+            ...(turnContext.images.length
+              ? {
+                  images: turnContext.images.map(({ mime, data }) => ({ mime, data })),
+                }
+              : {}),
+            ...(Object.keys(turnContext.mcp).length ? { mcp: turnContext.mcp } : {}),
+            ...(turnContext.skills.length
+              ? {
+                  skills: turnContext.skills.map(({ name, description, content, files }) => ({
+                    name,
+                    description,
+                    content,
+                    ...(files ? { files } : {}),
+                  })),
+                }
+              : {}),
+          },
+        });
+        if (!submitted) throw new Error("Daemon turn was not submitted");
+        if (events) {
+          await events.append({
+            spaceId: input.spaceId,
+            threadId: input.threadId,
+            botId: input.botId,
+            type: "run.started",
+            runId: input.runId,
+            payload: {},
           });
-          return !!bot?.daemonUncertainUntil && bot.daemonUncertainUntil.getTime() > Date.now();
-        }, input.signal);
+        }
+        await waitWhile(
+          async () =>
+            (
+              await prisma.run.findUnique({
+                where: { id: input.runId },
+                select: { status: true },
+              })
+            )?.status === "running",
+          input.signal,
+        );
+        if (!input.signal.aborted) {
+          await waitWhile(async () => {
+            const bot = await prisma.bot.findUnique({
+              where: { id: input.botId },
+              select: { daemonUncertainUntil: true },
+            });
+            return !!bot?.daemonUncertainUntil && bot.daemonUncertainUntil.getTime() > Date.now();
+          }, input.signal);
+        }
+        if (machine.kind === "cloud") {
+          await machines.store.touchMachineActivity(machine.id).catch(() => undefined);
+        }
+        return "handled" as const;
+      } finally {
+        modelInjection?.revoke();
       }
-      return "handled" as const;
     },
   };
 }

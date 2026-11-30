@@ -1167,6 +1167,15 @@ model DaemonMachine {
   userId String
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   name String
+  kind String @default("local")
+  sandboxProvider String?
+  sandboxId String?
+  sandboxImage String?
+  workspaceVolume String?
+  defaultCwd String?
+  status String @default("running")
+  idleTimeoutSec Int @default(1800)
+  lastActiveAt DateTime?
   tokenHash String @unique
   /// Retained after session deletion so a desktop token cannot become a legacy token.
   sessionId String?
@@ -1176,6 +1185,7 @@ model DaemonMachine {
   assignments DaemonAssignment[]
   commands DaemonCommand[]
   @@index([userId])
+  @@index([kind, status])
   @@map("daemon_machines")
 }
 
@@ -1187,6 +1197,7 @@ model DaemonAssignment {
   cwd String
   agent String?
   permission String @default("default")
+  useRakazoModel Boolean?
   @@index([machineId])
   @@map("daemon_assignments")
 }

@@ -16,8 +16,10 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Cloud,
   Cpu,
   FolderOpen,
+  KeyRound,
   Plus,
   RefreshCw,
   Sparkles,
@@ -64,7 +66,7 @@ export function useDaemonMachinesQuery() {
   return { data, isLoading, refetch };
 }
 
-/** Compact runtime status pill shown in Chat header when a bot is bound to a local daemon runtime. */
+/** Compact runtime status pill shown in Chat header for every Bot. */
 export function BotHeaderRuntimePill({
   botId,
   onClick,
@@ -73,25 +75,41 @@ export function BotHeaderRuntimePill({
   onClick?: () => void;
 }) {
   const { data } = useDaemonMachinesQuery();
-  const pin = data?.pins[botId];
-  if (!pin?.machineId) return null;
-  const machine = data?.machines.find((m) => m.id === pin.machineId);
-  if (!machine) return null;
-  const agentId = pin.agent || "claude";
+  if (!data) return null;
+  const pin = data.pins[botId];
+  const machine = pin?.machineId ? data.machines.find((m) => m.id === pin.machineId) : undefined;
+  if (!pin?.machineId || !machine) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        data-testid="chat-runtime-pill"
+        title="点击绑定本机或云沙箱运行时"
+        className="inline-flex h-6 max-w-[200px] items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-500/15 dark:text-amber-300"
+      >
+        <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+        <span className="truncate">未绑定运行时</span>
+      </button>
+    );
+  }
+  const isCloud = machine.kind === "cloud";
+  const agentId = pin.agent || (isCloud ? "opencode" : "claude");
   const agentInfo = machine.agents?.find((a) => a.id === agentId);
+  const dotClass = machine.online
+    ? "bg-emerald-500"
+    : isCloud
+      ? "bg-amber-500"
+      : "bg-muted-foreground/50";
   return (
     <button
       type="button"
       onClick={onClick}
       data-testid="chat-runtime-pill"
-      title={`${machine.name} · ${agentId}${agentInfo?.version ? ` (${agentInfo.version})` : ""} · ${pin.cwd}`}
-      className="inline-flex h-6 max-w-[200px] items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      title={`${isCloud ? "[云沙箱] " : "[本机] "}${machine.name} · ${agentId}${agentInfo?.version ? ` (${agentInfo.version})` : ""} · ${pin.cwd}`}
+      className="inline-flex h-6 max-w-[220px] items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
     >
-      <span
-        className={`size-1.5 shrink-0 rounded-full ${
-          machine.online ? "bg-emerald-500" : "bg-muted-foreground/50"
-        }`}
-      />
+      <span className={`size-1.5 shrink-0 rounded-full ${dotClass}`} />
+      {isCloud ? <Cloud className="size-3 shrink-0 text-sky-500" /> : null}
       <span className="truncate">
         {machine.name} · {agentId}
       </span>
@@ -99,7 +117,7 @@ export function BotHeaderRuntimePill({
   );
 }
 
-/** Direct local-runtime switcher inside the Chat Bot Panel (no need to jump to Settings -> Computers). */
+/** Direct runtime switcher inside the Chat Bot Panel (unified Local + Cloud Sandbox Daemon runtimes). */
 export function BotRuntimeSection({ botId }: { botId: string }) {
   const { data, isLoading, refetch } = useDaemonMachinesQuery();
   const machines = data?.machines ?? [];
@@ -107,27 +125,36 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
 
   const runtimeChoices = useMemo(() => buildDaemonRuntimeChoices(machines), [machines]);
   const savedRuntimeValue = useMemo(() => {
-    if (!pin?.machineId) return "__cloud__";
-    const agentId = pin.agent || "claude";
-    const key = `${pin.machineId}::${agentId}`;
-    return key;
-  }, [pin]);
+    if (!pin?.machineId) return "";
+    const machine = machines.find((m) => m.id === pin.machineId);
+    const agentId = pin.agent || (machine?.kind === "cloud" ? "opencode" : "claude");
+    return `${pin.machineId}::${agentId}`;
+  }, [pin, machines]);
 
   const [expanded, setExpanded] = useState(false);
   const [runtimeValue, setRuntimeValue] = useState(savedRuntimeValue);
   const [cwd, setCwd] = useState(pin?.cwd ?? "");
   const [permission, setPermission] = useState<DaemonPermissionMode>(pin?.permission ?? "default");
+  const [useRakazoModel, setUseRakazoModel] = useState<boolean>(false);
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
 
   useEffect(() => {
-    setRuntimeValue(savedRuntimeValue);
-    setCwd(pin?.cwd ?? "");
+    const nextRuntime = savedRuntimeValue || runtimeChoices[0]?.value || "";
+    const [nextMachineId] = nextRuntime.split("::");
+    const nextMachine = machines.find((m) => m.id === nextMachineId);
+    setRuntimeValue(nextRuntime);
+    setCwd(pin?.cwd ?? nextMachine?.cwd ?? (nextMachine?.kind === "cloud" ? "/workspace" : ""));
     setPermission(pin?.permission ?? "default");
-  }, [botId, savedRuntimeValue, pin?.cwd, pin?.permission]);
+    setUseRakazoModel(
+      pin?.useRakazoModel !== null && pin?.useRakazoModel !== undefined
+        ? pin.useRakazoModel
+        : nextMachine?.kind === "cloud",
+    );
+  }, [botId, savedRuntimeValue, pin?.cwd, pin?.permission, pin?.useRakazoModel, machines, runtimeChoices]);
 
   const selectedMachine = useMemo(() => {
-    if (runtimeValue === "__cloud__") return undefined;
+    if (!runtimeValue) return undefined;
     const [machineId] = runtimeValue.split("::");
     return machines.find((m) => m.id === machineId);
   }, [machines, runtimeValue]);
@@ -135,53 +162,66 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
   const currentMachine = pin?.machineId
     ? machines.find((m) => m.id === pin.machineId)
     : undefined;
-  const currentAgentInfo = currentMachine?.agents?.find(
-    (a) => a.id === (pin?.agent || "claude"),
-  );
+  const currentIsCloud = currentMachine?.kind === "cloud";
+  const currentAgentId = pin?.agent || (currentIsCloud ? "opencode" : "claude");
+  const currentAgentInfo = currentMachine?.agents?.find((a) => a.id === currentAgentId);
+  const currentUsesRakazoModel =
+    pin?.useRakazoModel !== null && pin?.useRakazoModel !== undefined
+      ? pin.useRakazoModel
+      : Boolean(currentIsCloud);
 
   const selectOptions = useMemo(() => {
-    const opts = [
-      { value: "__cloud__", label: "云端默认（不绑定本机）" },
-      ...runtimeChoices.map((choice) => ({ value: choice.value, label: choice.label })),
-    ];
-    if (
-      runtimeValue !== "__cloud__" &&
-      !opts.some((o) => o.value === runtimeValue)
-    ) {
+    const opts = runtimeChoices.map((choice) => ({ value: choice.value, label: choice.label }));
+    if (runtimeValue && !opts.some((o) => o.value === runtimeValue)) {
       const [mId, aId] = runtimeValue.split("::");
-      opts.push({ value: runtimeValue, label: `${currentMachine?.name ?? mId} · ${aId ?? "claude"}` });
+      opts.push({
+        value: runtimeValue,
+        label: `${currentMachine?.name ?? mId} · ${aId ?? "opencode"}`,
+      });
     }
     return opts;
   }, [runtimeChoices, runtimeValue, currentMachine?.name]);
 
   const handleRuntimeChange = (next: string) => {
     setRuntimeValue(next);
-    if (next !== "__cloud__") {
-      const [machineId] = next.split("::");
-      const targetMachine = machines.find((m) => m.id === machineId);
-      if (!cwd.trim() && targetMachine?.cwd) {
-        setCwd(targetMachine.cwd);
+    const [machineId] = next.split("::");
+    const targetMachine = machines.find((m) => m.id === machineId);
+    if (targetMachine) {
+      if (targetMachine.kind === "cloud") {
+        setCwd(targetMachine.cwd || "/workspace");
+        setUseRakazoModel(true);
+      } else {
+        if (!cwd.trim() || cwd.trim() === "/workspace") {
+          setCwd(targetMachine.cwd || "");
+        }
+        setUseRakazoModel(false);
       }
     }
   };
 
   const handleSave = async () => {
+    if (!runtimeValue) {
+      toast.error("请先连接本机或创建云沙箱运行时");
+      return;
+    }
     setSaving(true);
     try {
-      if (runtimeValue === "__cloud__") {
-        await pinDaemonMachine(botId, "", "", "claude");
-        toast.success("已切换为云端默认运行");
-      } else {
-        const [machineId, agentId] = runtimeValue.split("::");
-        const dir = cwd.trim();
-        if (!dir) {
-          toast.error("请填写本机工作目录");
-          setSaving(false);
-          return;
-        }
-        await pinDaemonMachine(botId, machineId!, dir, agentId || "claude", permission);
-        toast.success("已保存本机运行时绑定");
+      const [machineId, agentId] = runtimeValue.split("::");
+      const dir = cwd.trim();
+      if (!dir) {
+        toast.error("请填写工作目录");
+        setSaving(false);
+        return;
       }
+      await pinDaemonMachine(
+        botId,
+        machineId!,
+        dir,
+        agentId || (selectedMachine?.kind === "cloud" ? "opencode" : "claude"),
+        permission,
+        useRakazoModel,
+      );
+      toast.success("已保存运行时绑定");
       await refetch();
       setExpanded(false);
     } catch (err) {
@@ -218,7 +258,7 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
               type="button"
               variant="ghost"
               size="icon-xs"
-              title="重新探测本机 CLI 运行时"
+              title="重新探测运行时 CLI"
               aria-label="重新探测运行时"
               disabled={probing}
               onClick={() => void handleProbe()}
@@ -246,28 +286,42 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
             {currentMachine ? (
               <span
                 className={`size-2 shrink-0 rounded-full ${
-                  currentMachine.online ? "bg-emerald-500" : "bg-muted-foreground/50"
+                  currentMachine.online
+                    ? "bg-emerald-500"
+                    : currentIsCloud
+                      ? "bg-amber-500"
+                      : "bg-muted-foreground/50"
                 }`}
               />
             ) : (
-              <Cpu className="size-3.5 shrink-0 text-muted-foreground" />
+              <Cpu className="size-3.5 shrink-0 text-amber-500" />
             )}
             <div className="min-w-0">
-              <div className="truncate font-medium text-foreground">
-                {currentMachine
-                  ? `${currentMachine.name} · ${pin?.agent || "claude"}`
-                  : "云端默认运行时"}
+              <div className="flex items-center gap-1.5 truncate font-medium text-foreground">
+                {currentMachine ? (
+                  <>
+                    <span className="shrink-0 rounded bg-background px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
+                      {currentIsCloud ? "云沙箱" : "本机"}
+                    </span>
+                    <span className="truncate">
+                      {currentMachine.name} · {currentAgentId}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-amber-700 dark:text-amber-300">未绑定运行时</span>
+                )}
               </div>
               {currentMachine ? (
                 <div className="truncate text-[11px] text-muted-foreground">
                   {currentAgentInfo?.version ? `v${currentAgentInfo.version} · ` : ""}
                   {pin?.cwd || "未设置目录"}
+                  {currentUsesRakazoModel ? " · 复用模型设置" : ""}
                 </div>
               ) : (
                 <div className="truncate text-[11px] text-muted-foreground">
                   {runtimeChoices.length > 0
-                    ? `检测到 ${runtimeChoices.length} 个本机可用运行时`
-                    : "暂未连接本机 Daemon"}
+                    ? `检测到 ${runtimeChoices.length} 个可用运行时，点击「配置」绑定`
+                    : "请先在「设置 → 电脑」连接本机或创建云沙箱"}
                 </div>
               )}
             </div>
@@ -282,20 +336,24 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
 
         {expanded ? (
           <div className="space-y-2.5 border-t border-border/60 pt-2.5">
-            <div className="space-y-1">
-              <div className="text-[11px] text-muted-foreground">选择运行时</div>
-              <OptionSelect
-                size="sm"
-                aria-label="Bot 运行时"
-                value={runtimeValue}
-                options={selectOptions}
-                onValueChange={handleRuntimeChange}
-                disabled={saving}
-              />
-            </div>
-
-            {runtimeValue !== "__cloud__" ? (
+            {selectOptions.length === 0 ? (
+              <p className="text-[11.5px] text-muted-foreground">
+                当前没有可用运行节点。请前往「设置 → 电脑」连接本机或一键创建云沙箱。
+              </p>
+            ) : (
               <>
+                <div className="space-y-1">
+                  <div className="text-[11px] text-muted-foreground">选择运行时</div>
+                  <OptionSelect
+                    size="sm"
+                    aria-label="Bot 运行时"
+                    value={runtimeValue}
+                    options={selectOptions}
+                    onValueChange={handleRuntimeChange}
+                    disabled={saving}
+                  />
+                </div>
+
                 <div className="space-y-1">
                   <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                     <FolderOpen className="size-3" />
@@ -304,11 +362,16 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
                   <Input
                     value={cwd}
                     onChange={(e) => setCwd(e.target.value)}
-                    placeholder={selectedMachine?.cwd || "/path/to/workspace"}
+                    placeholder={
+                      selectedMachine?.kind === "cloud"
+                        ? "/workspace"
+                        : selectedMachine?.cwd || "/path/to/workspace"
+                    }
                     className="h-8 text-[12px]"
                     disabled={saving}
                   />
                 </div>
+
                 <div className="space-y-1">
                   <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                     <Terminal className="size-3" />
@@ -323,8 +386,39 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
                     disabled={saving}
                   />
                 </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/80 px-2.5 py-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 text-[11.5px] font-medium text-foreground">
+                      <KeyRound className="size-3 shrink-0 text-muted-foreground" />
+                      <span>复用「设置 → 模型」凭据</span>
+                    </div>
+                    <p className="text-[10.5px] text-muted-foreground">
+                      {selectedMachine?.kind === "cloud"
+                        ? "云沙箱默认通过短期代理复用模型设置"
+                        : "关闭时使用本机 CLI 自身登录账号"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={useRakazoModel}
+                    aria-label="复用设置中的模型凭据"
+                    disabled={saving}
+                    onClick={() => setUseRakazoModel((v) => !v)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      useRakazoModel ? "bg-foreground" : "bg-muted-foreground/30"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block size-3.5 rounded-full bg-background transition-transform ${
+                        useRakazoModel ? "translate-x-4.5" : "translate-x-1"
+                      }`}
+                    />
+                  </button>
+                </div>
               </>
-            ) : null}
+            )}
 
             <div className="flex justify-end gap-1.5 pt-0.5">
               <Button
@@ -336,14 +430,16 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
               >
                 取消
               </Button>
-              <Button
-                type="button"
-                size="xs"
-                disabled={saving}
-                onClick={() => void handleSave()}
-              >
-                {saving ? "保存中..." : "保存运行时"}
-              </Button>
+              {selectOptions.length > 0 ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                >
+                  {saving ? "保存中..." : "保存运行时"}
+                </Button>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -494,7 +590,7 @@ export function BotSkillsSection({ botId }: { botId: string }) {
           </div>
         ) : (
           <div className="text-[11.5px] text-muted-foreground">
-            尚未挂载技能。挂载后会自动同步给本机 CLI（SKILL.md）。
+            尚未挂载技能。挂载后会自动同步给运行节点（SKILL.md）。
           </div>
         )}
 

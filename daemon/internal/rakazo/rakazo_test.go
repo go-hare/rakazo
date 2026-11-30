@@ -779,3 +779,37 @@ func TestStageTurnSkillsIsolationAndCleanup(t *testing.T) {
 		t.Fatalf("expected skills dir removed when unmounted, err=%v", err)
 	}
 }
+
+func TestReadEnvConfigAndTurnEnvAllowlist(t *testing.T) {
+	t.Setenv("RAKAZO_SERVER_URL", "http://host.docker.internal:3100/")
+	t.Setenv("RAKAZO_MACHINE_TOKEN", "tok-123")
+	t.Setenv("RAKAZO_MACHINE_NAME", "Cloud-Sandbox-1")
+
+	cfg, err := ReadEnvConfig()
+	if err != nil || cfg == nil {
+		t.Fatalf("ReadEnvConfig failed: cfg=%+v err=%v", cfg, err)
+	}
+	if cfg.Server != "http://host.docker.internal:3100" || cfg.Token != "tok-123" || cfg.Name != "Cloud-Sandbox-1" {
+		t.Fatalf("unexpected env config: %+v", cfg)
+	}
+
+	dst := map[string]string{}
+	injected := mergeAllowedTurnEnv(dst, map[string]string{
+		"ANTHROPIC_BASE_URL": "http://host.docker.internal:3100/api/daemon-model-proxy/t1/anthropic",
+		"ANTHROPIC_API_KEY":  "t1",
+		"LD_PRELOAD":         "/evil.so",
+		"PATH":               "/tmp",
+	})
+	if !injected {
+		t.Fatalf("expected allowlisted env to be injected")
+	}
+	if dst["ANTHROPIC_API_KEY"] != "t1" {
+		t.Fatalf("expected ANTHROPIC_API_KEY injected, got %+v", dst)
+	}
+	if _, bad := dst["LD_PRELOAD"]; bad {
+		t.Fatalf("LD_PRELOAD must not be injected")
+	}
+	if _, bad := dst["PATH"]; bad {
+		t.Fatalf("PATH must not be injected")
+	}
+}

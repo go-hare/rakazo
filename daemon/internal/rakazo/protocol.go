@@ -46,6 +46,8 @@ type CloudFrame struct {
 	Tools           []string                   `json:"tools,omitempty"`
 	DisallowedTools []string                   `json:"disallowedTools,omitempty"`
 	Settings        map[string]any             `json:"settings,omitempty"`
+	Env             map[string]string          `json:"env,omitempty"`
+	OpenCodeConfig  map[string]any             `json:"openCodeConfig,omitempty"`
 	MCP             map[string]json.RawMessage `json:"mcp,omitempty"`
 	ToolScope       []string                   `json:"toolScope,omitempty"`
 	AddDirs         []string                   `json:"addDirs,omitempty"`
@@ -132,6 +134,7 @@ func ParseCloudFrame(raw []byte) (*CloudFrame, bool) {
 type HelloFrame struct {
 	Type            string             `json:"type"`
 	Name            string             `json:"name"`
+	Cwd             string             `json:"cwd,omitempty"`
 	ProtocolVersion int                `json:"protocolVersion"`
 	Agents          []probe.AgentEntry `json:"agents,omitempty"`
 	ActiveTurnIDs   []string           `json:"activeTurnIds,omitempty"`

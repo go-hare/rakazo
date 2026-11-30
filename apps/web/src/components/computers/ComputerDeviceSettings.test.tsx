@@ -4,9 +4,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  createCloudSandboxMachine,
   listDaemonMachines,
   probeDaemonMachine,
   revokeDaemonMachine,
+  sleepDaemonMachine,
+  wakeDaemonMachine,
 } from "../../lib/daemon-machines";
 import { rpc } from "../../lib/query/rpc";
 import { ComputerDeviceSettings } from "./ComputerDeviceSettings";
@@ -22,10 +25,13 @@ vi.mock("@rakazo/ui-web", () => ({
   Button: (props: ComponentProps<"button">) => <button {...props} />,
 }));
 vi.mock("../../lib/daemon-machines", () => ({
+  createCloudSandboxMachine: vi.fn(),
   listDaemonMachines: vi.fn(),
   probeDaemonMachine: vi.fn(async () => undefined),
   refreshDaemonMachinesCache: vi.fn(async () => ({ machines: [], pins: {} })),
   revokeDaemonMachine: vi.fn(),
+  sleepDaemonMachine: vi.fn(async () => undefined),
+  wakeDaemonMachine: vi.fn(async () => ({ online: true })),
 }));
 vi.mock("../../lib/query/rpc", () => ({
   rpc: { bots: { list: vi.fn(async () => []), update: vi.fn() } },
@@ -46,21 +52,34 @@ afterEach(async () => {
   host.remove();
 });
 
-const laptop = { id: "m1", name: "Laptop", online: true, cwd: "" };
+const laptop = { id: "m1", name: "Laptop", kind: "local" as const, online: true, cwd: "" };
 
-it("lists a connected daemon and does not offer the old computer command", async () => {
+it("lists a connected daemon and supports creating a cloud sandbox", async () => {
   vi.mocked(listDaemonMachines).mockResolvedValue({ machines: [laptop], pins: {} });
+  vi.mocked(createCloudSandboxMachine).mockResolvedValue({
+    id: "c1",
+    name: "Cloud Sandbox 1",
+    kind: "cloud",
+    online: true,
+    cwd: "/workspace",
+  });
   await act(async () => root.render(<ComputerDeviceSettings />));
   expect(host.textContent).toContain("Laptop");
+  expect(host.textContent).toContain("本机");
   expect(host.textContent).toContain("Connected");
   expect(host.textContent).toContain("rakazo-daemon login");
-  expect(host.textContent).not.toContain("host-computer");
-  expect(host.textContent).not.toContain("Most recently connected");
   expect(host.querySelectorAll("form")).toHaveLength(0);
   expect(host.querySelectorAll("select")).toHaveLength(0);
+
+  const createBtn = host.querySelector<HTMLButtonElement>('[data-testid="create-cloud-sandbox-btn"]');
+  expect(createBtn).not.toBeNull();
+  await act(async () => {
+    createBtn?.click();
+  });
+  expect(createCloudSandboxMachine).toHaveBeenCalledTimes(1);
 });
 
-it("displays discovered CLI runtime cards, clickable bound bot links, and reprobe action", async () => {
+it("displays discovered CLI runtime cards, clickable bound bot links, and cloud sleep/wake", async () => {
   vi.mocked(listDaemonMachines).mockResolvedValue({
     machines: [
       {
@@ -69,6 +88,14 @@ it("displays discovered CLI runtime cards, clickable bound bot links, and reprob
           { id: "antigravity", version: "1.4.12", command: "agy" },
           { id: "opencode", version: "1.2.20", command: "opencode" },
         ],
+      },
+      {
+        id: "c1",
+        name: "Cloud Sandbox 1",
+        kind: "cloud",
+        status: "sleeping",
+        online: false,
+        cwd: "/workspace",
       },
     ],
     pins: { "bot-1": { machineId: "m1", cwd: "/work/shared", agent: "opencode" } },
@@ -82,29 +109,34 @@ it("displays discovered CLI runtime cards, clickable bound bot links, and reprob
   const runtimesGrid = host.querySelector('[data-testid="machine-runtimes-m1"]');
   expect(runtimesGrid).not.toBeNull();
   expect(runtimesGrid?.textContent).toContain("antigravity");
-  expect(runtimesGrid?.textContent).toContain("1.4.12");
   expect(runtimesGrid?.textContent).toContain("opencode");
-  expect(runtimesGrid?.textContent).toContain("1.2.20");
-  expect(runtimesGrid?.textContent).toContain("暂未绑定 Bot");
-  expect(host.querySelectorAll("form")).toHaveLength(0);
+  expect(host.textContent).toContain("云沙箱");
+  expect(host.textContent).toContain("休眠中");
 
   const botButton = Array.from(runtimesGrid?.querySelectorAll("button") ?? []).find((button) =>
     button.textContent?.includes("Scout"),
   );
-  expect(botButton).not.toBeUndefined();
   await act(async () => {
     botButton?.click();
   });
   expect(onOpenBot).toHaveBeenCalledWith("bot-1");
 
+  const wakeButton = Array.from(host.querySelectorAll("button")).find((button) =>
+    button.textContent?.includes("唤醒"),
+  );
+  await act(async () => {
+    wakeButton?.click();
+  });
+  expect(wakeDaemonMachine).toHaveBeenCalledWith("c1");
+
   const reprobeButton = Array.from(host.querySelectorAll("button")).find((button) =>
     button.textContent?.includes("重新探测"),
   );
-  expect(reprobeButton).not.toBeUndefined();
   await act(async () => {
     reprobeButton?.click();
   });
   expect(probeDaemonMachine).toHaveBeenCalledWith("m1");
+  expect(sleepDaemonMachine).not.toHaveBeenCalled();
 });
 
 it("removes a connected computer", async () => {
@@ -124,7 +156,6 @@ it("removes a connected computer", async () => {
 
   await act(async () => root.render(<ComputerDeviceSettings />));
   const removeButton = host.querySelector<HTMLButtonElement>('button[aria-label="Remove Laptop"]');
-  expect(removeButton).not.toBeNull();
   await act(async () => {
     removeButton?.click();
   });

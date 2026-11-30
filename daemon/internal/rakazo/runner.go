@@ -29,6 +29,28 @@ const (
 	defaultMaxConcurrentTurns = 4
 )
 
+var allowedTurnEnvKeys = map[string]bool{
+	"ANTHROPIC_BASE_URL":           true,
+	"ANTHROPIC_API_KEY":            true,
+	"ANTHROPIC_AUTH_TOKEN":         true,
+	"OPENAI_BASE_URL":              true,
+	"OPENAI_API_KEY":               true,
+	"GOOGLE_GENERATIVE_AI_API_KEY": true,
+	"GEMINI_API_KEY":               true,
+	"OPENROUTER_API_KEY":           true,
+}
+
+func mergeAllowedTurnEnv(dst map[string]string, src map[string]string) bool {
+	injected := false
+	for k, v := range src {
+		if allowedTurnEnvKeys[k] && strings.TrimSpace(v) != "" {
+			dst[k] = v
+			injected = true
+		}
+	}
+	return injected
+}
+
 func resolveMaxConcurrentTurns() int {
 	raw := strings.TrimSpace(os.Getenv("RAKAZO_DAEMON_MAX_CONCURRENT_TURNS"))
 	if raw == "" {
@@ -540,13 +562,36 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		env["CODEX_HOME"] = codexHome
 	}
 
+	hasTurnModelOverride := mergeAllowedTurnEnv(env, frame.Env)
+	if len(frame.OpenCodeConfig) > 0 && frame.Agent == "opencode" {
+		raw, err := json.Marshal(frame.OpenCodeConfig)
+		if err != nil {
+			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to serialize OpenCode config: %v", err))
+			return
+		}
+		ocPath := filepath.Join(sessionDir, fmt.Sprintf("opencode-provider-%s.json", sanitizeSkillSlug(frame.TurnID)))
+		if err := os.WriteFile(ocPath, raw, 0o600); err != nil {
+			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to write OpenCode config: %v", err))
+			return
+		}
+		defer func() { _ = os.Remove(ocPath) }()
+		env["OPENCODE_CONFIG"] = ocPath
+		hasTurnModelOverride = true
+	}
+
+	warmPool := r.warmPool
+	if hasTurnModelOverride {
+		// Per-turn ephemeral model proxy tokens must not stick in pooled child processes.
+		warmPool = nil
+	}
+
 	backend, err := agent.ResolveBackend(frame.Agent, agent.Config{
 		ExecutablePath: execPath,
 		Env:            env,
 		Logger:         r.logger,
 		TaskID:         frame.TurnID,
 		BuiltinRuntime: true,
-		WarmPool:       r.warmPool,
+		WarmPool:       warmPool,
 	})
 	if err != nil {
 		r.settleAndEmitDone(turn, emit, false, err.Error())

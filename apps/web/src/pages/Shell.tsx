@@ -611,7 +611,14 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
     if (runtime) {
       await bestEffort(
         "bind initial local runtime to bot",
-        pinDaemonMachine(bot.id, runtime.machineId, runtime.cwd, runtime.agent, runtime.permission),
+        pinDaemonMachine(
+          bot.id,
+          runtime.machineId,
+          runtime.cwd,
+          runtime.agent,
+          runtime.permission,
+          runtime.useRakazoModel,
+        ),
       );
       void refreshDaemonMachinesCache(true);
     }

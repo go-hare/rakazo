@@ -9,6 +9,8 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -175,9 +177,14 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 	}
 
 	activeTurnIDs := runner.ActiveTurnIDs()
+	helloCwd := strings.TrimSpace(os.Getenv("RAKAZO_CWD"))
+	if helloCwd == "" {
+		helloCwd, _ = os.Getwd()
+	}
 	send(HelloFrame{
 		Type:            "hello",
 		Name:            cfg.Name,
+		Cwd:             helloCwd,
 		ProtocolVersion: ProtocolVersion,
 		Agents:          discovered,
 		ActiveTurnIDs:   activeTurnIDs,

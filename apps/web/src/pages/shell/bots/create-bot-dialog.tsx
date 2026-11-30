@@ -48,6 +48,7 @@ export interface CreateBotDialogInput {
     agent: string;
     cwd: string;
     permission: DaemonPermissionMode;
+    useRakazoModel?: boolean;
   };
   skillIds?: string[];
 }
@@ -68,9 +69,10 @@ export function CreateBotDialog({
   const [name, setName] = useState("");
   const [look, setLook] = useState(newBotLook);
   const [machines, setMachines] = useState<DaemonMachine[]>([]);
-  const [runtimeValue, setRuntimeValue] = useState("__cloud__");
+  const [runtimeValue, setRuntimeValue] = useState("");
   const [cwd, setCwd] = useState("");
   const [permission, setPermission] = useState<DaemonPermissionMode>("default");
+  const [useRakazoModel, setUseRakazoModel] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
@@ -83,7 +85,15 @@ export function CreateBotDialog({
     let alive = true;
     void listDaemonMachines()
       .then((res) => {
-        if (alive) setMachines(res.machines);
+        if (!alive) return;
+        setMachines(res.machines);
+        const choices = buildDaemonRuntimeChoices(res.machines);
+        const preferred = choices.find((c) => c.online) ?? choices[0];
+        if (preferred) {
+          setRuntimeValue(preferred.value);
+          setCwd(preferred.cwd || (preferred.kind === "cloud" ? "/workspace" : ""));
+          setUseRakazoModel(preferred.kind === "cloud");
+        }
       })
       .catch(() => undefined);
     if (typeof rpc.agentSkills?.list === "function") {
@@ -101,11 +111,12 @@ export function CreateBotDialog({
 
   const runtimeChoices = useMemo(() => buildDaemonRuntimeChoices(machines), [machines]);
   const runtimeOptions = useMemo(
-    () => [
-      { value: "__cloud__", label: "云端默认（先直接聊，随时可切本机）" },
-      ...runtimeChoices.map((choice) => ({ value: choice.value, label: choice.label })),
-    ],
+    () => runtimeChoices.map((choice) => ({ value: choice.value, label: choice.label })),
     [runtimeChoices],
+  );
+  const selectedRuntime = useMemo(
+    () => runtimeChoices.find((choice) => choice.value === runtimeValue),
+    [runtimeChoices, runtimeValue],
   );
 
   const identity = newBotPreviewIdentity(avatarSet, look);
@@ -114,7 +125,7 @@ export function CreateBotDialog({
   const submitting = save.pending;
   const error = save.error ? errorText(save.error, t`Could not create bot`) : null;
   const trimmed = name.trim();
-  const needsCwd = runtimeValue !== "__cloud__" && !cwd.trim();
+  const needsCwd = Boolean(runtimeValue) && !cwd.trim();
 
   function create() {
     if (!trimmed || submitting || needsCwd) return;
@@ -124,14 +135,15 @@ export function CreateBotDialog({
     };
     if (description.trim()) payload.description = description.trim();
     if (instructions.trim()) payload.instructions = instructions.trim();
-    if (runtimeValue !== "__cloud__") {
+    if (runtimeValue) {
       const [machineId, agent] = runtimeValue.split("::");
       if (machineId && cwd.trim()) {
         payload.runtime = {
           machineId,
-          agent: agent || "claude",
+          agent: agent || (selectedRuntime?.kind === "cloud" ? "opencode" : "claude"),
           cwd: cwd.trim(),
           permission,
+          useRakazoModel,
         };
       }
     }
@@ -198,12 +210,12 @@ export function CreateBotDialog({
             }}
           />
 
-          {/* Optional compact local runtime picker */}
+          {/* Unified Daemon runtime picker (Local + Cloud Sandbox) */}
           {runtimeChoices.length > 0 ? (
             <div className="space-y-2 rounded-xl border border-border/70 bg-muted/30 p-3">
               <div className="flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground">
                 <Cpu className="size-3.5" />
-                <span>运行环境（可选）</span>
+                <span>运行环境（本机 / 云沙箱）</span>
               </div>
               <OptionSelect
                 size="sm"
@@ -212,20 +224,31 @@ export function CreateBotDialog({
                 options={runtimeOptions}
                 onValueChange={(next) => {
                   setRuntimeValue(next);
-                  if (next !== "__cloud__" && !cwd.trim()) {
-                    const [machineId] = next.split("::");
-                    const found = machines.find((m) => m.id === machineId);
-                    if (found?.cwd) setCwd(found.cwd);
+                  const found = runtimeChoices.find((c) => c.value === next);
+                  if (found) {
+                    if (found.kind === "cloud") {
+                      setCwd(found.cwd || "/workspace");
+                      setUseRakazoModel(true);
+                    } else {
+                      if (!cwd.trim() || cwd.trim() === "/workspace") {
+                        setCwd(found.cwd || "");
+                      }
+                      setUseRakazoModel(false);
+                    }
                   }
                 }}
                 disabled={submitting}
               />
-              {runtimeValue !== "__cloud__" ? (
+              {runtimeValue ? (
                 <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-[1fr_140px]">
                   <Input
                     value={cwd}
                     onChange={(e) => setCwd(e.target.value)}
-                    placeholder="本机工作目录（如 /Users/you/project）"
+                    placeholder={
+                      selectedRuntime?.kind === "cloud"
+                        ? "/workspace"
+                        : "本机工作目录（如 /Users/you/project）"
+                    }
                     className="h-8 text-[12px]"
                     disabled={submitting}
                   />

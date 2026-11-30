@@ -84,7 +84,7 @@ export interface MachineTurn {
 }
 
 type Store = ReturnType<typeof createDaemonMachineStore>;
-type RecordOfMachine = { id: string; userId: string; name: string };
+type RecordOfMachine = { id: string; userId: string; name: string; kind?: string };
 type Turn = {
   threadId: string;
   text: string;
@@ -102,6 +102,7 @@ type LiveMachine = {
   connectionId: string;
   turns: Map<string, Turn>;
   agents: DaemonMachineAgent[];
+  cwd?: string;
 };
 type DisconnectedGrace = {
   connectionId: string;
@@ -114,10 +115,14 @@ export interface MachineHub {
   store: Store;
   loginPage(callback: string, name: string): string;
   issue(name: string, userId: string, sessionId?: string): ReturnType<Store["issue"]>;
+  isOnline(machineId: string): boolean;
   list(userId: string): Promise<
     Array<{
       id: string;
       name: string;
+      kind: "local" | "cloud";
+      sandboxProvider?: string | null;
+      status: "running" | "starting" | "sleeping" | "error";
       online: boolean;
       cwd: string;
       agents?: DaemonMachineAgent[];
@@ -130,13 +135,21 @@ export interface MachineHub {
     agent: string | undefined,
     userId: string,
     permission?: string,
+    useRakazoModel?: boolean | null,
   ): Promise<boolean>;
   unpin(botId: string, userId: string): Promise<boolean>;
   pinned(botId: string): ReturnType<Store["pinned"]>;
-  assignments(
-    userId: string,
-  ): Promise<
-    Record<string, { machineId: string; cwd: string; agent?: string; permission?: string }>
+  assignments(userId: string): Promise<
+    Record<
+      string,
+      {
+        machineId: string;
+        cwd: string;
+        agent?: string;
+        permission?: string;
+        useRakazoModel?: boolean | null;
+      }
+    >
   >;
   online(machineId: string): Promise<boolean>;
   push(machineId: string, frame: Record<string, unknown>): boolean;
@@ -409,12 +422,19 @@ export function createMachines(
               active = true;
               lastRenew = Date.now();
               client.send(JSON.stringify({ type: "lease_heartbeat" }));
+              const reportedCwd = typeof frame.cwd === "string" ? frame.cwd.trim() : "";
               live.set(record.id, {
                 socket: client,
                 connectionId,
                 turns,
                 agents: reportedAgents,
+                ...(reportedCwd ? { cwd: reportedCwd } : {}),
               });
+              if (record.kind === "cloud" && typeof store.updateCloudMachine === "function") {
+                await store
+                  .updateCloudMachine(record.id, { status: "running", lastActiveAt: new Date() })
+                  .catch(() => undefined);
+              }
               await failTurns(record.id, oldTurns);
               await pump();
               return;
@@ -502,15 +522,36 @@ const response = await fetch("/daemon/login", {method:"POST",headers:{"content-t
 const result = await response.json(); if (result.callback) location.href = result.callback; else document.body.append(result.error || "连接失败");};</script>`;
     },
     issue: (name, userId, sessionId) => store.issue(userId, name, sessionId),
+    isOnline(machineId: string) {
+      const client = live.get(machineId);
+      return Boolean(client && client.socket.readyState === client.socket.OPEN);
+    },
     async list(userId) {
       const [machines, pins] = await Promise.all([store.list(userId), store.assignments(userId)]);
       return machines.map((machine) => {
-        const agents = live.get(machine.id)?.agents;
+        const entry = live.get(machine.id);
+        const agents = entry?.agents;
+        const online = !!machine.leaseExpiresAt && machine.leaseExpiresAt.getTime() > Date.now();
+        const kind: "local" | "cloud" = machine.kind === "cloud" ? "cloud" : "local";
+        const rawStatus = machine.status;
+        const status: "running" | "starting" | "sleeping" | "error" =
+          online
+            ? "running"
+            : rawStatus === "starting" || rawStatus === "sleeping" || rawStatus === "error"
+              ? rawStatus
+              : "sleeping";
         return {
           id: machine.id,
           name: machine.name,
-          online: !!machine.leaseExpiresAt && machine.leaseExpiresAt.getTime() > Date.now(),
-          cwd: pins.find((pin) => pin.machineId === machine.id)?.cwd ?? "",
+          kind,
+          sandboxProvider: machine.sandboxProvider ?? null,
+          status,
+          online,
+          cwd:
+            pins.find((pin) => pin.machineId === machine.id)?.cwd ||
+            entry?.cwd ||
+            machine.defaultCwd ||
+            "",
           ...(agents?.length ? { agents } : {}),
         };
       });
@@ -522,20 +563,27 @@ const result = await response.json(); if (result.callback) location.href = resul
       agent: string | undefined,
       userId: string,
       permission?: string,
-    ) => store.pin(userId, botId, machineId, cwd, agent, permission),
+      useRakazoModel?: boolean | null,
+    ) =>
+      useRakazoModel === undefined
+        ? store.pin(userId, botId, machineId, cwd, agent, permission)
+        : store.pin(userId, botId, machineId, cwd, agent, permission, useRakazoModel),
     unpin: (botId, userId) => store.unpin(userId, botId),
     pinned: (botId) => store.pinned(botId),
     async assignments(userId) {
       return Object.fromEntries(
-        (await store.assignments(userId)).map(({ botId, machineId, cwd, agent, permission }) => [
-          botId,
-          {
-            machineId,
-            cwd,
-            ...(agent ? { agent } : {}),
-            ...(permission ? { permission } : {}),
-          },
-        ]),
+        (await store.assignments(userId)).map(
+          ({ botId, machineId, cwd, agent, permission, useRakazoModel }) => [
+            botId,
+            {
+              machineId,
+              cwd,
+              ...(agent ? { agent } : {}),
+              ...(permission ? { permission } : {}),
+              ...(useRakazoModel !== undefined ? { useRakazoModel } : {}),
+            },
+          ],
+        ),
       );
     },
     async online(machineId) {

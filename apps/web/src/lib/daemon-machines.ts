@@ -9,9 +9,15 @@ export interface DaemonMachineAgent {
   model?: string;
 }
 
+export type DaemonMachineKind = "local" | "cloud";
+export type DaemonMachineStatus = "running" | "starting" | "sleeping" | "error";
+
 export interface DaemonMachine {
   id: string;
   name: string;
+  kind?: DaemonMachineKind;
+  sandboxProvider?: string | null;
+  status?: DaemonMachineStatus;
   online: boolean;
   cwd: string;
   agents?: DaemonMachineAgent[];
@@ -34,12 +40,15 @@ export interface DaemonPin {
   cwd: string;
   agent?: string;
   permission?: DaemonPermissionMode;
+  useRakazoModel?: boolean | null;
 }
 
 export interface DaemonRuntimeChoice {
   value: string; // `${machineId}::${agentId}`
   machineId: string;
   machineName: string;
+  kind: DaemonMachineKind;
+  status: DaemonMachineStatus;
   online: boolean;
   cwd: string;
   agentId: string;
@@ -52,19 +61,35 @@ export function buildDaemonRuntimeChoices(
 ): DaemonRuntimeChoice[] {
   const out: DaemonRuntimeChoice[] = [];
   for (const machine of machines) {
-    const agents = machine.agents?.length ? machine.agents : [{ id: "claude" }];
+    const kind: DaemonMachineKind = machine.kind === "cloud" ? "cloud" : "local";
+    const status: DaemonMachineStatus = machine.online
+      ? "running"
+      : machine.status === "starting" || machine.status === "sleeping" || machine.status === "error"
+        ? machine.status
+        : "sleeping";
+    const fallbackAgent = kind === "cloud" ? "opencode" : "claude";
+    const agents = machine.agents?.length ? machine.agents : [{ id: fallbackAgent }];
+    const kindTag = kind === "cloud" ? "云沙箱" : "本机";
+    const statusTag = machine.online
+      ? ""
+      : kind === "cloud"
+        ? status === "starting"
+          ? " · 启动中"
+          : " · 休眠中（自动唤醒）"
+        : " · 离线";
     for (const agent of agents) {
       const ver = agent.version ? ` (${agent.version})` : "";
-      const status = machine.online ? "" : " [离线]";
       out.push({
         value: `${machine.id}::${agent.id}`,
         machineId: machine.id,
         machineName: machine.name,
+        kind,
+        status,
         online: machine.online,
-        cwd: machine.cwd,
+        cwd: machine.cwd || (kind === "cloud" ? "/workspace" : ""),
         agentId: agent.id,
         version: agent.version,
-        label: `${machine.name} · ${agent.id}${ver}${status}`,
+        label: `[${kindTag}] ${machine.name} · ${agent.id}${ver}${statusTag}`,
       });
     }
   }
@@ -231,18 +256,66 @@ export async function setBotSkills(botId: string, skillIds: string[]): Promise<s
   return body.skillIds ?? skillIds;
 }
 
+export async function createCloudSandboxMachine(name?: string): Promise<DaemonMachine> {
+  const response = await fetch("/api/machines/cloud", {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(name ? { name } : {}),
+    signal: AbortSignal.timeout(45_000),
+  });
+  const body = await readBoundedJsonResponse<{ machine?: DaemonMachine; error?: string }>(
+    response,
+    32 * 1024,
+  ).catch(() => ({}) as { machine?: DaemonMachine; error?: string });
+  if (!response.ok || !body.machine) {
+    throw new Error(body.error || "创建云沙箱失败");
+  }
+  void refreshDaemonMachinesCache(true);
+  return body.machine;
+}
+
+export async function wakeDaemonMachine(machineId: string): Promise<{ online: boolean }> {
+  const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/wake`, {
+    method: "POST",
+    credentials: "include",
+    signal: AbortSignal.timeout(35_000),
+  });
+  if (!response.ok) throw new Error("唤醒云沙箱失败");
+  const body = await readBoundedJsonResponse<{ online?: boolean }>(response, 8 * 1024);
+  void refreshDaemonMachinesCache(true);
+  return { online: Boolean(body.online) };
+}
+
+export async function sleepDaemonMachine(machineId: string): Promise<void> {
+  const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/sleep`, {
+    method: "POST",
+    credentials: "include",
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error("休眠云沙箱失败");
+  void refreshDaemonMachinesCache(true);
+}
+
 export async function pinDaemonMachine(
   botId: string,
   machineId: string,
   cwd: string,
   agent: string,
   permission?: DaemonPermissionMode,
+  useRakazoModel?: boolean | null,
 ): Promise<void> {
   const response = await fetch(`/api/bots/${botId}/machine`, {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ machineId, cwd, agent, ...(permission ? { permission } : {}) }),
+    body: JSON.stringify({
+      machineId,
+      cwd,
+      agent,
+      ...(permission ? { permission } : {}),
+      ...(useRakazoModel !== undefined ? { useRakazoModel } : {}),
+    }),
     signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new Error(t`Could not change`);
