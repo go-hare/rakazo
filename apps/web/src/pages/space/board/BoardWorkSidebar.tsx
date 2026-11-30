@@ -192,6 +192,14 @@ export function BoardWorkSidebar({
 
   const isCollapsed = (key: string, defaultCollapsed = false) =>
     key in collapsedMap ? Boolean(collapsedMap[key]) : defaultCollapsed;
+  const setCollapsed = (key: string, collapsed: boolean) => {
+    setCollapsedMap((prev) => {
+      if (key in prev && Boolean(prev[key]) === collapsed) return prev;
+      const next = { ...prev, [key]: collapsed };
+      saveCollapsedMap(next);
+      return next;
+    });
+  };
   const toggleCollapsed = (key: string, defaultCollapsed = false) => {
     setCollapsedMap((prev) => {
       const current = key in prev ? Boolean(prev[key]) : defaultCollapsed;
@@ -446,8 +454,19 @@ export function BoardWorkSidebar({
   const isSelected = (candidate: WorkNavScope) =>
     !activeTicketRef && scope.kind === candidate.kind && scope.id === candidate.id;
 
+  const handleRowClick = (candidate: WorkNavScope, nodeKey: string, defaultCollapsed = false) => {
+    if (isSelected(candidate)) {
+      toggleCollapsed(nodeKey, defaultCollapsed);
+      return;
+    }
+    onSelectScope(candidate);
+    if (isCollapsed(nodeKey, defaultCollapsed)) {
+      setCollapsed(nodeKey, false);
+    }
+  };
+
   const navBtnClass = (active: boolean) =>
-    `group flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+    `group flex w-full select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors ${
       active
         ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
         : "text-foreground/80 hover:bg-sidebar-accent/60 hover:text-foreground"
@@ -465,6 +484,9 @@ export function BoardWorkSidebar({
         onClick={(e) => {
           e.stopPropagation();
           toggleCollapsed(key, defaultCollapsed);
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -743,7 +765,7 @@ export function BoardWorkSidebar({
               <div>
                 <button
                   type="button"
-                  onClick={() => onSelectScope({ kind: "builtin", id: "all" })}
+                  onClick={() => handleRowClick({ kind: "builtin", id: "all" }, "node:all", false)}
                   className={navBtnClass(isSelected({ kind: "builtin", id: "all" }))}
                 >
                   <ClipboardCheck className="size-4 shrink-0 text-muted-foreground" />
@@ -759,7 +781,7 @@ export function BoardWorkSidebar({
               <div>
                 <button
                   type="button"
-                  onClick={() => onSelectScope({ kind: "builtin", id: "active" })}
+                  onClick={() => handleRowClick({ kind: "builtin", id: "active" }, "node:active", true)}
                   className={navBtnClass(isSelected({ kind: "builtin", id: "active" }))}
                 >
                   <UserCircle className="size-4 shrink-0 text-muted-foreground" />
@@ -777,7 +799,7 @@ export function BoardWorkSidebar({
               <div>
                 <button
                   type="button"
-                  onClick={() => onSelectScope({ kind: "builtin", id: "running" })}
+                  onClick={() => handleRowClick({ kind: "builtin", id: "running" }, "node:running", true)}
                   className={navBtnClass(isSelected({ kind: "builtin", id: "running" }))}
                 >
                   <BotIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -800,7 +822,7 @@ export function BoardWorkSidebar({
               <div>
                 <button
                   type="button"
-                  onClick={() => onSelectScope({ kind: "builtin", id: "backlog" })}
+                  onClick={() => handleRowClick({ kind: "builtin", id: "backlog" }, "node:backlog", true)}
                   className={navBtnClass(isSelected({ kind: "builtin", id: "backlog" }))}
                 >
                   <CircleDashed className="size-4 shrink-0 text-muted-foreground" />
@@ -836,7 +858,7 @@ export function BoardWorkSidebar({
                     <div className="group flex items-center">
                       <button
                         type="button"
-                        onClick={() => onSelectScope({ kind: "saved", id: view.id })}
+                        onClick={() => handleRowClick({ kind: "saved", id: view.id }, viewKey, true)}
                         className={navBtnClass(isSelected({ kind: "saved", id: view.id }))}
                       >
                         <Bookmark className="size-3.5 shrink-0 text-muted-foreground" />
@@ -915,7 +937,9 @@ export function BoardWorkSidebar({
               <div>
                 <button
                   type="button"
-                  onClick={() => onSelectScope({ kind: "project", id: "__none__" })}
+                  onClick={() =>
+                    handleRowClick({ kind: "project", id: "__none__" }, "node:project:__none__", false)
+                  }
                   className={navBtnClass(isSelected({ kind: "project", id: "__none__" }))}
                 >
                   <Folder className="size-4 shrink-0 text-muted-foreground" />
@@ -940,7 +964,7 @@ export function BoardWorkSidebar({
                     <div className="group flex items-center">
                       <button
                         type="button"
-                        onClick={() => onSelectScope({ kind: "project", id: project.id })}
+                        onClick={() => handleRowClick({ kind: "project", id: project.id }, nodeKey, true)}
                         className={navBtnClass(isSelected({ kind: "project", id: project.id }))}
                       >
                         <FolderKanban
