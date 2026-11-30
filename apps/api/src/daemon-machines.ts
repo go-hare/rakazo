@@ -7,7 +7,11 @@ import type { TicketChangeNotifier } from "@rakazo/adapters";
 import {
   BUILTIN_AGENT_SKILLS,
   createMachines,
+  handleTicketRunCompleted,
   isSupportedDaemonAgent,
+  markTicketDoingOnRunStart,
+  notifyTicketChatBridge,
+  recordTicketWorktreeMetadata,
   reportBotMessageWait,
   returnBotMessageOutcome,
   RunJobPublisher,
@@ -54,6 +58,9 @@ export function startDaemonMachines(
       cards: MessageBlock[];
       seen: Set<string>;
       usage?: { input: number; output: number };
+      calledTicketUpdate?: boolean;
+      calledTicketComment?: boolean;
+      hasPendingAsk?: boolean;
     }
   >();
   const blocksOf = (
@@ -96,14 +103,46 @@ export function startDaemonMachines(
       const machineId = typeof frame.machineId === "string" ? frame.machineId : "";
       if (!threadId || !turnId) return;
       if (frame.type === "team") {
+        const activeTurn: NonNullable<ReturnType<typeof turns.get>> = turns.get(turnId) ?? {
+          text: "",
+          reasoning: "",
+          tools: new Map(),
+          cards: [],
+          seen: new Set<string>(),
+        };
+        turns.set(turnId, activeTurn);
         await handleDaemonTeam({
           prisma,
           events,
           jobs,
           onTicketChange,
+          onTicketToolCalled: (tool) => {
+            if (tool === "ticket_update") activeTurn.calledTicketUpdate = true;
+            if (tool === "ticket_comment") activeTurn.calledTicketComment = true;
+          },
           push: (id, payload) => machines.push(id, payload),
           frame,
         });
+        return;
+      }
+      if (frame.type === "worktree" && typeof frame.branch === "string") {
+        const run = await prisma.run
+          .findFirst({
+            where: { deviceId: machineId, deviceTurnId: turnId, status: "running" },
+            select: { spaceId: true, ticketId: true },
+          })
+          .catch(() => null);
+        if (run?.ticketId) {
+          await recordTicketWorktreeMetadata(
+            { prisma, boardEvents },
+            {
+              spaceId: run.spaceId,
+              ticketId: run.ticketId,
+              branch: frame.branch,
+              worktreePath: typeof frame.path === "string" ? frame.path : undefined,
+            },
+          );
+        }
         return;
       }
       const turn: NonNullable<ReturnType<typeof turns.get>> = turns.get(turnId) ?? {
@@ -115,6 +154,7 @@ export function startDaemonMachines(
       };
       turns.set(turnId, turn);
       if (frame.type === "ask" && typeof frame.summary === "string") {
+        turn.hasPendingAsk = true;
         await openDaemonAsk(prisma, events, frame, boardEvents, jobs);
         return;
       }
@@ -140,10 +180,14 @@ export function startDaemonMachines(
             text: turn.text,
             blocks: blocksOf(turn, false),
             usage: turn.usage,
+            calledTicketUpdate: Boolean(turn.calledTicketUpdate),
+            calledTicketComment: Boolean(turn.calledTicketComment),
+            hasPendingAsk: Boolean(turn.hasPendingAsk),
           },
           boardEvents,
           events,
           jobs,
+          onTicketChange,
         );
         turns.delete(turnId);
         return;
@@ -218,6 +262,7 @@ export function startDaemonMachines(
         });
     },
     async (machineId, turnId) => {
+      const turnState = turns.get(turnId);
       await completeDaemonTurn(
         prisma,
         machineId,
@@ -225,12 +270,16 @@ export function startDaemonMachines(
         {
           ok: false,
           error: "Connection lost before the turn completed.",
-          text: turns.get(turnId)?.text ?? "",
-          blocks: turns.has(turnId) ? blocksOf(turns.get(turnId)!) : [],
+          text: turnState?.text ?? "",
+          blocks: turnState ? blocksOf(turnState) : [],
+          calledTicketUpdate: Boolean(turnState?.calledTicketUpdate),
+          calledTicketComment: Boolean(turnState?.calledTicketComment),
+          hasPendingAsk: Boolean(turnState?.hasPendingAsk),
         },
         boardEvents,
         events,
         jobs,
+        onTicketChange,
       );
       turns.delete(turnId);
     },
@@ -691,6 +740,7 @@ export function createDaemonRunGateway(
     secrets?: SecretStore;
     modelProxy?: DaemonModelProxy;
     cloudSandboxes?: CloudSandboxManager;
+    boardEvents?: BoardEvents;
     apiBaseUrl?: string;
     requireDaemon?: boolean;
   },
@@ -840,8 +890,14 @@ export function createDaemonRunGateway(
         );
         const runTicket = await prisma.run.findUnique({
           where: { id: input.runId },
-          select: { ticket: { select: { permissionMode: true } } },
+          select: { ticketId: true, ticket: { select: { permissionMode: true } } },
         });
+        if (runTicket?.ticketId) {
+          await markTicketDoingOnRunStart(
+            { prisma, boardEvents: options?.boardEvents },
+            { spaceId: input.spaceId, ticketId: runTicket.ticketId },
+          );
+        }
         const effectivePermission =
           runTicket?.ticket?.permissionMode || pin.permission || "default";
         const turnId = randomUUID();
@@ -865,6 +921,7 @@ export function createDaemonRunGateway(
             cwd: pin.cwd,
             agent,
             permission: effectivePermission,
+            ...(turnContext.ticketRef ? { ticketRef: turnContext.ticketRef } : {}),
             ...(modelInjection?.model ? { model: modelInjection.model } : {}),
             ...(modelInjection && Object.keys(modelInjection.env).length
               ? { env: modelInjection.env }
@@ -942,10 +999,14 @@ async function completeDaemonTurn(
     text: string;
     blocks?: MessageBlock[];
     usage?: { input: number; output: number };
+    calledTicketUpdate?: boolean;
+    calledTicketComment?: boolean;
+    hasPendingAsk?: boolean;
   },
   boardEvents?: BoardEvents,
   events?: Pick<ThreadEvents, "append" | "notify">,
   jobs?: JobPublisher,
+  onTicketChange?: TicketChangeNotifier,
 ) {
   const run = await prisma.run.findFirst({
     where: {
@@ -1056,8 +1117,33 @@ async function completeDaemonTurn(
       getLogger().debug("daemon usage record skipped", { runId: run.id, turnId, error: err });
     });
   }
-  if (run.ticketId && boardEvents) {
-    await boardEvents.notify(run.spaceId, { ticketId: run.ticketId }).catch(() => undefined);
+  if (run.ticketId) {
+    if (finalized) {
+      await handleTicketRunCompleted(
+        { prisma, onTicketChange, events },
+        {
+          spaceId: run.spaceId,
+          ticketId: run.ticketId,
+          botId: run.botId,
+          userId: run.userId,
+          ok: frame.ok,
+          text: stripped.assembled,
+          error: frame.error,
+          calledTicketUpdate: Boolean(frame.calledTicketUpdate),
+          calledTicketComment: Boolean(frame.calledTicketComment),
+          hasPendingAsk: Boolean(frame.hasPendingAsk),
+        },
+      ).catch((err) => {
+        getLogger().warn("ticket run post-completion automation failed", {
+          runId: run.id,
+          ticketId: run.ticketId,
+          error: err,
+        });
+      });
+    }
+    if (boardEvents) {
+      await boardEvents.notify(run.spaceId, { ticketId: run.ticketId }).catch(() => undefined);
+    }
   }
 }
 
@@ -1186,8 +1272,20 @@ async function openDaemonAsk(
         },
       })
       .catch(() => null);
-    if (run?.ticketId && boardEvents) {
-      await boardEvents.notify(spaceId, { ticketId: run.ticketId }).catch(() => undefined);
+    if (run?.ticketId) {
+      if (boardEvents) {
+        await boardEvents.notify(spaceId, { ticketId: run.ticketId }).catch(() => undefined);
+      }
+      await notifyTicketChatBridge(
+        { prisma, events },
+        {
+          spaceId,
+          ticketId: run.ticketId,
+          eventKind: "waiting_input",
+          detail: summary,
+          botId: run.botId,
+        },
+      ).catch(() => undefined);
     }
     if (run && run.trigger === "bot_message" && jobs) {
       await reportBotMessageWait(

@@ -1,0 +1,262 @@
+import { DEFAULT_BOARD_WORKFLOW } from "@rakazo/contracts";
+import type { PrismaClient } from "@rakazo/db";
+import { describe, expect, it, vi } from "vitest";
+import {
+  handleTicketRunCompleted,
+  markTicketDoingOnRunStart,
+  MAX_AUTO_ADVANCE_HOPS,
+} from "./ticket-automation.js";
+import { updateTicket } from "./ticket-tools.js";
+
+function makeBoard() {
+  return {
+    id: "board-1",
+    spaceId: "space-1",
+    name: "Board",
+    ticketPrefix: "RAK",
+    workflowConfig: DEFAULT_BOARD_WORKFLOW,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+}
+
+describe("ticket-automation", () => {
+  it("transitions todo -> doing on run start and notifies boardEvents", async () => {
+    const update = vi.fn().mockResolvedValue({});
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const prisma = {
+      ticket: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "t-1",
+          boardId: "board-1",
+          status: "todo",
+          projectId: null,
+          board: { workflowConfig: DEFAULT_BOARD_WORKFLOW },
+        }),
+        update,
+      },
+    } as unknown as PrismaClient;
+
+    const changed = await markTicketDoingOnRunStart(
+      { prisma, boardEvents: { notify } as never },
+      { spaceId: "space-1", ticketId: "t-1" },
+    );
+    expect(changed).toBe(true);
+    expect(update).toHaveBeenCalledWith({ where: { id: "t-1" }, data: { status: "doing" } });
+    expect(notify).toHaveBeenCalledWith("space-1", { boardId: "board-1", ticketId: "t-1" });
+  });
+
+  it("writes fallback comment and auto-advances doing -> review when bot did not manually update", async () => {
+    const board = makeBoard();
+    const ticketRow = {
+      id: "t-1",
+      boardId: "board-1",
+      spaceId: "space-1",
+      number: 12,
+      title: "Fix login",
+      description: null,
+      status: "doing",
+      priority: "normal",
+      permissionMode: null,
+      position: 1000,
+      dueDate: null,
+      labels: [],
+      customProperties: { _sourceThreadId: "thread-src" },
+      projectId: null,
+      parentTicketId: null,
+      threadId: "thread-ticket",
+      assigneeBotId: "bot-coder",
+      createdByBotId: null,
+      createdByUserId: "u-1",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      completedAt: null,
+    };
+
+    const commentCreate = vi.fn().mockResolvedValue({
+      id: "c-1",
+      ticketId: "t-1",
+      body: "Implemented login fix and tests pass.",
+      authorBotId: "bot-coder",
+      authorUserId: null,
+      authorBot: { name: "Coder" },
+      authorUser: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const ticketUpdate = vi.fn().mockImplementation(async ({ data }) => ({
+      ...ticketRow,
+      ...data,
+    }));
+    const onTicketChange = vi.fn().mockResolvedValue(undefined);
+
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      ticket: {
+        findFirst: vi.fn().mockResolvedValue(ticketRow),
+        findMany: vi.fn().mockResolvedValue([]),
+        update: ticketUpdate,
+      },
+      ticketComment: {
+        create: commentCreate,
+      },
+    };
+    const prisma = {
+      board: {
+        findUnique: vi.fn().mockResolvedValue(board),
+        upsert: vi.fn().mockResolvedValue(board),
+      },
+      ticket: {
+        findFirst: vi.fn().mockResolvedValue(ticketRow),
+        update: ticketUpdate,
+      },
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+    } as unknown as PrismaClient;
+
+    const result = await handleTicketRunCompleted(
+      { prisma, onTicketChange },
+      {
+        spaceId: "space-1",
+        ticketId: "t-1",
+        botId: "bot-coder",
+        userId: "u-1",
+        ok: true,
+        text: "Implemented login fix and tests pass.",
+        calledTicketUpdate: false,
+        calledTicketComment: false,
+        hasPendingAsk: false,
+      },
+    );
+
+    expect(result.commented).toBe(true);
+    expect(result.advancedTo).toBe("review");
+    expect(commentCreate).toHaveBeenCalled();
+    expect(ticketUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "t-1" },
+        data: expect.objectContaining({
+          status: "review",
+          customProperties: expect.objectContaining({
+            _sourceThreadId: "thread-src",
+            _autoAdvanceHops: 1,
+          }),
+        }),
+      }),
+    );
+  });
+
+  it("stops auto-advancing once MAX_AUTO_ADVANCE_HOPS is reached", async () => {
+    const board = makeBoard();
+    const ticketRow = {
+      id: "t-loop",
+      boardId: "board-1",
+      spaceId: "space-1",
+      number: 99,
+      title: "Loop guard",
+      status: "doing",
+      projectId: null,
+      customProperties: { _autoAdvanceHops: MAX_AUTO_ADVANCE_HOPS },
+    };
+    const prisma = {
+      board: { findUnique: vi.fn().mockResolvedValue(board) },
+      ticket: { findFirst: vi.fn().mockResolvedValue(ticketRow) },
+    } as unknown as PrismaClient;
+
+    const result = await handleTicketRunCompleted(
+      { prisma },
+      {
+        spaceId: "space-1",
+        ticketId: "t-loop",
+        botId: "bot-1",
+        userId: "u-1",
+        ok: true,
+        text: "Done",
+        calledTicketUpdate: false,
+        calledTicketComment: true,
+        hasPendingAsk: false,
+      },
+    );
+    expect(result.advancedTo).toBeUndefined();
+  });
+
+  it("aggregates and wakes parent ticket assignee when all sub-issues finish", async () => {
+    const board = makeBoard();
+    const childRow = {
+      id: "t-child-2",
+      boardId: "board-1",
+      spaceId: "space-1",
+      number: 12,
+      title: "Subtask B",
+      description: null,
+      status: "doing",
+      priority: "normal",
+      permissionMode: null,
+      position: 2000,
+      dueDate: null,
+      labels: [],
+      customProperties: {},
+      projectId: null,
+      parentTicketId: "t-parent",
+      threadId: "th-c2",
+      assigneeBotId: "bot-cc",
+      createdByBotId: "bot-chief",
+      createdByUserId: "u-1",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      completedAt: null,
+    };
+    const parentRow = {
+      id: "t-parent",
+      number: 10,
+      title: "Parent Feature",
+      status: "doing",
+      projectId: null,
+      assigneeBotId: "bot-chief",
+    };
+    const parentCommentCreate = vi.fn().mockResolvedValue({});
+    const onTicketChange = vi.fn().mockResolvedValue(undefined);
+
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      ticket: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce(childRow)
+          .mockResolvedValueOnce(parentRow),
+        findMany: vi.fn().mockResolvedValue([
+          { id: "t-child-1", number: 11, title: "Subtask A", status: "done", projectId: null },
+          { id: "t-child-2", number: 12, title: "Subtask B", status: "done", projectId: null },
+        ]),
+        update: vi.fn().mockResolvedValue({ ...childRow, status: "done", completedAt: new Date() }),
+      },
+      ticketComment: { create: parentCommentCreate },
+    };
+    const prisma = {
+      board: { findUnique: vi.fn().mockResolvedValue(board) },
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+    } as unknown as PrismaClient;
+
+    const updated = await updateTicket(
+      { prisma, onTicketChange },
+      { spaceId: "space-1", botId: "bot-cc", userId: "u-1", id: "t-child-2", status: "done" },
+    );
+
+    expect("ticket" in updated).toBe(true);
+    expect(parentCommentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          ticketId: "t-parent",
+          body: expect.stringContaining("所有子工单（2/2）均已完成"),
+        }),
+      }),
+    );
+    expect(onTicketChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketId: "t-parent",
+        assigneeBotId: "bot-chief",
+        wakeAssignee: true,
+        notifyChatEventKind: "subissues_done",
+      }),
+    );
+  });
+});

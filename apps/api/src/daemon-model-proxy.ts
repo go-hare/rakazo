@@ -11,7 +11,7 @@ import {
 } from "@rakazo/adapters";
 import { canonicalPiProviderId, usableModelId } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
-import { recordUsage } from "@rakazo/db";
+import { recordUsage, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 
@@ -820,24 +820,26 @@ export function mountDaemonModelProxyRoutes(
                 ) {
                   const inputTokens = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
                   const outputTokens = usage.outputTokens;
-                  void recordUsage(
-                    prisma,
-                    {
-                      type: "usage",
-                      provider: grant.provider,
-                      model: grant.modelId,
-                      inputTokens,
-                      outputTokens,
-                      totalTokens: inputTokens + outputTokens,
-                      callId: `${grant.token}:${randomBytes(6).toString("hex")}`,
-                    },
-                    {
-                      fundingSource: "customer",
-                      spaceId: grant.spaceId,
-                      userId: grant.userId,
-                      botId: grant.botId,
-                      runId: grant.runId,
-                    },
+                  void runAsSystem("record daemon model proxy usage", () =>
+                    recordUsage(
+                      prisma,
+                      {
+                        type: "usage",
+                        provider: grant.provider,
+                        model: grant.modelId,
+                        inputTokens,
+                        outputTokens,
+                        totalTokens: inputTokens + outputTokens,
+                        callId: `${grant.token}:${randomBytes(6).toString("hex")}`,
+                      },
+                      {
+                        fundingSource: "customer",
+                        spaceId: grant.spaceId!,
+                        userId: grant.userId!,
+                        botId: grant.botId,
+                        runId: grant.runId,
+                      },
+                    ),
                   ).catch((err) => {
                     getLogger().debug("daemon model proxy usage record skipped", { err });
                   });

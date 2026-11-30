@@ -1,7 +1,7 @@
 import { Trans } from "@lingui/react/macro";
-import type { Bot } from "@rakazo/contracts";
+import type { Bot, ThreadMessage } from "@rakazo/contracts";
 import { DEFAULT_NEW_BOT_AVATAR_SET, hasLab } from "@rakazo/contracts";
-import { chatWoke } from "@rakazo/core";
+import { chatWoke, copyableMessageText } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging/best-effort";
 import { Button } from "@rakazo/ui-web";
 import { useIsMobile } from "@rakazo/ui-web/hooks/use-mobile";
@@ -35,6 +35,8 @@ import { useTeaching } from "./shell/bots/use-teaching";
 import { ChatColumn } from "./shell/chat/chat-column";
 import { useChatMenu } from "./shell/chat/chat-context-menu";
 import { ChatHeader } from "./shell/chat/chat-header";
+import type { ChatToIssueDraft } from "./shell/chat/chat-to-issue-dialog";
+import { ChatToIssueDialog } from "./shell/chat/chat-to-issue-dialog";
 import { Transcript } from "./shell/chat/transcript";
 import { useChatRead } from "./shell/chat/use-chat-read";
 import { useMessageActions } from "./shell/chat/use-message-actions";
@@ -628,6 +630,31 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
     await bestEffort("refresh bots after creating one", refreshBots());
   }
 
+  const [issueDraft, setIssueDraft] = useState<ChatToIssueDraft | null>(null);
+  const openCreateIssueFromMessage = useCallback(
+    (message: ThreadMessage) => {
+      const fullText = copyableMessageText(message).trim();
+      const firstLine =
+        fullText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find(Boolean) ?? "来自聊天的新工单";
+      const title = firstLine.length > 100 ? `${firstLine.slice(0, 97)}...` : firstLine;
+      const defaultBotId =
+        message.botId ??
+        active?.id ??
+        activeGroup?.members?.[0]?.botId ??
+        null;
+      setIssueDraft({
+        title,
+        description: fullText,
+        assigneeBotId: defaultBotId,
+        sourceThreadId: activeSnapshot?.threadId ?? null,
+      });
+    },
+    [active?.id, activeGroup?.members, activeSnapshot?.threadId],
+  );
+
   const chatMenu = useChatMenu({
     bots,
     groups,
@@ -841,6 +868,7 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
             onQuote={quoteMessage}
             onQuoteShortcutChange={registerQuoteShortcut}
             onReact={composer.reactToMessage}
+            onCreateIssue={openCreateIssueFromMessage}
             onJumpToMessage={jumpToReplyMessage}
             onOpenPeerMessages={openPeerMessages}
             onRefresh={refreshActiveThread}
@@ -860,6 +888,13 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
       </ChatColumn>
 
       <PageViewHost />
+      <ChatToIssueDialog
+        draft={issueDraft}
+        bots={bots}
+        rpc={rpc}
+        onClose={() => setIssueDraft(null)}
+        onOpenBoardTicket={(ref) => navigate(`/app/board/${encodeURIComponent(ref)}`)}
+      />
       <CallCard onSettings={() => openSettings("voice")} />
       <IncomingCall
         bots={bootstrapMe?.phoneCallsEnabled ? bots : []}

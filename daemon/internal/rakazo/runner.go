@@ -570,6 +570,27 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		"RAKAZO_BOT_ID":    frame.BotID,
 		"RAKAZO_THREAD_ID": frame.ThreadID,
 	}
+	effectiveCwd := frame.Cwd
+	if frame.TicketRef != "" {
+		env["RAKAZO_TICKET_REF"] = frame.TicketRef
+		wtPath, wtBranch, wtActive, wtErr := ResolveIssueWorktree(turnCtx, frame.Cwd, frame.TicketRef)
+		if wtErr != nil {
+			r.logger.Warn("failed to prepare issue git worktree; falling back to base cwd",
+				"ticket_ref", frame.TicketRef, "cwd", frame.Cwd, "error", wtErr)
+		} else if wtActive {
+			effectiveCwd = wtPath
+			env["RAKAZO_WORKTREE_BRANCH"] = wtBranch
+			r.emitFrame(emit, WorktreeFrame{
+				Type:     "worktree",
+				ThreadID: frame.ThreadID,
+				TurnID:   frame.TurnID,
+				Branch:   wtBranch,
+				Path:     wtPath,
+			})
+			r.logger.Info("using isolated issue git worktree",
+				"ticket_ref", frame.TicketRef, "branch", wtBranch, "path", wtPath)
+		}
+	}
 	if engineHome := strings.TrimSpace(os.Getenv("RAKAZO_DAEMON_ENGINE_HOME")); engineHome != "" {
 		env["HOME"] = engineHome
 	}
@@ -640,7 +661,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 	prompt := buildTurnPrompt(basePrompt, frame.Agent, effectiveSystem, systemHash, savedSessionID, appliedRaw)
 
 	opts := agent.ExecOptions{
-		Cwd:                    frame.Cwd,
+		Cwd:                    effectiveCwd,
 		Model:                  frame.Model,
 		ThinkingLevel:          frame.Effort,
 		SystemPrompt:           effectiveSystem,

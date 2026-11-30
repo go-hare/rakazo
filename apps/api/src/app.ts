@@ -336,6 +336,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   foundation.useJobs(jobs);
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
+    events,
     jobs,
     prisma,
     deploymentLabs: env.deploymentLabs,
@@ -625,6 +626,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         secrets,
         modelProxy: daemonModelProxy,
         cloudSandboxes,
+        boardEvents,
         apiBaseUrl: daemonApiBaseUrl,
         requireDaemon: env.nodeEnv !== "test" && process.env.RAKAZO_REQUIRE_DAEMON !== "0",
       }),

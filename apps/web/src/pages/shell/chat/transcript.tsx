@@ -105,6 +105,7 @@ export const Transcript = memo(function Transcript({
   onQuote,
   onQuoteShortcutChange,
   onReact,
+  onCreateIssue,
   onJumpToMessage,
   onOpenPeerMessages,
   memberName,
@@ -159,6 +160,7 @@ export const Transcript = memo(function Transcript({
   onQuote: (message: ThreadMessage, quote: string) => void;
   onQuoteShortcutChange?: (handler: (() => boolean) | null) => void;
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
+  onCreateIssue?: (message: ThreadMessage) => void;
   onJumpToMessage: (messageId: string) => void;
   onOpenPeerMessages: (peer: { peerBotId: string; peerBotName: string }) => void;
   memberName?: (botId: string | undefined) => string | undefined;
@@ -818,6 +820,7 @@ export const Transcript = memo(function Transcript({
                         onReply={onReply}
                         onMarkUnread={onMarkUnread}
                         onReact={onReact}
+                        onCreateIssue={onCreateIssue}
                       />
                     </div>
                   </div>

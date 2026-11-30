@@ -22,6 +22,7 @@ import {
   Reply,
   Smile,
   Square,
+  SquareKanban,
   Volume2,
 } from "lucide-react";
 import { useState } from "react";
@@ -36,6 +37,7 @@ export function MessageHoverActions({
   onMarkUnread,
   markedUnread = false,
   onReact,
+  onCreateIssue,
   speech,
 }: {
   message: ThreadMessage;
@@ -46,6 +48,7 @@ export function MessageHoverActions({
   onMarkUnread: (message: ThreadMessage) => void;
   markedUnread?: boolean;
   onReact: (message: ThreadMessage, reaction: MessageReaction) => Promise<void>;
+  onCreateIssue?: (message: ThreadMessage) => void;
   speech?: { speaking: boolean; disabled: boolean; onSpeak: () => void };
 }) {
   const { t } = useLingui();
@@ -139,6 +142,18 @@ export function MessageHoverActions({
         >
           <Reply size={15} strokeWidth={1.7} />
         </button>
+        {onCreateIssue ? (
+          <button
+            type="button"
+            data-testid="message-create-issue"
+            aria-label="转为 Issue"
+            title="转为看板 Issue"
+            onClick={() => onCreateIssue(message)}
+            className={iconButtonClass}
+          >
+            <SquareKanban size={15} strokeWidth={1.7} />
+          </button>
+        ) : null}
         <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
           <DropdownMenuTrigger aria-label={t`More`} className={iconButtonClass}>
             {copied ? (
@@ -172,6 +187,17 @@ export function MessageHoverActions({
               <Copy size={14} strokeWidth={1.7} />
               <Trans>Copy</Trans>
             </DropdownMenuItem>
+            {onCreateIssue ? (
+              <DropdownMenuItem
+                onClick={() => {
+                  setMoreOpen(false);
+                  onCreateIssue(message);
+                }}
+              >
+                <SquareKanban size={14} strokeWidth={1.7} />
+                <span>转为 Issue</span>
+              </DropdownMenuItem>
+            ) : null}
             {speech && !speech.speaking ? (
               <DropdownMenuItem
                 disabled={speech.disabled}

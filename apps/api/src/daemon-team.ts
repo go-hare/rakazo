@@ -30,6 +30,7 @@ export async function handleDaemonTeam(input: {
   events: Pick<ThreadEvents, "append" | "notify">;
   jobs?: JobPublisher;
   onTicketChange?: TicketChangeNotifier;
+  onTicketToolCalled?: (tool: "ticket_update" | "ticket_comment") => void;
   push: (machineId: string, frame: Record<string, unknown>) => boolean;
   frame: Record<string, unknown>;
 }): Promise<void> {
@@ -81,6 +82,9 @@ export async function handleDaemonTeam(input: {
       return;
     }
     const text = await runTeamTool(input, run, tool, { ...args, deliveryKey: requestId });
+    if (tool === "ticket_update" || tool === "ticket_comment") {
+      input.onTicketToolCalled?.(tool);
+    }
     reply(true, text);
   } catch (error) {
     reply(false, error instanceof Error ? error.message : String(error));

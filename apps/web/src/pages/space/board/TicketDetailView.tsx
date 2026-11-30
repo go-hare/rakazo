@@ -41,6 +41,7 @@ import {
   Clock,
   Copy,
   FileText,
+  GitBranch,
   Link2,
   Maximize2,
   MessageSquare,
@@ -466,6 +467,25 @@ export function TicketDetailView({
           ) : null}
           <span className="text-muted-foreground/50">/</span>
           <span className="font-medium text-foreground">{ticket.ref}</span>
+          {typeof ticket.customProperties?._worktreeBranch === "string" &&
+          ticket.customProperties._worktreeBranch ? (
+            <button
+              type="button"
+              data-testid="ticket-worktree-branch"
+              onClick={() =>
+                copyText(String(ticket.customProperties?._worktreeBranch ?? ""), "Git 分支名")
+              }
+              title={
+                typeof ticket.customProperties?._worktreePath === "string"
+                  ? `Worktree: ${ticket.customProperties._worktreePath}（点击复制分支名）`
+                  : "点击复制 Issue 隔离分支名"
+              }
+              className="ml-1 inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+            >
+              <GitBranch className="size-3" />
+              <span>{ticket.customProperties._worktreeBranch}</span>
+            </button>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">

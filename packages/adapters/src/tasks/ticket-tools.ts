@@ -405,11 +405,14 @@ export async function updateTicket(
         ? workflow.steps.find((s) => s.statusKey === data.status)
         : undefined;
     let validStepHandlerBotId: string | null = null;
-    if (
-      targetStep?.handler.type === "bot" &&
-      (await ownBotInSpace(deps, input, targetStep.handler.botId))
-    ) {
-      validStepHandlerBotId = targetStep.handler.botId;
+    if (targetStep?.handler.type === "bot") {
+      const txPrisma =
+        typeof (tx as unknown as PrismaClient).bot?.findFirst === "function"
+          ? (tx as unknown as PrismaClient)
+          : deps.prisma;
+      if (await ownBotInSpace({ prisma: txPrisma }, input, targetStep.handler.botId)) {
+        validStepHandlerBotId = targetStep.handler.botId;
+      }
     }
     const statusChanged = data.status !== undefined && data.status !== current.status;
     const applyHandoff =
@@ -421,6 +424,18 @@ export async function updateTicket(
       : data.assigneeBotId !== undefined
         ? { assigneeBotId: data.assigneeBotId }
         : {};
+    const existingProps =
+      current.customProperties &&
+      typeof current.customProperties === "object" &&
+      !Array.isArray(current.customProperties)
+        ? (current.customProperties as Record<string, unknown>)
+        : {};
+    const mergedCustomProperties =
+      data.customProperties !== undefined
+        ? { ...existingProps, ...data.customProperties }
+        : !input.botId && statusChanged
+          ? { ...existingProps, _autoAdvanceHops: 0 }
+          : undefined;
     const row = await tx.ticket.update({
       where: { id: current.id },
       data: {
@@ -431,8 +446,8 @@ export async function updateTicket(
         ...(data.position !== undefined ? { position: data.position } : {}),
         ...(dueDate !== undefined ? { dueDate } : {}),
         ...(labels !== undefined ? { labels } : {}),
-        ...(data.customProperties !== undefined
-          ? { customProperties: data.customProperties as object }
+        ...(mergedCustomProperties !== undefined
+          ? { customProperties: mergedCustomProperties as object }
           : {}),
         ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
         ...(data.parentTicketId !== undefined ? { parentTicketId: data.parentTicketId } : {}),
@@ -458,6 +473,73 @@ export async function updateTicket(
       row.assigneeBotId !== current.assigneeBotId &&
       nextStatus !== "backlog" &&
       !isTicketCompletedStatus(nextStatus, workflow);
+    const wasCompleted = isTicketCompletedStatus(current.status, workflow);
+    const nowCompleted = isTicketCompletedStatus(nextStatus, workflow);
+    let parentAllChildrenDone:
+      | {
+          parentId: string;
+          parentRef: string;
+          parentTitle: string;
+          parentAssigneeBotId: string | null;
+          completedChildRefs: string[];
+        }
+      | undefined;
+
+    if (!wasCompleted && nowCompleted && row.parentTicketId && typeof tx.ticket.findMany === "function") {
+      const parent = await tx.ticket.findFirst({
+        where: { id: row.parentTicketId, spaceId: input.spaceId, boardId: board.id },
+        select: {
+          id: true,
+          number: true,
+          title: true,
+          status: true,
+          projectId: true,
+          assigneeBotId: true,
+        },
+      });
+      if (parent) {
+        const parentWorkflow = resolveTicketWorkflow(baseWorkflow, parent.projectId);
+        if (!isTicketCompletedStatus(parent.status, parentWorkflow)) {
+          const siblings = await tx.ticket.findMany({
+            where: { parentTicketId: parent.id, spaceId: input.spaceId, boardId: board.id },
+            select: { id: true, number: true, title: true, status: true, projectId: true },
+            orderBy: [{ number: "asc" }],
+          });
+          if (
+            siblings.length > 0 &&
+            siblings.every((child) =>
+              isTicketCompletedStatus(
+                child.status,
+                resolveTicketWorkflow(baseWorkflow, child.projectId),
+              ),
+            )
+          ) {
+            const completedChildRefs = siblings.map(
+              (child) => `${board.ticketPrefix}-${child.number} (${child.title})`,
+            );
+            if (typeof tx.ticketComment?.create === "function") {
+              await tx.ticketComment.create({
+                data: {
+                  ticketId: parent.id,
+                  spaceId: input.spaceId,
+                  authorBotId: input.botId ?? null,
+                  authorUserId: input.botId ? null : input.userId,
+                  body: `所有子工单（${siblings.length}/${siblings.length}）均已完成：\n${completedChildRefs.map((r) => `- ${r}`).join("\n")}\n\n已自动唤醒父工单负责人进行最终汇总与验收。`,
+                },
+              });
+            }
+            parentAllChildrenDone = {
+              parentId: parent.id,
+              parentRef: `${board.ticketPrefix}-${parent.number}`,
+              parentTitle: parent.title,
+              parentAssigneeBotId: parent.assigneeBotId,
+              completedChildRefs,
+            };
+          }
+        }
+      }
+    }
+
     return {
       row,
       reassigned,
@@ -465,8 +547,9 @@ export async function updateTicket(
       handedOff: applyHandoff,
       workflow,
       targetStep,
+      parentAllChildrenDone,
     };
-  });
+  }, { maxWait: 10_000, timeout: 15_000 });
   if (!result) return { error: "Ticket not found." };
   const shouldWake =
     Boolean(result.row.assigneeBotId) &&
@@ -489,6 +572,20 @@ export async function updateTicket(
     wakeAssignee: shouldWake,
     wakePrompt,
   });
+  if (result.parentAllChildrenDone) {
+    const agg = result.parentAllChildrenDone;
+    await deps.onTicketChange?.({
+      spaceId: input.spaceId,
+      boardId: board.id,
+      ticketId: agg.parentId,
+      assigneeBotId: agg.parentAssigneeBotId,
+      wakeAssignee: Boolean(agg.parentAssigneeBotId),
+      wakePrompt: `All sub-issues of parent ticket ${agg.parentRef} ("${agg.parentTitle}") are now complete:\n${agg.completedChildRefs.map((r) => `- ${r}`).join("\n")}\n\nReview the completed sub-issues, summarize the overall outcome in a comment, and move ${agg.parentRef} to the next stage or done.`,
+      allowBacklog: true,
+      notifyChatEventKind: "subissues_done",
+      notifyChatDetail: agg.completedChildRefs.map((r) => `- ${r}`).join("\n"),
+    });
+  }
   return { ticket: toTicketDto(result.row, board.ticketPrefix) };
 }
 

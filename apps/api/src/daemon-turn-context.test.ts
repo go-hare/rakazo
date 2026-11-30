@@ -352,4 +352,59 @@ describe("loadDaemonTurnContext", () => {
     expect(ctx.text).toContain("Summarize the deployment status.");
     expect(ctx.system).toContain("Core Dev");
   });
+
+  it("injects full active ticket context and ticketRef for ticket-scoped runs", async () => {
+    const prisma = {
+      run: {
+        findUnique: vi.fn().mockResolvedValue({
+          threadId: "thread-tkt",
+          ticketId: "tkt-12",
+          task: { prompt: "Start working on RAK-12" },
+          thread: { id: "thread-tkt", groupId: null },
+          sourceMessage: null,
+        }),
+      },
+      ticket: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "tkt-12",
+          number: 12,
+          title: "Add OAuth callback",
+          description: "Support PKCE verification.",
+          status: "doing",
+          priority: "high",
+          labels: ["auth"],
+          projectId: null,
+          customProperties: { _worktreeBranch: "issue/rak-12" },
+          board: { ticketPrefix: "RAK", workflowConfig: null },
+          parent: { number: 10, title: "Auth Epic", status: "doing", description: "Full auth overhaul." },
+          children: [],
+          comments: [
+            { body: "Please add unit tests too.", authorBot: null, authorUser: { name: "Alice" } },
+          ],
+        }),
+      },
+      bot: {
+        findFirst: vi.fn().mockResolvedValue({
+          name: "Coder",
+          description: "Engineer",
+          instructions: "",
+        }),
+      },
+      botMcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+      mcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as PrismaClient;
+
+    const ctx = await loadDaemonTurnContext(
+      { prisma },
+      { runId: "run-tkt", botId: "bot-coder", spaceId: "space-1", userId: "user-1" },
+    );
+
+    expect(ctx.ticketRef).toBe("RAK-12");
+    expect(ctx.text).toContain("<active_ticket_context>");
+    expect(ctx.text).toContain("Ticket: RAK-12 — Add OAuth callback");
+    expect(ctx.text).toContain("Git Branch: issue/rak-12");
+    expect(ctx.text).toContain("Parent Ticket: RAK-10 [doing] Auth Epic");
+    expect(ctx.text).toContain("[Alice]: Please add unit tests too.");
+    expect(ctx.text).toContain('Next stage: "review"');
+  });
 });

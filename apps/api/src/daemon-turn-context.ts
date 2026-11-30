@@ -2,9 +2,15 @@ import type { ArtifactStore, SecretStore } from "@rakazo/adapter-kit";
 import { createAdapterContext } from "@rakazo/adapter-kit";
 import {
   BUILTIN_AGENT_SKILLS,
+  loadAgentTicketContext,
   loadBotGroupDirectory,
   loadGroupContext,
 } from "@rakazo/adapters";
+import {
+  normalizeBoardWorkflow,
+  resolveTicketWorkflow,
+  resolveWorkflowNextStatusKey,
+} from "@rakazo/contracts";
 import {
   BOT_MESSAGE_WAKE_CUE,
   buildBotMessageWakePrompt,
@@ -29,6 +35,7 @@ export interface DaemonTurnSkill {
 export interface DaemonTurnContext {
   text: string;
   system?: string;
+  ticketRef?: string;
   images: DaemonTurnImage[];
   mcp: Record<string, Prisma.InputJsonObject>;
   skills: DaemonTurnSkill[];
@@ -225,6 +232,124 @@ async function loadGroupIncrementalHistory(
     escapePromptData(lines.join("\n")),
     "</group_chat_history>",
   ].join("\n");
+}
+
+async function loadActiveTicketContext(
+  prisma: PrismaClient,
+  input: { ticketId: string; spaceId: string },
+): Promise<{ ref: string; contextText: string } | undefined> {
+  if (typeof prisma.ticket?.findFirst !== "function") return undefined;
+  const ticket = await prisma.ticket
+    .findFirst({
+      where: { id: input.ticketId, spaceId: input.spaceId },
+      select: {
+        id: true,
+        number: true,
+        title: true,
+        description: true,
+        status: true,
+        priority: true,
+        labels: true,
+        projectId: true,
+        customProperties: true,
+        board: { select: { ticketPrefix: true, workflowConfig: true } },
+        parent: {
+          select: { number: true, title: true, status: true, description: true },
+        },
+        children: {
+          select: {
+            number: true,
+            title: true,
+            status: true,
+            assigneeBot: { select: { name: true } },
+          },
+          orderBy: [{ number: "asc" }],
+          take: 30,
+        },
+        comments: {
+          orderBy: [{ createdAt: "desc" }],
+          take: 15,
+          select: {
+            body: true,
+            authorBot: { select: { name: true } },
+            authorUser: { select: { name: true } },
+          },
+        },
+      },
+    })
+    .catch(() => null);
+  if (!ticket) return undefined;
+
+  const prefix = ticket.board.ticketPrefix;
+  const ref = `${prefix}-${ticket.number}`;
+  const baseWorkflow = normalizeBoardWorkflow(ticket.board.workflowConfig);
+  const workflow = resolveTicketWorkflow(baseWorkflow, ticket.projectId);
+  const step = workflow.steps.find((s) => s.statusKey === ticket.status);
+  const statusMeta = workflow.statuses.find((s) => s.key === ticket.status);
+  const nextStatusKey = resolveWorkflowNextStatusKey(workflow, ticket.status);
+  const nextMeta = nextStatusKey
+    ? workflow.statuses.find((s) => s.key === nextStatusKey)
+    : undefined;
+  const backStatusKey = step?.backStatusKey ?? null;
+  const props =
+    ticket.customProperties &&
+    typeof ticket.customProperties === "object" &&
+    !Array.isArray(ticket.customProperties)
+      ? (ticket.customProperties as Record<string, unknown>)
+      : {};
+  const branch = typeof props._worktreeBranch === "string" ? props._worktreeBranch : undefined;
+
+  const lines: string[] = [
+    "<active_ticket_context>",
+    `Ticket: ${ref} — ${escapePromptData(ticket.title)}`,
+    `Status: ${ticket.status}${statusMeta?.name ? ` (${statusMeta.name})` : ""} | Priority: ${ticket.priority ?? "normal"}${ticket.labels?.length ? ` | Labels: ${ticket.labels.join(", ")}` : ""}${branch ? ` | Git Branch: ${branch}` : ""}`,
+  ];
+  if (ticket.description?.trim()) {
+    lines.push("", "Description:", escapePromptData(ticket.description.trim().slice(0, 4000)));
+  }
+  if (ticket.parent) {
+    lines.push(
+      "",
+      `Parent Ticket: ${prefix}-${ticket.parent.number} [${ticket.parent.status}] ${escapePromptData(ticket.parent.title)}`,
+    );
+    if (ticket.parent.description?.trim()) {
+      lines.push(escapePromptData(ticket.parent.description.trim().slice(0, 800)));
+    }
+  }
+  if (ticket.children?.length) {
+    lines.push("", "Sub-issues:");
+    for (const child of ticket.children) {
+      const owner = child.assigneeBot?.name ? ` (${child.assigneeBot.name})` : "";
+      lines.push(
+        `- ${prefix}-${child.number} [${child.status}] ${escapePromptData(child.title)}${owner}`,
+      );
+    }
+  }
+  if (ticket.comments?.length) {
+    lines.push("", "Recent Comments (oldest to newest):");
+    for (const comment of [...ticket.comments].reverse()) {
+      const author = comment.authorBot?.name || comment.authorUser?.name || "User";
+      lines.push(`- [${escapePromptData(author)}]: ${escapePromptData(comment.body.trim().slice(0, 800))}`);
+    }
+  }
+  const rules: string[] = [];
+  if (step?.instructions?.trim()) {
+    rules.push(`Stage instructions: ${step.instructions.trim()}`);
+  }
+  if (nextStatusKey) {
+    rules.push(
+      `Next stage: "${nextStatusKey}"${nextMeta?.name ? ` (${nextMeta.name})` : ""} (if you finish cleanly without changing status yourself, the board will auto-advance to this stage).`,
+    );
+  }
+  if (backStatusKey) {
+    rules.push(`Rework / reject stage: "${backStatusKey}" (call ticket_update if changes are needed).`);
+  }
+  if (rules.length) {
+    lines.push("", "Workflow:", ...rules.map((r) => `- ${r}`));
+  }
+  lines.push("</active_ticket_context>");
+
+  return { ref, contextText: lines.join("\n") };
 }
 
 function stringRecord(value: unknown): Record<string, string> {
@@ -448,6 +573,7 @@ export async function loadDaemonTurnContext(
       where: { id: input.runId },
       select: {
         threadId: true,
+        ticketId: true,
         task: { select: { prompt: true } },
         thread: { select: { id: true, groupId: true } },
         sourceMessage: { select: { id: true, seq: true, role: true, botId: true, blocks: true } },
@@ -536,9 +662,30 @@ export async function loadDaemonTurnContext(
     });
   }
 
-  const text = groupHistoryText
-    ? `${groupHistoryText}\n\nCurrent message for you:\n${triggerText}`
-    : triggerText;
+  let activeTicket: { ref: string; contextText: string } | undefined;
+  let referencedTicketsText: string | undefined;
+  if (run?.ticketId) {
+    activeTicket = await loadActiveTicketContext(deps.prisma, {
+      ticketId: run.ticketId,
+      spaceId: input.spaceId,
+    });
+  } else if (triggerText && typeof deps.prisma.board?.findUnique === "function") {
+    referencedTicketsText = await loadAgentTicketContext(
+      { prisma: deps.prisma },
+      { spaceId: input.spaceId, text: triggerText },
+    ).catch(() => undefined);
+  }
+
+  const promptSections: string[] = [];
+  if (activeTicket) promptSections.push(activeTicket.contextText);
+  if (referencedTicketsText) promptSections.push(referencedTicketsText);
+  if (groupHistoryText) promptSections.push(groupHistoryText);
+  promptSections.push(
+    groupHistoryText || activeTicket
+      ? `Current message for you:\n${triggerText}`
+      : triggerText,
+  );
+  const text = promptSections.filter(Boolean).join("\n\n");
 
   const systemParts = [buildBotSystemPrompt(bot), groupSystemContext].filter(
     (part): part is string => Boolean(part && part.trim()),
@@ -596,6 +743,7 @@ export async function loadDaemonTurnContext(
   return {
     text,
     system,
+    ...(activeTicket?.ref ? { ticketRef: activeTicket.ref } : {}),
     images,
     mcp,
     skills,

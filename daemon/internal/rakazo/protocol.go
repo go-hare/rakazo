@@ -39,6 +39,7 @@ type CloudFrame struct {
 	Permission      string                     `json:"permission,omitempty"`
 	Model           string                     `json:"model,omitempty"`
 	Effort          string                     `json:"effort,omitempty"`
+	TicketRef       string                     `json:"ticketRef,omitempty"`
 	System          string                     `json:"system,omitempty"`
 	Volatile        string                     `json:"volatile,omitempty"`
 	Images          []TurnImage                `json:"images,omitempty"`
@@ -182,6 +183,14 @@ type UsageFrame struct {
 	TurnID   string `json:"turnId"`
 	Input    int64  `json:"input"`
 	Output   int64  `json:"output"`
+}
+
+type WorktreeFrame struct {
+	Type     string `json:"type"`
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	Branch   string `json:"branch"`
+	Path     string `json:"path,omitempty"`
 }
 
 type AskFrame struct {

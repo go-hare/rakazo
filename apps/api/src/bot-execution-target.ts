@@ -7,6 +7,7 @@ export const daemonAssignmentSelection = {
     machine: {
       select: {
         userId: true,
+        kind: true,
         revokedAt: true,
         connectionId: true,
         leaseExpiresAt: true,
@@ -19,6 +20,7 @@ export const daemonAssignmentSelection = {
 type Assignment = {
   machine: {
     userId: string;
+    kind?: string | null;
     revokedAt: Date | null;
     connectionId: string | null;
     leaseExpiresAt: Date | null;
@@ -36,8 +38,10 @@ export async function botExecutionTarget(
   if (!assignment) return "server";
   const machine = assignment.machine;
   if (machine.userId !== actor.userId) throw new ORPCError("FORBIDDEN");
+  if (machine.revokedAt) return "unavailable";
+  // Cloud sandboxes wake on demand when a turn is dispatched.
+  if (machine.kind === "cloud") return "local";
   if (
-    machine.revokedAt ||
     !machine.connectionId ||
     !machine.leaseExpiresAt ||
     machine.leaseExpiresAt.getTime() <= Date.now()
