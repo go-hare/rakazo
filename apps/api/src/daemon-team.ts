@@ -64,6 +64,7 @@ export async function handleDaemonTeam(input: {
         id: true,
         spaceId: true,
         threadId: true,
+        ticketId: true,
         botId: true,
         userId: true,
         sourceMessageId: true,
@@ -104,6 +105,7 @@ async function runTeamTool(
     id: string;
     spaceId: string;
     threadId: string;
+    ticketId?: string | null;
     botId: string;
     userId: string;
     sourceMessageId: string | null;
@@ -214,6 +216,8 @@ async function runTicketTool(
   },
   run: {
     spaceId: string;
+    threadId?: string;
+    ticketId?: string | null;
     botId: string;
     userId: string;
   },
@@ -249,10 +253,16 @@ async function runTicketTool(
     const labels = Array.isArray(args.labels)
       ? args.labels.filter((item): item is string => typeof item === "string")
       : undefined;
-    const customProperties =
+    const rawCustomProperties =
       args.customProperties && typeof args.customProperties === "object" && !Array.isArray(args.customProperties)
         ? (args.customProperties as Record<string, string | number | boolean | null>)
         : undefined;
+    // Automatically link chat-created tickets back to their originating DM/Group thread
+    // so completion/waiting notifications post back with a direct link.
+    const customProperties =
+      !run.ticketId && run.threadId && !rawCustomProperties?._sourceThreadId
+        ? { ...(rawCustomProperties ?? {}), _sourceThreadId: run.threadId }
+        : rawCustomProperties;
     const result = await createTicket(deps, {
       spaceId: run.spaceId,
       botId: run.botId,

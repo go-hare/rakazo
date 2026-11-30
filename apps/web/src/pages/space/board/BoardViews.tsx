@@ -24,7 +24,7 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import { useTicketPriorityLabels } from "../ticket-priority";
 import { useBoardWorkflow } from "./workflow-context";
 import {
@@ -288,10 +288,12 @@ export function MulticaBoardView({
   onHideStatus,
   onHoverCard,
 }: SharedViewProps) {
-  const { columnKeys, statusLabel, handlerBotId } = useBoardWorkflow();
+  const { columnKeys, statusLabel, handlerBotId, isCompleted } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropColKey, setDropColKey] = useState<string | null>(null);
+  const [hideEmptyCols, setHideEmptyCols] = useState(false);
+  const colRefs = useRef<Record<string, HTMLElement | null>>({});
 
   const visibleStatuses = columnKeys.filter((s) => !prefs.hiddenStatuses.includes(s));
 
@@ -338,12 +340,20 @@ export function MulticaBoardView({
   } else {
     columns = visibleStatuses.map((status) => {
       const handoffId = handlerBotId(status);
+      const colItems = tickets.filter((t) => t.status === status);
+      if (isCompleted(status) && prefs.sortBy === "position") {
+        colItems.sort(
+          (a, b) =>
+            new Date(b.completedAt ?? b.updatedAt).getTime() -
+            new Date(a.completedAt ?? a.updatedAt).getTime(),
+        );
+      }
       return {
         key: status,
         label: statusLabel(status),
         icon: <StatusIcon status={status} className="size-3.5" />,
         handoffBot: handoffId ? bots.find((b) => b.id === handoffId) : undefined,
-        items: tickets.filter((t) => t.status === status),
+        items: colItems,
         onDropTicket: (id) => onUpdateTicket({ id, status }),
         onCreate: () => onQuickCreate({ status }),
         onHide: () => onHideStatus(status),
@@ -351,33 +361,98 @@ export function MulticaBoardView({
     });
   }
 
+  const displayedColumns = hideEmptyCols
+    ? columns.filter((col) => col.items.length > 0)
+    : columns;
+  const finalColumns = displayedColumns.length > 0 ? displayedColumns : columns;
+
   return (
-    <div
-      data-testid="board-columns"
-      className="flex h-full min-w-max items-start gap-4 overflow-x-auto p-4"
-    >
-      {columns.map((col) => {
-        const isOver = dropColKey === col.key && draggedId !== null;
-        return (
-          <section
-            key={col.key}
-            aria-label={col.label}
-            className={`flex max-h-full w-[280px] shrink-0 flex-col rounded-[12px] p-2 transition-colors ${
-              isOver ? "ring-1 ring-[var(--mc-brand)]/50" : ""
-            }`}
-            style={{ backgroundColor: "var(--mc-board-column)" }}
-            onDragOver={(e) => {
-              if (!draggedId) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "move";
-              setDropColKey(col.key);
-            }}
-            onDragLeave={(e) => {
-              if (
-                !(e.relatedTarget instanceof Node) ||
-                !e.currentTarget.contains(e.relatedTarget)
-              ) {
-                setDropColKey((curr) => (curr === col.key ? null : curr));
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      {/* Column quick-jump & empty-column toggle bar so off-screen columns (e.g. 完成) are immediately discoverable */}
+      <div
+        data-testid="board-column-nav"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-4 py-1.5"
+      >
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+          {columns.map((col) => {
+            const hasItems = col.items.length > 0;
+            return (
+              <button
+                key={col.key}
+                type="button"
+                data-testid={`board-col-jump-${col.key}`}
+                onClick={() => {
+                  if (hideEmptyCols && !hasItems) setHideEmptyCols(false);
+                  requestAnimationFrame(() => {
+                    colRefs.current[col.key]?.scrollIntoView({
+                      behavior: "smooth",
+                      inline: "center",
+                      block: "nearest",
+                    });
+                  });
+                }}
+                className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] transition-colors ${
+                  hasItems
+                    ? "bg-muted/80 font-medium text-foreground hover:bg-muted"
+                    : "text-muted-foreground/75 hover:bg-muted/50 hover:text-foreground"
+                }`}
+              >
+                {col.icon}
+                <span>{col.label}</span>
+                <span
+                  className={`tabular-nums text-[11px] ${
+                    hasItems ? "text-foreground/80" : "text-muted-foreground/60"
+                  }`}
+                >
+                  {col.items.length}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          data-testid="board-toggle-empty-columns"
+          onClick={() => setHideEmptyCols((v) => !v)}
+          className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] transition-colors ${
+            hideEmptyCols
+              ? "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+              : "border-border/70 bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
+        >
+          <span>{hideEmptyCols ? "显示空列" : "隐藏空列"}</span>
+        </button>
+      </div>
+
+      <div
+        data-testid="board-columns"
+        className="flex min-h-0 flex-1 items-start gap-4 overflow-x-auto p-4"
+      >
+        {finalColumns.map((col) => {
+          const isOver = dropColKey === col.key && draggedId !== null;
+          return (
+            <section
+              key={col.key}
+              ref={(el) => {
+                colRefs.current[col.key] = el;
+              }}
+              aria-label={col.label}
+              className={`flex max-h-full w-[280px] shrink-0 flex-col rounded-[12px] p-2 transition-colors ${
+                isOver ? "ring-1 ring-[var(--mc-brand)]/50" : ""
+              }`}
+              style={{ backgroundColor: "var(--mc-board-column)" }}
+              onDragOver={(e) => {
+                if (!draggedId) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                setDropColKey(col.key);
+              }}
+              onDragLeave={(e) => {
+                if (
+                  !(e.relatedTarget instanceof Node) ||
+                  !e.currentTarget.contains(e.relatedTarget)
+                ) {
+                  setDropColKey((curr) => (curr === col.key ? null : curr));
               }
             }}
             onDrop={(e) => {
@@ -470,6 +545,7 @@ export function MulticaBoardView({
           </section>
         );
       })}
+      </div>
     </div>
   );
 }

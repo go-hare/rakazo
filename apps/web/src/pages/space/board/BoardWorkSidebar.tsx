@@ -257,11 +257,24 @@ export function BoardWorkSidebar({
     [tickets, isCompleted],
   );
   const noProjectTickets = useMemo(() => tickets.filter((t) => !t.projectId), [tickets]);
-  const noProjectActivePreview = useMemo(
-    () => activeTickets.filter((t) => !t.projectId).slice(0, 5),
-    [activeTickets],
+  const sortActiveThenRecent = useMemo(
+    () => (list: Ticket[]) =>
+      [...list].sort((a, b) => {
+        const aDone = isCompleted(a.status) ? 1 : 0;
+        const bDone = isCompleted(b.status) ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      }),
+    [isCompleted],
   );
-  const allActivePreview = useMemo(() => activeTickets.slice(0, 5), [activeTickets]);
+  const noProjectActivePreview = useMemo(
+    () => sortActiveThenRecent(noProjectTickets).slice(0, 6),
+    [noProjectTickets, sortActiveThenRecent],
+  );
+  const allActivePreview = useMemo(
+    () => sortActiveThenRecent(tickets).slice(0, 6),
+    [tickets, sortActiveThenRecent],
+  );
 
   const allInboxEvents = useMemo<InboxEvent[]>(() => {
     const out: InboxEvent[] = [];
@@ -957,7 +970,7 @@ export function BoardWorkSidebar({
               {projects.map((project) => {
                 const projectTickets = tickets.filter((t) => t.projectId === project.id);
                 const count = projectTickets.length;
-                const preview = activeTickets.filter((t) => t.projectId === project.id).slice(0, 5);
+                const preview = sortActiveThenRecent(projectTickets).slice(0, 6);
                 const nodeKey = `node:project:${project.id}`;
                 return (
                   <div key={project.id}>
