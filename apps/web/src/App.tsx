@@ -1,19 +1,32 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useTimeout } from "@rakazo/chat-ui/hooks";
 import type { LinkFavicons } from "@rakazo/chat-ui/web";
-import { LinkFaviconsContext, RemoteImagesContext } from "@rakazo/chat-ui/web";
+import {
+  InternalNavigateContext,
+  LinkFaviconsContext,
+  RemoteImagesContext,
+} from "@rakazo/chat-ui/web";
 import { mobileMcpOAuthReturnUrl, PAGE_WEB_APP_SPACE_PARAM } from "@rakazo/contracts";
 import { analyticsScreen } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import {
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
+import {
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
 import { LoadingState } from "./components/ai/primitives";
 import { SubscriptionGate } from "./components/billing/SubscriptionGate";
 import { AiDataConsentPrompt } from "./components/call/AiDataConsentPrompt";
@@ -203,6 +216,9 @@ function SessionApp() {
   const nextHoldingAnonymous = holdAnonymousGate(gate, holdingAnonymous);
   if (nextHoldingAnonymous !== holdingAnonymous) setHoldingAnonymous(nextHoldingAnonymous);
 
+  const navigate = useNavigate();
+  const navigateInternal = useCallback((path: string) => void navigate(path), [navigate]);
+
   useLayoutEffect(() => {
     if (session.isPending) return;
     markOnce("rk:renderer:session-committed");
@@ -220,7 +236,8 @@ function SessionApp() {
   return (
     <QueryUserProvider value={user?.id ?? null}>
       <AiDataConsentPrompt key={user?.id ?? "anonymous"} />
-      <MarkdownLinkPrompt>
+      <InternalNavigateContext.Provider value={navigateInternal}>
+        <MarkdownLinkPrompt>
         <div className="h-full" data-rakazo-app-state="ready">
           <Suspense fallback={<PageLoading />}>
             <Routes>
@@ -420,7 +437,8 @@ function SessionApp() {
             </Routes>
           </Suspense>
         </div>
-      </MarkdownLinkPrompt>
+        </MarkdownLinkPrompt>
+      </InternalNavigateContext.Provider>
     </QueryUserProvider>
   );
 }

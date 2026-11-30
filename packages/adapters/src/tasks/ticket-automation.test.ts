@@ -2,10 +2,12 @@ import { DEFAULT_BOARD_WORKFLOW } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import {
+  clearTicketWorktreeMetadata,
   handleTicketRunCompleted,
   markTicketDoingOnRunStart,
   MAX_AUTO_ADVANCE_HOPS,
   notifyTicketChatBridge,
+  recordTicketWorktreeMetadata,
 } from "./ticket-automation.js";
 import { updateTicket } from "./ticket-tools.js";
 
@@ -318,5 +320,139 @@ describe("ticket-automation", () => {
     expect(delivered).toBe(false);
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("emits completed chat notification on cross-thread ticket completion and skips same-thread spam", async () => {
+    const board = makeBoard();
+    const baseRow = {
+      id: "t-chat-1",
+      boardId: "board-1",
+      spaceId: "space-1",
+      number: 9,
+      title: "Chat-originated ticket",
+      description: null,
+      status: "doing",
+      priority: "normal",
+      permissionMode: null,
+      position: 1000,
+      dueDate: null,
+      labels: [],
+      customProperties: { _sourceThreadId: "th-group-1" },
+      projectId: null,
+      parentTicketId: null,
+      threadId: "th-ticket-9",
+      assigneeBotId: "bot-cc",
+      createdByBotId: "bot-chief",
+      createdByUserId: "u-1",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      completedAt: null,
+    };
+    const onTicketChange = vi.fn().mockResolvedValue(undefined);
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      ticket: {
+        findFirst: vi.fn().mockResolvedValue(baseRow),
+        update: vi.fn().mockResolvedValue({ ...baseRow, status: "done", completedAt: new Date() }),
+      },
+    };
+    const prisma = {
+      board: { findUnique: vi.fn().mockResolvedValue(board) },
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+    } as unknown as PrismaClient;
+
+    // Closing from Board (no sourceThreadId) notifies originating group chat.
+    await updateTicket(
+      { prisma, onTicketChange },
+      { spaceId: "space-1", userId: "u-1", id: "t-chat-1", status: "done" },
+    );
+    expect(onTicketChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ticketId: "t-chat-1",
+        notifyChatEventKind: "completed",
+      }),
+    );
+
+    // Closing from inside the SAME originating thread does NOT spam a duplicate chat notice.
+    onTicketChange.mockClear();
+    await updateTicket(
+      { prisma, onTicketChange },
+      {
+        spaceId: "space-1",
+        botId: "bot-cc",
+        userId: "u-1",
+        id: "t-chat-1",
+        status: "done",
+        sourceThreadId: "th-group-1",
+      },
+    );
+    expect(onTicketChange).toHaveBeenCalledWith(
+      expect.not.objectContaining({ notifyChatEventKind: "completed" }),
+    );
+  });
+
+  it("records and clears worktree diff metadata cleanly", async () => {
+    const update = vi.fn().mockResolvedValue({});
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const prisma = {
+      ticket: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce({
+            id: "t-wt",
+            boardId: "b-1",
+            customProperties: { _sourceThreadId: "th-1" },
+          })
+          .mockResolvedValueOnce({
+            id: "t-wt",
+            boardId: "b-1",
+            customProperties: {
+              _sourceThreadId: "th-1",
+              _worktreeBranch: "issue/rak-8",
+              _worktreePath: "/tmp/.rakazo-worktrees/repo/rak-8",
+              _worktreeMachineId: "m-1",
+              _worktreeChangedFiles: 2,
+              _worktreeSummary: "2 files changed",
+            },
+          }),
+        update,
+      },
+    } as unknown as PrismaClient;
+
+    await recordTicketWorktreeMetadata(
+      { prisma, boardEvents: { notify } as never },
+      {
+        spaceId: "s-1",
+        ticketId: "t-wt",
+        branch: "issue/rak-8",
+        worktreePath: "/tmp/.rakazo-worktrees/repo/rak-8",
+        machineId: "m-1",
+        changedFiles: 2,
+        summary: "2 files changed",
+      },
+    );
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "t-wt" },
+      data: {
+        customProperties: {
+          _sourceThreadId: "th-1",
+          _worktreeBranch: "issue/rak-8",
+          _worktreePath: "/tmp/.rakazo-worktrees/repo/rak-8",
+          _worktreeMachineId: "m-1",
+          _worktreeChangedFiles: 2,
+          _worktreeSummary: "2 files changed",
+        },
+      },
+    });
+
+    const cleared = await clearTicketWorktreeMetadata(
+      { prisma, boardEvents: { notify } as never },
+      { spaceId: "s-1", ticketId: "t-wt" },
+    );
+    expect(cleared).toBe(true);
+    expect(update).toHaveBeenLastCalledWith({
+      where: { id: "t-wt" },
+      data: { customProperties: { _sourceThreadId: "th-1" } },
+    });
   });
 });

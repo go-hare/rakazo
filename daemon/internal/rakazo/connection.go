@@ -247,6 +247,16 @@ func connectOnce(ctx context.Context, cfg DaemonConfig, runner *Runner, logger *
 			runner.SteerTurn(frame.ThreadID, frame.TurnID, frame.Text)
 		case "team_result":
 			runner.CompleteTeam(frame.ThreadID, frame.TurnID, frame.RequestID, frame.OK != nil && *frame.OK, frame.Text)
+		case "worktree_cleanup":
+			go func(path, branch, ticketRef string) {
+				cleanCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				defer cancel()
+				if err := CleanupIssueWorktree(cleanCtx, path, branch); err != nil {
+					logger.Warn("issue worktree cleanup failed", "ticket_ref", ticketRef, "branch", branch, "path", path, "error", err)
+				} else {
+					logger.Info("cleaned up issue worktree", "ticket_ref", ticketRef, "branch", branch, "path", path)
+				}
+			}(frame.Path, frame.Branch, frame.TicketRef)
 		case "turn":
 			ackIfNeeded(send, frame.CommandID, true)
 			// Bind turn lifetime to daemon outer ctx (not connCtx) so transient

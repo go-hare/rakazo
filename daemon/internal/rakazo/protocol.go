@@ -40,6 +40,8 @@ type CloudFrame struct {
 	Model           string                     `json:"model,omitempty"`
 	Effort          string                     `json:"effort,omitempty"`
 	TicketRef       string                     `json:"ticketRef,omitempty"`
+	Branch          string                     `json:"branch,omitempty"`
+	Path            string                     `json:"path,omitempty"`
 	System          string                     `json:"system,omitempty"`
 	Volatile        string                     `json:"volatile,omitempty"`
 	Images          []TurnImage                `json:"images,omitempty"`
@@ -125,6 +127,11 @@ func ParseCloudFrame(raw []byte) (*CloudFrame, bool) {
 			return nil, false
 		}
 		return &f, true
+	case "worktree_cleanup":
+		if strings.TrimSpace(f.Path) == "" && strings.TrimSpace(f.Branch) == "" {
+			return nil, false
+		}
+		return &f, true
 	default:
 		return nil, false
 	}
@@ -186,11 +193,13 @@ type UsageFrame struct {
 }
 
 type WorktreeFrame struct {
-	Type     string `json:"type"`
-	ThreadID string `json:"threadId"`
-	TurnID   string `json:"turnId"`
-	Branch   string `json:"branch"`
-	Path     string `json:"path,omitempty"`
+	Type         string `json:"type"`
+	ThreadID     string `json:"threadId"`
+	TurnID       string `json:"turnId"`
+	Branch       string `json:"branch"`
+	Path         string `json:"path,omitempty"`
+	ChangedFiles int    `json:"changedFiles"`
+	Summary      string `json:"summary,omitempty"`
 }
 
 type AskFrame struct {

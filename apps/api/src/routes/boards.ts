@@ -26,7 +26,7 @@ import {
   toTicketCommentDto,
   toTicketDto,
 } from "@rakazo/db";
-import { cancelDaemonTurn } from "../daemon-machines.js";
+import { cancelDaemonTurn, pushTicketWorktreeCleanup } from "../daemon-machines.js";
 import type { RouterContext } from "./context.js";
 import { HEARTBEAT, withHeartbeats } from "./shared.js";
 
@@ -415,6 +415,21 @@ export function boardsRoutes(ctx: RouterContext) {
         await stopActiveTicketRuns(deps.prisma, context.actor.spaceId, input.id).catch(
           () => undefined,
         );
+        const existingTicket = await deps.prisma.ticket
+          .findFirst({
+            where: { id: input.id, spaceId: context.actor.spaceId },
+            select: {
+              id: true,
+              spaceId: true,
+              number: true,
+              customProperties: true,
+              board: { select: { ticketPrefix: true } },
+            },
+          })
+          .catch(() => null);
+        if (existingTicket) {
+          await pushTicketWorktreeCleanup(deps.prisma, existingTicket).catch(() => undefined);
+        }
         const result = await deleteTicket(ticketDeps, {
           spaceId: context.actor.spaceId,
           id: input.id,
@@ -443,8 +458,17 @@ export function boardsRoutes(ctx: RouterContext) {
       }),
       batchDelete: boardEnabled.tickets.batchDelete.handler(async ({ context, input }) => {
         const board = await ensureBoard(deps.prisma, context.actor.spaceId);
+        const existingTickets = await deps.prisma.ticket
+          .findMany({
+            where: { spaceId: context.actor.spaceId, boardId: board.id, id: { in: input.ids } },
+            select: { id: true, spaceId: true, number: true, customProperties: true },
+          })
+          .catch(() => []);
         for (const id of input.ids) {
           await stopActiveTicketRuns(deps.prisma, context.actor.spaceId, id).catch(() => undefined);
+        }
+        for (const ticket of existingTickets) {
+          await pushTicketWorktreeCleanup(deps.prisma, { ...ticket, board }).catch(() => undefined);
         }
         const deleted = await deps.prisma.ticket.deleteMany({
           where: { spaceId: context.actor.spaceId, boardId: board.id, id: { in: input.ids } },

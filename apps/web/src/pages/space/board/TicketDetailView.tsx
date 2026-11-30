@@ -209,6 +209,7 @@ export function TicketDetailView({
   const [triggerMode, setTriggerMode] = useState<TicketCommentTriggerMode>("auto");
   const [commenting, setCommenting] = useState(false);
   const [runningAction, setRunningAction] = useState(false);
+  const [cleaningWorktree, setCleaningWorktree] = useState(false);
 
   // Elapsed clock for active runs
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -429,6 +430,34 @@ export function TicketDetailView({
     toast.success(`已复制${label}`);
   };
 
+  const handleCleanupWorktree = async () => {
+    setCleaningWorktree(true);
+    try {
+      const response = await fetch(`/api/tickets/${encodeURIComponent(ticket.id)}/worktree/cleanup`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        dispatched?: boolean;
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(data.error || "清理 Worktree 失败");
+      }
+      toast.success(
+        data.dispatched
+          ? "已通知 Daemon 清理隔离 Worktree 与分支"
+          : "已清除工单 Worktree 记录（Daemon 离线时需手动清理本地目录）",
+      );
+      refreshDetail();
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setCleaningWorktree(false);
+    }
+  };
+
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
       {/* Top Breadcrumb Header (Multica style h-12) */}
@@ -469,22 +498,50 @@ export function TicketDetailView({
           <span className="font-medium text-foreground">{ticket.ref}</span>
           {typeof ticket.customProperties?._worktreeBranch === "string" &&
           ticket.customProperties._worktreeBranch ? (
-            <button
-              type="button"
-              data-testid="ticket-worktree-branch"
-              onClick={() =>
-                copyText(String(ticket.customProperties?._worktreeBranch ?? ""), "Git 分支名")
-              }
-              title={
-                typeof ticket.customProperties?._worktreePath === "string"
-                  ? `Worktree: ${ticket.customProperties._worktreePath}（点击复制分支名）`
-                  : "点击复制 Issue 隔离分支名"
-              }
-              className="ml-1 inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-            >
-              <GitBranch className="size-3" />
-              <span>{ticket.customProperties._worktreeBranch}</span>
-            </button>
+            <div className="ml-1 inline-flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="ticket-worktree-branch"
+                onClick={() =>
+                  copyText(String(ticket.customProperties?._worktreeBranch ?? ""), "Git 分支名")
+                }
+                title={
+                  typeof ticket.customProperties?._worktreePath === "string"
+                    ? `Worktree: ${ticket.customProperties._worktreePath}（点击复制分支名）`
+                    : "点击复制 Issue 隔离分支名"
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              >
+                <GitBranch className="size-3" />
+                <span>{ticket.customProperties._worktreeBranch}</span>
+              </button>
+              {typeof ticket.customProperties?._worktreeChangedFiles === "number" &&
+              ticket.customProperties._worktreeChangedFiles > 0 ? (
+                <span
+                  data-testid="ticket-worktree-diff"
+                  title={
+                    typeof ticket.customProperties?._worktreeSummary === "string" &&
+                    ticket.customProperties._worktreeSummary
+                      ? ticket.customProperties._worktreeSummary
+                      : `当前工作树有 ${ticket.customProperties._worktreeChangedFiles} 个文件变更`
+                  }
+                  className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-700 dark:text-amber-300"
+                >
+                  {ticket.customProperties._worktreeChangedFiles} 变更
+                </span>
+              ) : null}
+              <button
+                type="button"
+                data-testid="ticket-worktree-cleanup"
+                disabled={isActive || cleaningWorktree}
+                onClick={() => void handleCleanupWorktree()}
+                title="清理此工单的隔离 Git Worktree 目录与本地分支"
+                className="inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+              >
+                <Trash2 className="size-3" />
+                <span>{cleaningWorktree ? "清理中..." : "清理"}</span>
+              </button>
+            </div>
           ) : null}
         </div>
 

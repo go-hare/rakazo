@@ -317,6 +317,7 @@ export async function handleTicketRunCompleted(
           userId: input.userId,
           id: ticket.id,
           status: nextStatus,
+          skipCompletedChatNotify: true,
           customProperties: {
             ...props,
             _autoAdvanceHops: currentHops + 1,
@@ -329,9 +330,16 @@ export async function handleTicketRunCompleted(
     }
   }
 
-  // Notify chat if the ticket ended up in a completed status (either via explicit update or auto-advance).
+  // Notify chat if the ticket ended up in a completed status. When the Bot explicitly
+  // called `ticket_update(status: "done")` on a ticket with `_sourceThreadId`, `updateTicket`
+  // already dispatched the cross-thread completion notification, so skip duplicating it here.
+  const hasExplicitSourceThread =
+    typeof props._sourceThreadId === "string" && props._sourceThreadId.trim().length > 0;
   const finalStatus = advancedTo ?? ticket.status;
-  if (isTicketCompletedStatus(finalStatus, workflow)) {
+  if (
+    isTicketCompletedStatus(finalStatus, workflow) &&
+    (!input.calledTicketUpdate || !hasExplicitSourceThread)
+  ) {
     await notifyTicketChatBridge(deps, {
       spaceId: input.spaceId,
       ticketId: ticket.id,
@@ -345,12 +353,20 @@ export async function handleTicketRunCompleted(
 }
 
 /**
- * Records the Git Worktree branch/path reported by Daemon on a ticket's metadata
- * so the Board UI can display the active branch for that Issue.
+ * Records the Git Worktree branch/path/diff summary reported by Daemon on a ticket's metadata
+ * so the Board UI can display the active branch, diff count, and offer one-click cleanup.
  */
 export async function recordTicketWorktreeMetadata(
   deps: { prisma: PrismaClient; boardEvents?: BoardEvents },
-  input: { spaceId: string; ticketId: string; branch: string; worktreePath?: string },
+  input: {
+    spaceId: string;
+    ticketId: string;
+    branch: string;
+    worktreePath?: string;
+    machineId?: string;
+    changedFiles?: number;
+    summary?: string;
+  },
 ): Promise<void> {
   if (!deps.prisma.ticket?.findFirst || !deps.prisma.ticket?.update) return;
   const ticket = await deps.prisma.ticket
@@ -361,25 +377,78 @@ export async function recordTicketWorktreeMetadata(
     .catch(() => null);
   if (!ticket) return;
   const props = readProps(ticket.customProperties);
-  if (
-    props._worktreeBranch === input.branch &&
-    (!input.worktreePath || props._worktreePath === input.worktreePath)
-  ) {
+  const nextProps: Record<string, string | number | boolean | null> = {
+    ...props,
+    _worktreeBranch: input.branch,
+    ...(input.worktreePath ? { _worktreePath: input.worktreePath } : {}),
+    ...(input.machineId ? { _worktreeMachineId: input.machineId } : {}),
+    ...(typeof input.changedFiles === "number" && Number.isFinite(input.changedFiles)
+      ? { _worktreeChangedFiles: Math.max(0, Math.floor(input.changedFiles)) }
+      : {}),
+    ...(input.summary !== undefined ? { _worktreeSummary: input.summary.slice(0, 400) } : {}),
+  };
+  const unchanged =
+    props._worktreeBranch === nextProps._worktreeBranch &&
+    props._worktreePath === nextProps._worktreePath &&
+    props._worktreeMachineId === nextProps._worktreeMachineId &&
+    props._worktreeChangedFiles === nextProps._worktreeChangedFiles &&
+    props._worktreeSummary === nextProps._worktreeSummary;
+  if (unchanged) {
     return;
   }
   await deps.prisma.ticket
     .update({
       where: { id: ticket.id },
       data: {
-        customProperties: {
-          ...props,
-          _worktreeBranch: input.branch,
-          ...(input.worktreePath ? { _worktreePath: input.worktreePath } : {}),
-        },
+        customProperties: nextProps,
       },
     })
     .catch(() => undefined);
   await deps.boardEvents
     ?.notify(input.spaceId, { boardId: ticket.boardId, ticketId: ticket.id })
     .catch(() => undefined);
+}
+
+/**
+ * Clears `_worktree*` metadata fields from a ticket after its isolated Git worktree is cleaned up.
+ */
+export async function clearTicketWorktreeMetadata(
+  deps: { prisma: PrismaClient; boardEvents?: BoardEvents },
+  input: { spaceId: string; ticketId: string },
+): Promise<boolean> {
+  if (!deps.prisma.ticket?.findFirst || !deps.prisma.ticket?.update) return false;
+  const ticket = await deps.prisma.ticket
+    .findFirst({
+      where: { id: input.ticketId, spaceId: input.spaceId },
+      select: { id: true, boardId: true, customProperties: true },
+    })
+    .catch(() => null);
+  if (!ticket) return false;
+  const props = readProps(ticket.customProperties);
+  const nextProps: Record<string, string | number | boolean | null> = {};
+  let removed = false;
+  for (const [k, v] of Object.entries(props)) {
+    if (
+      k === "_worktreeBranch" ||
+      k === "_worktreePath" ||
+      k === "_worktreeMachineId" ||
+      k === "_worktreeChangedFiles" ||
+      k === "_worktreeSummary"
+    ) {
+      removed = true;
+      continue;
+    }
+    nextProps[k] = v;
+  }
+  if (!removed) return false;
+  await deps.prisma.ticket
+    .update({
+      where: { id: ticket.id },
+      data: { customProperties: nextProps },
+    })
+    .catch(() => undefined);
+  await deps.boardEvents
+    ?.notify(input.spaceId, { boardId: ticket.boardId, ticketId: ticket.id })
+    .catch(() => undefined);
+  return true;
 }

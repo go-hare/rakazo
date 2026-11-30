@@ -172,6 +172,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
       machineId: string,
       patch: {
         sandboxId?: string | null;
+        sandboxImage?: string | null;
         guiUrl?: string | null;
         status?: "running" | "starting" | "sleeping" | "error";
         lastActiveAt?: Date | null;
@@ -181,6 +182,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         where: { id: machineId, revokedAt: null },
         data: {
           ...(patch.sandboxId !== undefined ? { sandboxId: patch.sandboxId } : {}),
+          ...(patch.sandboxImage !== undefined ? { sandboxImage: patch.sandboxImage } : {}),
           ...(patch.guiUrl !== undefined ? { guiUrl: patch.guiUrl } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
           ...(patch.lastActiveAt !== undefined ? { lastActiveAt: patch.lastActiveAt } : {}),

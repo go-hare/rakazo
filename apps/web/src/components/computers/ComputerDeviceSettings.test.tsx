@@ -9,6 +9,7 @@ import {
   listCloudSandboxProviders,
   listDaemonMachines,
   probeDaemonMachine,
+  recreateDaemonMachine,
   revokeDaemonMachine,
   sleepDaemonMachine,
   wakeDaemonMachine,
@@ -84,6 +85,7 @@ vi.mock("../../lib/daemon-machines", () => ({
   ]),
   listDaemonMachines: vi.fn(),
   probeDaemonMachine: vi.fn(async () => undefined),
+  recreateDaemonMachine: vi.fn(async () => ({ ok: true, online: true })),
   refreshDaemonMachinesCache: vi.fn(async () => ({ machines: [], pins: {} })),
   revokeDaemonMachine: vi.fn(),
   sleepDaemonMachine: vi.fn(async () => undefined),
@@ -218,6 +220,13 @@ it("displays runtime cards, GUI desktop viewer button, clickable bot links, and 
     sleepButton?.click();
   });
   expect(sleepDaemonMachine).toHaveBeenCalledWith("c1");
+
+  const recreateButton = host.querySelector<HTMLButtonElement>('[data-testid="recreate-c1"]');
+  expect(recreateButton?.textContent).toContain("升级重建");
+  await act(async () => {
+    recreateButton?.click();
+  });
+  expect(recreateDaemonMachine).toHaveBeenCalledWith("c1");
 
   const reprobeButton = Array.from(host.querySelectorAll("button")).find((button) =>
     button.textContent?.includes("重新探测"),

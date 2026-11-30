@@ -571,6 +571,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		"RAKAZO_THREAD_ID": frame.ThreadID,
 	}
 	effectiveCwd := frame.Cwd
+	activeWorktreeBranch := ""
 	if frame.TicketRef != "" {
 		env["RAKAZO_TICKET_REF"] = frame.TicketRef
 		wtPath, wtBranch, wtActive, wtErr := ResolveIssueWorktree(turnCtx, frame.Cwd, frame.TicketRef)
@@ -579,6 +580,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 				"ticket_ref", frame.TicketRef, "cwd", frame.Cwd, "error", wtErr)
 		} else if wtActive {
 			effectiveCwd = wtPath
+			activeWorktreeBranch = wtBranch
 			env["RAKAZO_WORKTREE_BRANCH"] = wtBranch
 			r.emitFrame(emit, WorktreeFrame{
 				Type:     "worktree",
@@ -872,6 +874,22 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 	// Some backends emit their final answer only in Result.Output rather than incremental MessageText.
 	if !streamedText && res.Output != "" {
 		r.emitDelta(turn, emit, res.Output, "")
+	}
+
+	// Report post-turn worktree diff summary so the Board UI reflects changed files.
+	if activeWorktreeBranch != "" {
+		sumCtx, cancelSum := context.WithTimeout(context.Background(), 5*time.Second)
+		changedFiles, diffSummary := SummarizeWorktreeChanges(sumCtx, effectiveCwd)
+		cancelSum()
+		r.emitFrame(emit, WorktreeFrame{
+			Type:         "worktree",
+			ThreadID:     frame.ThreadID,
+			TurnID:       frame.TurnID,
+			Branch:       activeWorktreeBranch,
+			Path:         effectiveCwd,
+			ChangedFiles: changedFiles,
+			Summary:      diffSummary,
+		})
 	}
 
 	success := res.Status == "completed"

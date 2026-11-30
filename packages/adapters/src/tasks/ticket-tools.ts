@@ -361,6 +361,8 @@ export async function updateTicket(
     projectId?: string | null;
     parentTicketId?: string | null;
     ownerBotId?: string | null;
+    sourceThreadId?: string;
+    skipCompletedChatNotify?: boolean;
   },
 ) {
   const parsed = UpdateTicketInput.safeParse({
@@ -567,6 +569,23 @@ export async function updateTicket(
       }
     }
 
+    const finalProps =
+      row.customProperties &&
+      typeof row.customProperties === "object" &&
+      !Array.isArray(row.customProperties)
+        ? (row.customProperties as Record<string, unknown>)
+        : {};
+    const explicitSourceThreadId =
+      typeof finalProps._sourceThreadId === "string" && finalProps._sourceThreadId.trim()
+        ? finalProps._sourceThreadId.trim()
+        : null;
+    const notifyCompletedSourceChat =
+      !input.skipCompletedChatNotify &&
+      !wasCompleted &&
+      nowCompleted &&
+      Boolean(explicitSourceThreadId) &&
+      explicitSourceThreadId !== input.sourceThreadId;
+
     return {
       row,
       reassigned,
@@ -575,6 +594,7 @@ export async function updateTicket(
       workflow,
       targetStep,
       parentAllChildrenDone,
+      notifyCompletedSourceChat,
     };
   }, { maxWait: 10_000, timeout: 15_000 });
   if (!result) return { error: "Ticket not found." };
@@ -598,6 +618,7 @@ export async function updateTicket(
     assigneeBotId: result.row.assigneeBotId,
     wakeAssignee: shouldWake,
     wakePrompt,
+    ...(result.notifyCompletedSourceChat ? { notifyChatEventKind: "completed" as const } : {}),
   });
   if (result.parentAllChildrenDone) {
     const agg = result.parentAllChildrenDone;

@@ -14,7 +14,7 @@ export type TicketChange = {
   wakePrompt?: string;
   allowBacklog?: boolean;
   allowCompleted?: boolean;
-  notifyChatEventKind?: "subissues_done";
+  notifyChatEventKind?: "subissues_done" | "completed";
   notifyChatDetail?: string;
 };
 export type TicketChangeNotifier = (change: TicketChange) => Promise<void>;

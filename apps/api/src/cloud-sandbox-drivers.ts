@@ -40,6 +40,7 @@ export interface CloudSandboxCreateRequest {
   serverUrl: string;
   cwd: string;
   workspaceVolume: string;
+  reuseWorkspaceVolume?: boolean;
   gui: boolean;
   repoUrl?: string;
 }
@@ -227,7 +228,9 @@ export function createDockerSandboxDriver(
         return { sandboxId: containerId, image, guiUrl };
       } catch (error) {
         await runDocker(["rm", "-f", containerName], 10_000).catch(() => undefined);
-        await runDocker(["volume", "rm", req.workspaceVolume], 10_000).catch(() => undefined);
+        if (!req.reuseWorkspaceVolume) {
+          await runDocker(["volume", "rm", req.workspaceVolume], 10_000).catch(() => undefined);
+        }
         throw error;
       }
     },
@@ -331,24 +334,29 @@ export function createKubernetesSandboxDriver(
       const ns = namespace();
       const image = req.gui ? guiImage() : cliImage();
       const podName = `rakazo-sandbox-${req.shortId}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-      const pvcName = `rakazo-ws-${req.shortId}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+      const pvcName =
+        req.reuseWorkspaceVolume && req.workspaceVolume
+          ? req.workspaceVolume
+          : `rakazo-ws-${req.shortId}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
       const serverUrl = externalReachableApiUrl(req.serverUrl);
 
-      await k8sFetch(`/api/v1/namespaces/${encodeURIComponent(ns)}/persistentvolumeclaims`, {
-        method: "POST",
-        body: JSON.stringify({
-          apiVersion: "v1",
-          kind: "PersistentVolumeClaim",
-          metadata: {
-            name: pvcName,
-            labels: { "rakazo.managed": "true", "rakazo.machine-id": req.machineId },
-          },
-          spec: {
-            accessModes: ["ReadWriteOnce"],
-            resources: { requests: { storage: env.RAKAZO_K8S_WORKSPACE_SIZE || "10Gi" } },
-          },
-        }),
-      });
+      if (!req.reuseWorkspaceVolume) {
+        await k8sFetch(`/api/v1/namespaces/${encodeURIComponent(ns)}/persistentvolumeclaims`, {
+          method: "POST",
+          body: JSON.stringify({
+            apiVersion: "v1",
+            kind: "PersistentVolumeClaim",
+            metadata: {
+              name: pvcName,
+              labels: { "rakazo.managed": "true", "rakazo.machine-id": req.machineId },
+            },
+            spec: {
+              accessModes: ["ReadWriteOnce"],
+              resources: { requests: { storage: env.RAKAZO_K8S_WORKSPACE_SIZE || "10Gi" } },
+            },
+          }),
+        });
+      }
 
       await k8sFetch(`/api/v1/namespaces/${encodeURIComponent(ns)}/pods`, {
         method: "POST",

@@ -18,6 +18,8 @@ export type ChatMarkdownProps = {
   renderMention?: (id: string, name: string) => ReactNode;
   /** Opens a page linked as `[title](page:<pageId>)`; without it the title stays plain text. */
   onOpenPage?: (pageId: string) => void;
+  /** Navigates in-app `/app/...` links via SPA router without full reload. */
+  onNavigateInternal?: (path: string) => void;
 };
 
 const PAGE_URL_PATTERN = /^page:([A-Za-z0-9_-]{1,64})$/;
@@ -639,4 +641,28 @@ export function closeUnterminatedFence(markdown: string): string {
  */
 export function isProseFence(language: string): boolean {
   return ["text", "txt", "plaintext"].includes(language.toLowerCase());
+}
+
+/**
+ * Turns bare ticket references (e.g. `RAK-9`) outside code blocks, inline code, and existing
+ * markdown links into clickable in-app board links (`/app/board/RAK-9`).
+ */
+export function linkifyTicketRefs(text: string, prefix = "RAK"): string {
+  const cleanPrefix = prefix.trim().toUpperCase();
+  if (!cleanPrefix || !/^[A-Z][A-Z0-9]{0,15}$/.test(cleanPrefix)) return text;
+  if (!text.includes(`${cleanPrefix}-`)) return text;
+  const pattern = new RegExp(
+    `(^|[^A-Za-z0-9_/-])(${escapeRegExp(cleanPrefix)}-[1-9][0-9]{0,7})(?![A-Za-z0-9_-])`,
+    "g",
+  );
+  const trees: MentionTrees = new Map();
+  return rewriteOutsideCode(
+    text,
+    (part) =>
+      part.replace(pattern, (_match, before: string, ref: string) => {
+        return `${before}[${ref}](/app/board/${encodeURIComponent(ref)})`;
+      }),
+    trees,
+    true,
+  );
 }

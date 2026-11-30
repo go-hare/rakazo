@@ -280,6 +280,99 @@ export function createCloudSandboxManager(deps: {
     return task;
   }
 
+  async function recreateCloudSandbox(machineId: string, waitMs = 35_000) {
+    const machine = await deps.machines.store.getMachine(machineId);
+    if (!machine || machine.kind !== "cloud") {
+      throw new Error("未找到对应的云沙箱。");
+    }
+    if (await deps.machines.store.hasActiveTurns(machineId)) {
+      throw new Error("当前云沙箱有正在执行的任务，请等待完成或停止后再重建。");
+    }
+    const driver = getDriver(machine.sandboxProvider);
+    const gui = Boolean(machine.guiEnabled);
+    const avail = await driver.availability();
+    if (gui && !avail.guiAvailable) {
+      throw new Error(avail.guiReason || `${driver.label} 暂未就绪 GUI 桌面镜像。`);
+    }
+    if (!gui && !avail.available) {
+      throw new Error(avail.reason || `${driver.label} 当前不可用。`);
+    }
+
+    const rotatedToken =
+      typeof deps.machines.store.rotateToken === "function"
+        ? await deps.machines.store.rotateToken(machineId)
+        : null;
+    if (!rotatedToken) {
+      throw new Error("无法轮换云沙箱凭据，重建已中止。");
+    }
+
+    await deps.machines.store.updateCloudMachine(machineId, {
+      status: "starting",
+      guiUrl: null,
+      lastActiveAt: new Date(),
+    });
+
+    // Destroy ONLY the container/pod, passing `null` for workspaceVolume so `/workspace` is preserved!
+    if (machine.sandboxId) {
+      await driver.destroy(machine.sandboxId, null).catch((error) => {
+        getLogger().warn("cloud sandbox container destroy before recreate failed", {
+          machineId,
+          provider: driver.id,
+          error,
+        });
+      });
+    }
+
+    const shortId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const workspaceVolume = machine.workspaceVolume || `rakazo-ws-${shortId}`;
+    const cwd = machine.defaultCwd || DEFAULT_CLOUD_CWD;
+
+    try {
+      const created = await driver.create({
+        machineId,
+        shortId,
+        name: machine.name,
+        token: rotatedToken,
+        serverUrl: deps.apiBaseUrl,
+        cwd,
+        workspaceVolume,
+        reuseWorkspaceVolume: Boolean(machine.workspaceVolume),
+        gui,
+      });
+
+      await deps.machines.store.updateCloudMachine(machineId, {
+        sandboxId: created.sandboxId,
+        sandboxImage: created.image,
+        guiUrl: created.guiUrl ?? null,
+        status: "starting",
+        lastActiveAt: new Date(),
+      });
+
+      const online = await waitForMachineOnline(deps.machines, machineId, waitMs);
+      await deps.machines.store.updateCloudMachine(machineId, {
+        status: online ? "running" : "error",
+        guiUrl: online ? (created.guiUrl ?? null) : null,
+        lastActiveAt: new Date(),
+      });
+
+      return {
+        ok: online,
+        online,
+        sandboxId: created.sandboxId,
+        image: created.image,
+        guiUrl: online && gui && created.guiUrl ? buildAuthenticatedGuiUrl(machineId) : null,
+      };
+    } catch (error) {
+      getLogger().warn("cloud sandbox recreate failed", {
+        machineId,
+        provider: driver.id,
+        error,
+      });
+      await deps.machines.store.updateCloudMachine(machineId, { status: "error", guiUrl: null });
+      throw error;
+    }
+  }
+
   async function cleanupCloudSandbox(machine: {
     id: string;
     kind: string;
@@ -331,6 +424,7 @@ export function createCloudSandboxManager(deps: {
     createCloudSandbox,
     sleepCloudSandbox,
     wakeCloudSandbox,
+    recreateCloudSandbox,
     cleanupCloudSandbox,
     getCloudSandboxLogs,
     startIdleReaper,

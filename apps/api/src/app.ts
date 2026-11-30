@@ -913,7 +913,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   };
   mountDaemonModelProxyRoutes(app, daemonModelProxy, { prisma });
   mountCloudGuiProxyRoutes(app, { machines: daemonMachines, session: daemonSessionReader });
-  mountDaemonMachines(app, daemonMachines, daemonSessionReader, prisma, cloudSandboxes);
+  mountDaemonMachines(app, daemonMachines, daemonSessionReader, prisma, cloudSandboxes, boardEvents);
   if (userDeviceHub && userDevices) {
     mountUserDeviceRoutes(app, {
       prisma,

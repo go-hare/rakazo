@@ -200,6 +200,7 @@ describe("cloud-sandbox-drivers", () => {
       list: vi.fn(async () => []),
       issueCloud: vi.fn(async () => ({ id: "m-1", userId: "u-1", name: "Cloud Computer 1", token: "t-1" })),
       rotateToken: vi.fn(async () => "t-rotated"),
+      hasActiveTurns: vi.fn(async () => false),
       updateCloudMachine: vi.fn(async () => undefined),
       getMachine: vi.fn(async () => ({
         id: "m-1",
@@ -269,6 +270,28 @@ describe("cloud-sandbox-drivers", () => {
         status: "running",
       }),
     );
+
+    // Lossless recreate preserves workspaceVolume, rotates token, and destroys ONLY the container (volume=null).
+    online = false;
+    setTimeout(() => {
+      online = true;
+    }, 30);
+    const recreated = await manager.recreateCloudSandbox("m-1", 2_000);
+    expect(recreated.ok).toBe(true);
+    expect(store.rotateToken).toHaveBeenCalledWith("m-1");
+    expect(fakeDriver.destroy).toHaveBeenCalledWith("cid-1", null);
+    expect(fakeDriver.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        machineId: "m-1",
+        token: "t-rotated",
+        workspaceVolume: "rakazo-ws-1",
+        reuseWorkspaceVolume: true,
+      }),
+    );
+
+    // Recreate refuses when active turns are running.
+    store.hasActiveTurns.mockResolvedValueOnce(true);
+    await expect(manager.recreateCloudSandbox("m-1", 500)).rejects.toThrow(/正在执行的任务/);
   });
 
   it("recreates Kubernetes Pod attached to existing PVC when wake hits 404", async () => {

@@ -109,4 +109,57 @@ func TestResolveIssueWorktreeCreatesReusesAndIsolatesConcurrently(t *testing.T) 
 	if filepath.Base(subWt) != "web" || filepath.Base(filepath.Dir(subWt)) != "apps" {
 		t.Fatalf("expected worktree to preserve apps/web suffix, got %q", subWt)
 	}
+
+	// Clean worktree initially has 0 changes.
+	count, summary := SummarizeWorktreeChanges(ctx, paths[0])
+	if count != 0 || summary != "" {
+		t.Fatalf("expected clean worktree summary, got count=%d summary=%q", count, summary)
+	}
+
+	// Modify tracked file and add untracked file -> SummarizeWorktreeChanges reports both.
+	if err := os.WriteFile(filepath.Join(paths[0], "README.md"), []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths[0], "notes.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	count, summary = SummarizeWorktreeChanges(ctx, paths[0])
+	if count != 2 || summary == "" {
+		t.Fatalf("expected 2 changed files and non-empty summary, got count=%d summary=%q", count, summary)
+	}
+
+	// Reject unmanaged paths and non-issue branches.
+	if err := CleanupIssueWorktree(ctx, repo, "issue/rak-11"); err == nil {
+		t.Fatalf("expected CleanupIssueWorktree to reject main repo path")
+	}
+	if err := CleanupIssueWorktree(ctx, paths[0], "main"); err == nil {
+		t.Fatalf("expected CleanupIssueWorktree to reject non-issue branch")
+	}
+
+	// Valid cleanup removes both the worktree directory and the local issue branch.
+	if err := CleanupIssueWorktree(ctx, paths[0], "issue/rak-11"); err != nil {
+		t.Fatalf("expected CleanupIssueWorktree to succeed, got %v", err)
+	}
+	if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree directory %q to be removed", paths[0])
+	}
+	if _, err := runGit(ctx, repo, "show-ref", "--verify", "--quiet", "refs/heads/issue/rak-11"); err == nil {
+		t.Fatalf("expected branch issue/rak-11 to be deleted")
+	}
+
+	// Subdirectory path inside worktree cleans up the entire worktree root too.
+	if err := CleanupIssueWorktree(ctx, subWt, "issue/rak-20"); err != nil {
+		t.Fatalf("expected subdir CleanupIssueWorktree to succeed, got %v", err)
+	}
+	if _, err := os.Stat(subWt); !os.IsNotExist(err) {
+		t.Fatalf("expected subdir worktree %q to be removed", subWt)
+	}
+
+	// ParseCloudFrame accepts valid worktree_cleanup and rejects empty ones.
+	if f, ok := ParseCloudFrame([]byte(`{"type":"worktree_cleanup","path":"/tmp/.rakazo-worktrees/r/rak-1","branch":"issue/rak-1","ticketRef":"RAK-1"}`)); !ok || f.Branch != "issue/rak-1" {
+		t.Fatalf("expected valid worktree_cleanup frame, got %+v ok=%v", f, ok)
+	}
+	if _, ok := ParseCloudFrame([]byte(`{"type":"worktree_cleanup"}`)); ok {
+		t.Fatalf("expected empty worktree_cleanup frame to be rejected")
+	}
 }

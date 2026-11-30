@@ -361,6 +361,29 @@ export async function sleepDaemonMachine(machineId: string): Promise<void> {
   void refreshDaemonMachinesCache(true);
 }
 
+export async function recreateDaemonMachine(
+  machineId: string,
+): Promise<{ ok: boolean; online: boolean; image?: string }> {
+  const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/recreate`, {
+    method: "POST",
+    credentials: "include",
+    signal: AbortSignal.timeout(55_000),
+  });
+  const body = await readBoundedJsonResponse<{
+    ok?: boolean;
+    online?: boolean;
+    image?: string;
+    error?: string;
+  }>(response, 16 * 1024).catch(
+    () => ({}) as { ok?: boolean; online?: boolean; image?: string; error?: string },
+  );
+  if (!response.ok) {
+    throw new Error(body.error || "升级重建云沙箱失败");
+  }
+  void refreshDaemonMachinesCache(true);
+  return { ok: Boolean(body.ok), online: Boolean(body.online), image: body.image };
+}
+
 export async function pinDaemonMachine(
   botId: string,
   machineId: string,

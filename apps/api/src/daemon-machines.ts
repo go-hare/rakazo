@@ -6,6 +6,7 @@ import type { ArtifactStore, JobPublisher, SecretStore } from "@rakazo/adapter-k
 import type { TicketChangeNotifier } from "@rakazo/adapters";
 import {
   BUILTIN_AGENT_SKILLS,
+  clearTicketWorktreeMetadata,
   createMachines,
   handleTicketRunCompleted,
   isSupportedDaemonAgent,
@@ -143,6 +144,12 @@ export function startDaemonMachines(
               ticketId: run.ticketId,
               branch: frame.branch,
               worktreePath: typeof frame.path === "string" ? frame.path : undefined,
+              machineId,
+              changedFiles:
+                typeof frame.changedFiles === "number" && Number.isFinite(frame.changedFiles)
+                  ? frame.changedFiles
+                  : undefined,
+              summary: typeof frame.summary === "string" ? frame.summary : undefined,
             },
           );
         }
@@ -304,12 +311,61 @@ export function cancelDaemonTurn(run: DaemonRunStop) {
     .catch((error) => getLogger().error("cancel daemon turn", error));
 }
 
+export async function pushTicketWorktreeCleanup(
+  prisma: PrismaClient,
+  ticket: {
+    id: string;
+    spaceId: string;
+    number?: number;
+    board?: { ticketPrefix: string } | null;
+    customProperties?: unknown;
+  },
+  machines: ReturnType<typeof startDaemonMachines> | null = boundMachines,
+): Promise<boolean> {
+  if (!machines) return false;
+  const props =
+    ticket.customProperties &&
+    typeof ticket.customProperties === "object" &&
+    !Array.isArray(ticket.customProperties)
+      ? (ticket.customProperties as Record<string, unknown>)
+      : {};
+  const branch = typeof props._worktreeBranch === "string" ? props._worktreeBranch.trim() : "";
+  const path = typeof props._worktreePath === "string" ? props._worktreePath.trim() : "";
+  if (!branch && !path) return false;
+
+  let machineId =
+    typeof props._worktreeMachineId === "string" ? props._worktreeMachineId.trim() : "";
+  if (!machineId && typeof prisma.run?.findFirst === "function") {
+    const lastRun = await prisma.run
+      .findFirst({
+        where: { spaceId: ticket.spaceId, ticketId: ticket.id, deviceId: { not: null } },
+        orderBy: { createdAt: "desc" },
+        select: { deviceId: true },
+      })
+      .catch(() => null);
+    machineId = lastRun?.deviceId ?? "";
+  }
+  if (!machineId) return false;
+
+  const ticketRef =
+    ticket.board?.ticketPrefix && typeof ticket.number === "number"
+      ? `${ticket.board.ticketPrefix}-${ticket.number}`
+      : undefined;
+  return machines.push(machineId, {
+    type: "worktree_cleanup",
+    ...(path ? { path } : {}),
+    ...(branch ? { branch } : {}),
+    ...(ticketRef ? { ticketRef } : {}),
+  });
+}
+
 export function mountDaemonMachines(
   app: Hono,
   machines: ReturnType<typeof startDaemonMachines>,
   session: (request: Request) => Promise<{ userId: string; sessionId?: string } | null>,
   prisma: PrismaClient,
   cloudSandboxes?: CloudSandboxManager,
+  boardEvents?: BoardEvents,
 ) {
   app.get("/daemon/login", (c) => {
     const callback = c.req.query("callback") ?? "";
@@ -467,6 +523,72 @@ export function mountDaemonMachines(
       cloudSandboxes.sleepCloudSandbox(machineId),
     );
     return c.json({ ok: true });
+  });
+  app.post("/api/machines/:machineId/recreate", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    if (!cloudSandboxes) return c.json({ error: "云沙箱未启用" }, 501);
+    const machineId = c.req.param("machineId");
+    const machine = await runAsSystem("verify cloud machine ownership for recreate", () =>
+      machines.store.getMachine(machineId),
+    );
+    if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
+      return c.json({ error: "Cloud machine not found" }, 404);
+    }
+    const busy = await runAsSystem("check active turns before recreating cloud sandbox", () =>
+      machines.store.hasActiveTurns(machineId),
+    );
+    if (busy) {
+      return c.json({ error: "当前云沙箱有正在执行的任务，请等待完成或停止后再重建。" }, 409);
+    }
+    try {
+      const result = await runAsSystem("recreate cloud sandbox machine", () =>
+        cloudSandboxes.recreateCloudSandbox(machineId),
+      );
+      return c.json(result);
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : "重建云沙箱失败" },
+        500,
+      );
+    }
+  });
+  app.post("/api/tickets/:ticketId/worktree/cleanup", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    const ticketId = c.req.param("ticketId");
+    const ticket = await runAsSystem("resolve ticket for worktree cleanup", () =>
+      prisma.ticket.findFirst({
+        where: {
+          id: ticketId,
+          space: { memberships: { some: { userId: user.userId } } },
+        },
+        select: {
+          id: true,
+          spaceId: true,
+          number: true,
+          customProperties: true,
+          board: { select: { ticketPrefix: true } },
+        },
+      }),
+    );
+    if (!ticket) return c.json({ error: "Ticket not found" }, 404);
+    const activeRun = await runAsSystem("check active ticket runs before worktree cleanup", () =>
+      prisma.run.findFirst({
+        where: { spaceId: ticket.spaceId, ticketId: ticket.id, status: { in: ["queued", "running"] } },
+        select: { id: true },
+      }),
+    );
+    if (activeRun) {
+      return c.json({ error: "工单正在执行中，请先停止执行后再清理 Worktree。" }, 409);
+    }
+    const dispatched = await runAsSystem("dispatch ticket worktree cleanup to daemon", () =>
+      pushTicketWorktreeCleanup(prisma, ticket, machines),
+    );
+    await runAsTenant({ spaceId: ticket.spaceId, userId: user.userId }, () =>
+      clearTicketWorktreeMetadata({ prisma, boardEvents }, { spaceId: ticket.spaceId, ticketId: ticket.id }),
+    );
+    return c.json({ ok: true, dispatched });
   });
   app.delete("/api/machines/:machineId", async (c) => {
     const user = await session(c.req.raw);

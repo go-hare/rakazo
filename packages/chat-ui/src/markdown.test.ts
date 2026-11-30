@@ -6,6 +6,7 @@ import {
   inlineMarkdownImageSrc,
   linkFaviconOrigin,
   linkifyExplicitUrls,
+  linkifyTicketRefs,
   markdownLinkDisplayParts,
   markdownLinkNeedsPrompt,
   markdownLinkRequiresConfirmation,
@@ -486,5 +487,22 @@ describe("withMentions", () => {
       { kind: "progress", text: "Planner tool", activity: true },
       { kind: "text", text: `${link} is ready.` },
     ]);
+  });
+});
+
+describe("linkifyTicketRefs", () => {
+  it("links bare ticket references outside code blocks and existing markdown links", () => {
+    expect(linkifyTicketRefs("接手 RAK-9，参考 RAK-12。")).toBe(
+      "接手 [RAK-9](/app/board/RAK-9)，参考 [RAK-12](/app/board/RAK-12)。",
+    );
+    expect(linkifyTicketRefs("See `RAK-9` and [RAK-9 detail](/app/board/RAK-9).")).toBe(
+      "See `RAK-9` and [RAK-9 detail](/app/board/RAK-9).",
+    );
+    expect(linkifyTicketRefs("```\nRAK-9\n```\nDone RAK-10")).toBe(
+      "```\nRAK-9\n```\nDone [RAK-10](/app/board/RAK-10)",
+    );
+    expect(linkifyTicketRefs("Do not link /app/board/RAK-9 or MYRAK-9 or RAK-0.")).toBe(
+      "Do not link /app/board/RAK-9 or MYRAK-9 or RAK-0.",
+    );
   });
 });

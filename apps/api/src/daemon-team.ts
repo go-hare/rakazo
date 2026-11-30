@@ -314,6 +314,7 @@ async function runTicketTool(
       customProperties,
       parentTicketId,
       ownerBotId: args.ownerBotId === null ? null : stringOf(args.ownerBotId),
+      sourceThreadId: run.threadId,
     });
     if ("error" in result) throw new Error(result.error);
     return JSON.stringify(result);

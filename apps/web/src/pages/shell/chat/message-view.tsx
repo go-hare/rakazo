@@ -1,6 +1,11 @@
 import { plural } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { ChatMarkdown, LinkifiedText, withBlockMentions } from "@rakazo/chat-ui/web";
+import {
+  ChatMarkdown,
+  LinkifiedText,
+  linkifyTicketRefs,
+  withBlockMentions,
+} from "@rakazo/chat-ui/web";
 import type {
   BotAvatarSet,
   ComputerReleaseReason,
@@ -331,7 +336,7 @@ export const MessageView = memo(function MessageView({
                         renderMention={renderMention}
                         onOpenPage={openPage}
                       >
-                        {block.text}
+                        {block.kind === "progress" ? block.text : linkifyTicketRefs(block.text)}
                       </ChatMarkdown>
                     </div>
                   );
@@ -680,7 +685,7 @@ export const MessageView = memo(function MessageView({
                 >
                   <div data-quote-message-id={quoteMessageId}>
                     <ChatMarkdown renderMention={renderMention} onOpenPage={openPage}>
-                      {block.text}
+                      {linkifyTicketRefs(block.text)}
                     </ChatMarkdown>
                   </div>
                 </div>

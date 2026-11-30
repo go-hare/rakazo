@@ -216,6 +216,26 @@ const InsideLinkContext = createContext<EnclosingLink>(false);
 
 const ConfirmLinkContext = createContext<(url: string) => void>(() => undefined);
 
+/** Optional app-level SPA navigator for internal `/app/...` markdown links. */
+export const InternalNavigateContext = createContext<((path: string) => void) | undefined>(
+  undefined,
+);
+
+function internalAppPath(href: string): string | undefined {
+  if (href.startsWith("/app/") || href === "/app") return href;
+  const origin = pageOrigin();
+  if (!origin) return undefined;
+  try {
+    const parsed = new URL(href, origin);
+    if (parsed.origin === origin && (parsed.pathname === "/app" || parsed.pathname.startsWith("/app/"))) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function pageOrigin() {
   if (typeof window === "undefined") return null;
   const origin = window.location.origin;
@@ -564,7 +584,13 @@ function MarkdownAnchor({
   ...props
 }: React.ComponentPropsWithoutRef<"a"> & { node?: MarkdownHast }) {
   const loadRemote = useContext(RemoteImagesContext);
-  const { renderMention, onOpenPage: openPage } = useContext(InlineChipsContext);
+  const {
+    renderMention,
+    onOpenPage: openPage,
+    onNavigateInternal: propNavigateInternal,
+  } = useContext(InlineChipsContext);
+  const ctxNavigateInternal = useContext(InternalNavigateContext);
+  const navigateInternal = propNavigateInternal ?? ctxNavigateInternal;
   const href = typeof props.href === "string" ? props.href : "";
   const pageId = markdownPageId(href);
   if (pageId) {
@@ -581,6 +607,35 @@ function MarkdownAnchor({
     // An added name isn't in the message text, so a selection must not carry it into a quote.
     if (chip && markdownMentionAdded(href)) return <span className="select-none">{chip}</span>;
     return chip ?? <span>{props.children}</span>;
+  }
+  const internalPath = href ? internalAppPath(href) : undefined;
+  if (internalPath) {
+    return (
+      <InsideLinkContext.Provider value="open">
+        <a
+          {...props}
+          href={internalPath}
+          onClick={(event) => {
+            if (
+              event.defaultPrevented ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            ) {
+              return;
+            }
+            if (navigateInternal) {
+              event.preventDefault();
+              navigateInternal(internalPath);
+            }
+          }}
+        >
+          {props.children}
+        </a>
+      </InsideLinkContext.Provider>
+    );
   }
   const image = href ? soleRemoteImage(node) : undefined;
   if (image && !remoteImageRenders(image.href, loadRemote, false)) {
@@ -626,9 +681,9 @@ function PageChip({
 }
 
 /** What a chip in the text does: a mention's rendering, and opening a linked page. */
-const InlineChipsContext = createContext<Pick<ChatMarkdownProps, "renderMention" | "onOpenPage">>(
-  {},
-);
+const InlineChipsContext = createContext<
+  Pick<ChatMarkdownProps, "renderMention" | "onOpenPage" | "onNavigateInternal">
+>({});
 
 /** The page icon (see `PAGE_ICON`), sized by its container. */
 export function PageIcon({ className }: { className?: string }) {
@@ -861,6 +916,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   streaming = false,
   renderMention,
   onOpenPage,
+  onNavigateInternal,
 }: ChatMarkdownProps) {
   const { request, dialog } = useExternalLinkConfirm();
   // A streamed reply stays split once it finishes, so its blocks are not drawn again.
@@ -873,7 +929,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     return previousSplit.current.blocks;
   }, [children, split]);
 
-  const inlineChips = useMemo(() => ({ renderMention, onOpenPage }), [renderMention, onOpenPage]);
+  const inlineChips = useMemo(
+    () => ({ renderMention, onOpenPage, onNavigateInternal }),
+    [renderMention, onOpenPage, onNavigateInternal],
+  );
   return (
     <ConfirmLinkContext.Provider value={request}>
       <InlineChipsContext.Provider value={inlineChips}>
@@ -909,6 +968,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 export type { ChatMarkdownProps, LinkFavicons } from "./markdown";
 export {
   LinkFaviconsContext,
+  linkifyTicketRefs,
   RemoteImagesContext,
   useLinkFavicon,
   withBlockMentions,

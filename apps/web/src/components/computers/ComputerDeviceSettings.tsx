@@ -20,6 +20,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Terminal,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -35,6 +36,7 @@ import {
   listCloudSandboxProviders,
   listDaemonMachines,
   probeDaemonMachine,
+  recreateDaemonMachine,
   refreshDaemonMachinesCache,
   revokeDaemonMachine,
   sleepDaemonMachine,
@@ -202,6 +204,19 @@ export function ComputerDeviceSettings({
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "唤醒云沙箱失败");
+    } finally {
+      setBusyMachineId(null);
+    }
+  }
+
+  async function recreateCloud(machineId: string) {
+    setBusyMachineId(machineId);
+    setError(null);
+    try {
+      await recreateDaemonMachine(machineId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "升级重建云沙箱失败");
     } finally {
       setBusyMachineId(null);
     }
@@ -384,6 +399,22 @@ export function ComputerDeviceSettings({
                     >
                       <FileText className="mr-1 size-3.5" />
                       日志
+                    </Button>
+                  ) : null}
+                  {isCloud ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isBusy}
+                      data-testid={`recreate-${machine.id}`}
+                      title="使用最新镜像无损重建容器，保留 /workspace 数据卷"
+                      onClick={() => void recreateCloud(machine.id)}
+                    >
+                      <RotateCcw
+                        className={`mr-1 size-3.5 ${busyMachineId === machine.id ? "animate-spin" : ""}`}
+                      />
+                      {busyMachineId === machine.id ? "重建中..." : "升级重建"}
                     </Button>
                   ) : null}
                   {isCloud && machine.online ? (
