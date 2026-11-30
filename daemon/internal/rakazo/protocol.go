@@ -18,6 +18,13 @@ type TurnImage struct {
 	Data string `json:"data"`
 }
 
+type TurnSkill struct {
+	Name        string            `json:"name"`
+	Description string            `json:"description,omitempty"`
+	Content     string            `json:"content"`
+	Files       map[string]string `json:"files,omitempty"`
+}
+
 // CloudFrame is the union envelope received from Rakazo API over /api/machines/connect.
 type CloudFrame struct {
 	Type            string                     `json:"type"`
@@ -35,6 +42,7 @@ type CloudFrame struct {
 	System          string                     `json:"system,omitempty"`
 	Volatile        string                     `json:"volatile,omitempty"`
 	Images          []TurnImage                `json:"images,omitempty"`
+	Skills          []TurnSkill                `json:"skills,omitempty"`
 	Tools           []string                   `json:"tools,omitempty"`
 	DisallowedTools []string                   `json:"disallowedTools,omitempty"`
 	Settings        map[string]any             `json:"settings,omitempty"`

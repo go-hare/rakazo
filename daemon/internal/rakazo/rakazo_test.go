@@ -735,3 +735,47 @@ func TestLogoutRevokesTokenAndRemovesConfig(t *testing.T) {
 		t.Fatalf("expected config removed after logout, got cfg=%+v err=%v", cfg, err)
 	}
 }
+
+func TestStageTurnSkillsIsolationAndCleanup(t *testing.T) {
+	sessionDir := t.TempDir()
+	skillsDir, staged, err := stageTurnSkills(sessionDir, []TurnSkill{
+		{
+			Name:        "Code Review",
+			Description: "Strict PR review checklist",
+			Content:     "# Code Review\nCheck edge cases.",
+			Files: map[string]string{
+				"refs/checklist.md": "- verify tests",
+				"../escape.txt":     "must be ignored",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("stageTurnSkills: %v", err)
+	}
+	if len(staged) != 1 || skillsDir != filepath.Join(sessionDir, "skills") {
+		t.Fatalf("unexpected staged skills: %+v dir=%q", staged, skillsDir)
+	}
+	raw, err := os.ReadFile(staged[0].SkillPath)
+	if err != nil || !strings.Contains(string(raw), "Check edge cases.") {
+		t.Fatalf("expected SKILL.md content, got %q err=%v", string(raw), err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(staged[0].SkillPath), "refs", "checklist.md")); err != nil {
+		t.Fatalf("expected nested skill ref file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(skillsDir, "escape.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected traversal path ignored, err=%v", err)
+	}
+	sys := composeSystemWithSkills("You are Coder.", staged)
+	if !strings.Contains(sys, "Mounted Skills") || !strings.Contains(sys, staged[0].SkillPath) {
+		t.Fatalf("expected mounted skills index in system prompt, got %q", sys)
+	}
+
+	// Unmounting all skills clears the skills directory cleanly on the next turn.
+	_, staged2, err := stageTurnSkills(sessionDir, nil)
+	if err != nil || len(staged2) != 0 {
+		t.Fatalf("expected empty skills on unmount, got %+v err=%v", staged2, err)
+	}
+	if _, err := os.Stat(skillsDir); !os.IsNotExist(err) {
+		t.Fatalf("expected skills dir removed when unmounted, err=%v", err)
+	}
+}

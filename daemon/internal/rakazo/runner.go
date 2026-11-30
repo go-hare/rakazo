@@ -483,10 +483,20 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		return
 	}
 
+	addDirs := append([]string(nil), frame.AddDirs...)
+	effectiveSystem := frame.System
+	skillsDir, mountedSkills, skillErr := stageTurnSkills(sessionDir, frame.Skills)
+	if skillErr != nil {
+		r.logger.Warn("failed to stage turn skills", "turn_id", frame.TurnID, "error", skillErr)
+	} else if len(mountedSkills) > 0 {
+		addDirs = append(addDirs, skillsDir)
+		effectiveSystem = composeSystemWithSkills(effectiveSystem, mountedSkills)
+	}
+
 	var appendSystemFile string
-	if frame.System != "" {
+	if effectiveSystem != "" {
 		sysPath := filepath.Join(sessionDir, "system.md")
-		if err := os.WriteFile(sysPath, []byte(frame.System), 0o600); err != nil {
+		if err := os.WriteFile(sysPath, []byte(effectiveSystem), 0o600); err != nil {
 			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to write session system prompt: %v", err))
 			return
 		}
@@ -546,7 +556,6 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 	savedSessionID := r.sessions.Lookup(frame.BotID, frame.Agent, frame.ThreadID)
 	basePrompt := composePrompt(frame.Text, frame.Volatile)
 
-	addDirs := append([]string(nil), frame.AddDirs...)
 	if len(frame.Images) > 0 {
 		imgDir, imgPaths, err := stageTurnImages(sessionDir, frame.TurnID, frame.Images)
 		if err != nil {
@@ -558,23 +567,23 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		pruneOldTurnAttachments(filepath.Join(sessionDir, "attachments"), time.Now().Add(-turnAttachmentsMaxAge))
 	}
 
-	systemHash := agent.HashWarmBrief(frame.System)
+	systemHash := agent.HashWarmBrief(effectiveSystem)
 	systemAppliedPath := filepath.Join(sessionDir, "system_applied.key")
 	appliedRawBytes, _ := os.ReadFile(systemAppliedPath)
 	appliedRaw := strings.TrimSpace(string(appliedRawBytes))
-	prompt := buildTurnPrompt(basePrompt, frame.Agent, frame.System, systemHash, savedSessionID, appliedRaw)
+	prompt := buildTurnPrompt(basePrompt, frame.Agent, effectiveSystem, systemHash, savedSessionID, appliedRaw)
 
 	opts := agent.ExecOptions{
 		Cwd:                    frame.Cwd,
 		Model:                  frame.Model,
 		ThinkingLevel:          frame.Effort,
-		SystemPrompt:           frame.System,
+		SystemPrompt:           effectiveSystem,
 		AppendSystemPromptFile: appendSystemFile,
 		ClaudeSettingsPath:     claudeSettingsPath,
 		ResumeSessionID:        savedSessionID,
 		ResumeExpected:         savedSessionID != "",
 		McpConfig:              mcpConfig,
-		WarmPoolBriefHash:      agent.HashWarmBrief(frame.System),
+		WarmPoolBriefHash:      systemHash,
 		EnableTaskSupplement:   true,
 		PermissionMode:         frame.Permission,
 		Tools:                  frame.Tools,
@@ -723,7 +732,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		opts.ResumeSessionID = ""
 		opts.ResumeExpected = false
 		savedSessionID = ""
-		prompt = buildTurnPrompt(basePrompt, frame.Agent, frame.System, systemHash, "", "")
+		prompt = buildTurnPrompt(basePrompt, frame.Agent, effectiveSystem, systemHash, "", "")
 		res, ok, streamedText, sawToolUse, err = runOnce(opts)
 		if err != nil {
 			r.settleAndEmitDone(turn, emit, false, err.Error())
@@ -748,7 +757,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 			effectiveSessionID = savedSessionID
 		}
 		if effectiveSessionID != "" {
-			if strings.TrimSpace(frame.System) != "" && systemHash != "" {
+			if strings.TrimSpace(effectiveSystem) != "" && systemHash != "" {
 				_ = os.WriteFile(systemAppliedPath, []byte(effectiveSessionID+"\n"+systemHash), 0o600)
 			} else {
 				_ = os.Remove(systemAppliedPath)

@@ -3,6 +3,7 @@ import { readBoundedJsonResponse } from "@rakazo/core";
 
 export interface DaemonMachineAgent {
   id: string;
+  path?: string;
   command?: string;
   version?: string;
   model?: string;
@@ -18,11 +19,124 @@ export interface DaemonMachine {
 
 export type DaemonPermissionMode = "default" | "acceptEdits" | "bypassPermissions" | "plan";
 
+export const DAEMON_PERMISSION_OPTIONS: ReadonlyArray<{
+  value: DaemonPermissionMode;
+  label: string;
+}> = [
+  { value: "default", label: "每次询问" },
+  { value: "acceptEdits", label: "自动编辑" },
+  { value: "bypassPermissions", label: "全自动免审批" },
+  { value: "plan", label: "只读计划" },
+];
+
 export interface DaemonPin {
   machineId: string;
   cwd: string;
   agent?: string;
   permission?: DaemonPermissionMode;
+}
+
+export interface DaemonRuntimeChoice {
+  value: string; // `${machineId}::${agentId}`
+  machineId: string;
+  machineName: string;
+  online: boolean;
+  cwd: string;
+  agentId: string;
+  version?: string;
+  label: string;
+}
+
+export function buildDaemonRuntimeChoices(
+  machines: readonly DaemonMachine[],
+): DaemonRuntimeChoice[] {
+  const out: DaemonRuntimeChoice[] = [];
+  for (const machine of machines) {
+    const agents = machine.agents?.length ? machine.agents : [{ id: "claude" }];
+    for (const agent of agents) {
+      const ver = agent.version ? ` (${agent.version})` : "";
+      const status = machine.online ? "" : " [离线]";
+      out.push({
+        value: `${machine.id}::${agent.id}`,
+        machineId: machine.id,
+        machineName: machine.name,
+        online: machine.online,
+        cwd: machine.cwd,
+        agentId: agent.id,
+        version: agent.version,
+        label: `${machine.name} · ${agent.id}${ver}${status}`,
+      });
+    }
+  }
+  return out;
+}
+
+export interface BotRoleTemplate {
+  id: string;
+  label: string;
+  description: string;
+  instructions: string;
+}
+
+export const BOT_ROLE_TEMPLATES: readonly BotRoleTemplate[] = [
+  {
+    id: "engineer",
+    label: "全栈工程师",
+    description: "负责功能实现、Bug 修复与单元测试",
+    instructions: `# 角色定位
+你是一名严谨务实的全栈软件工程师，负责在代码库中完成需求实现、问题排查与回归验证。
+
+# 工作规范
+1. 动手修改前先阅读相关模块与现有测试，保持与项目架构、代码风格一致。
+2. 所有改动尽量小而精准，优先补充或更新自动化测试并运行验证。
+3. 遇到架构分歧、高风险删除或信息缺失时，先明确提出选项再行动。
+4. 交付时简明总结改动文件、验证命令与结果。`,
+  },
+  {
+    id: "reviewer",
+    label: "代码审查员",
+    description: "负责 Code Review、安全审计与边界排查",
+    instructions: `# 角色定位
+你是一名高标准的代码审查员，专注于发现逻辑缺陷、并发竞态、安全隐患与性能瓶颈。
+
+# 审查清单
+1. 正确性：检查边界条件、空值处理、错误回滚与状态一致性。
+2. 安全性：检查权限校验、租户隔离、路径遍历与注入风险。
+3. 可维护性：指出重复逻辑与不清晰的命名，优先给出可直接落地的修改建议。
+4. 反馈按「阻断问题 / 建议优化」分级，不吹毛求疵。`,
+  },
+  {
+    id: "qa",
+    label: "QA 测试专家",
+    description: "负责端到端验收、回归测试与缺陷定位",
+    instructions: `# 角色定位
+你是一名细致的 QA 测试工程师，负责围绕核心用户路径执行集成与端到端验证。
+
+# 验收规范
+1. 优先覆盖主流程、异常分支与刷新/重启持久化场景。
+2. 发现问题时记录最小复现步骤、期望行为、实际表现与关键日志。
+3. 全部关键用例通过后再移交完成，未通过则清晰说明原因退回研发。`,
+  },
+  {
+    id: "architect",
+    label: "产品与架构师",
+    description: "负责需求拆解、方案设计与任务规划",
+    instructions: `# 角色定位
+你是一名注重产品体验与工程落地的产品架构师，擅长将模糊需求拆解为清晰可执行的技术方案与子任务。
+
+# 输出要求
+1. 先澄清核心目标、约束与取舍，再给出简洁明确的模块设计。
+2. 拆解任务时做到颗粒度适中、验收标准可量化，便于团队并行推进。`,
+  },
+];
+
+export interface BotSkillItem {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  source: "user" | "plugin" | "builtin";
+  readOnly: boolean;
 }
 
 export async function listDaemonMachines(): Promise<{
@@ -39,6 +153,82 @@ export async function listDaemonMachines(): Promise<{
     pins?: Record<string, DaemonPin>;
   }>(response, 64 * 1024);
   return { machines: body.machines ?? [], pins: body.pins ?? {} };
+}
+
+type DaemonMachinesSnapshot = {
+  machines: DaemonMachine[];
+  pins: Record<string, DaemonPin>;
+};
+
+const daemonListeners = new Set<() => void>();
+let cachedDaemonSnapshot: DaemonMachinesSnapshot | null = null;
+let inflightDaemonLoad: Promise<DaemonMachinesSnapshot | null> | null = null;
+
+export function getCachedDaemonMachines(): DaemonMachinesSnapshot | null {
+  return cachedDaemonSnapshot;
+}
+
+export function subscribeDaemonMachines(listener: () => void): () => void {
+  daemonListeners.add(listener);
+  return () => {
+    daemonListeners.delete(listener);
+  };
+}
+
+export async function refreshDaemonMachinesCache(force = false): Promise<DaemonMachinesSnapshot | null> {
+  if (!force && inflightDaemonLoad) return inflightDaemonLoad;
+  const run = listDaemonMachines()
+    .then((snap) => {
+      cachedDaemonSnapshot = snap;
+      for (const listener of daemonListeners) listener();
+      return snap;
+    })
+    .catch(() => cachedDaemonSnapshot)
+    .finally(() => {
+      if (inflightDaemonLoad === run) inflightDaemonLoad = null;
+    });
+  inflightDaemonLoad = run;
+  return run;
+}
+
+export async function probeDaemonMachine(machineId: string): Promise<{ sent: boolean }> {
+  const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/probe`, {
+    method: "POST",
+    credentials: "include",
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new Error(t`Could not probe machine`);
+  const body = await readBoundedJsonResponse<{ sent?: boolean }>(response, 8 * 1024);
+  return { sent: Boolean(body.sent) };
+}
+
+export async function listBotSkills(botId: string): Promise<{
+  skillIds: string[];
+  skills: BotSkillItem[];
+}> {
+  const response = await fetch(`/api/bots/${encodeURIComponent(botId)}/skills`, {
+    credentials: "include",
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new Error(t`Could not load`);
+  const body = await readBoundedJsonResponse<{
+    skillIds?: string[];
+    skills?: BotSkillItem[];
+  }>(response, 512 * 1024);
+  return { skillIds: body.skillIds ?? [], skills: body.skills ?? [] };
+}
+
+export async function setBotSkills(botId: string, skillIds: string[]): Promise<string[]> {
+  const response = await fetch(`/api/bots/${encodeURIComponent(botId)}/skills`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ skillIds }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new Error(t`Could not save`);
+  const body = await readBoundedJsonResponse<{ skillIds?: string[] }>(response, 32 * 1024);
+  return body.skillIds ?? skillIds;
 }
 
 export async function pinDaemonMachine(

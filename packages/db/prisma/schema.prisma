@@ -1138,6 +1138,7 @@ model Bot {
   runs              Run[]
   steeringMessages  SteeringMessage[]
   mcpServers        BotMcpServer[]
+  botSkills         BotSkill[]
   vaultCredentials  VaultCredentialBot[]
   agentImports      AgentImport[]
   groupMembers      ChatGroupMember[]
@@ -1946,6 +1947,21 @@ model AgentSkill {
   @@index([installId])
   // Case-insensitive unique index agent_skills_spaceId_userId_name_lower_key is created in SQL.
   @@map("agent_skills")
+}
+
+model BotSkill {
+  botId     String
+  bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
+  /// Either an AgentSkill.id or a built-in skill identifier (`builtin:<name>`).
+  skillId   String
+  spaceId   String
+  userId    String
+  createdAt DateTime @default(now())
+
+  @@id([botId, skillId])
+  @@index([spaceId, userId])
+  @@index([skillId])
+  @@map("bot_skills")
 }
 
 model Connection {

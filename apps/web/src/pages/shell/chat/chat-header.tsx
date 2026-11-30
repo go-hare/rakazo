@@ -10,6 +10,7 @@ import { IconTooltip } from "../../../components/IconTooltip";
 import { InviteDialog } from "../../../components/spaces/InviteDialog";
 import { WindowChrome } from "../../../components/WindowChrome";
 import { desktopBridge, windowChromeKind } from "../../../lib/platform/desktop";
+import { BotHeaderRuntimePill } from "../bots/bot-runtime-and-skills";
 
 const MeetingsDialog = lazy(() => import("../meetings/meetings-dialog"));
 
@@ -66,35 +67,40 @@ export function ChatHeader({
       </div>
       {/* With no bot or group the chip has nothing to open, so it is left out. */}
       {inGroup || active ? (
-        <Button
-          variant="floating"
-          data-testid="bot-settings-trigger"
-          aria-expanded={panelOpen}
-          onClick={onTogglePanel}
-          className="app-no-drag h-auto min-w-0 gap-2 py-1 ps-1 pe-3.5"
-        >
-          {inGroup ? (
-            <GroupAvatar
-              members={activeSnapshot?.members ?? activeGroup?.members ?? []}
-              size={26}
-            />
-          ) : active ? (
-            <BotAvatar
-              avatarSet={active.avatarSet}
-              color={active.color}
-              identity={active.id}
-              size={26}
-              status={active.status}
-            />
-          ) : null}
-          <span className="min-w-0">
-            <span className="block truncate text-body-lg font-medium text-foreground" dir="auto">
-              {inGroup
-                ? (activeGroup?.name ?? activeSnapshot?.groupName ?? t`Group`)
-                : active?.name}
+        <div className="flex min-w-0 items-center justify-center gap-1.5">
+          <Button
+            variant="floating"
+            data-testid="bot-settings-trigger"
+            aria-expanded={panelOpen}
+            onClick={onTogglePanel}
+            className="app-no-drag h-auto min-w-0 gap-2 py-1 ps-1 pe-3.5"
+          >
+            {inGroup ? (
+              <GroupAvatar
+                members={activeSnapshot?.members ?? activeGroup?.members ?? []}
+                size={26}
+              />
+            ) : active ? (
+              <BotAvatar
+                avatarSet={active.avatarSet}
+                color={active.color}
+                identity={active.id}
+                size={26}
+                status={active.status}
+              />
+            ) : null}
+            <span className="min-w-0">
+              <span className="block truncate text-body-lg font-medium text-foreground" dir="auto">
+                {inGroup
+                  ? (activeGroup?.name ?? activeSnapshot?.groupName ?? t`Group`)
+                  : active?.name}
+              </span>
             </span>
-          </span>
-        </Button>
+          </Button>
+          {!inGroup && active ? (
+            <BotHeaderRuntimePill botId={active.id} onClick={onTogglePanel} />
+          ) : null}
+        </div>
       ) : (
         <div />
       )}

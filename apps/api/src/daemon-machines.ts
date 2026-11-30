@@ -4,12 +4,18 @@ import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { ArtifactStore, JobPublisher, SecretStore } from "@rakazo/adapter-kit";
 import type { TicketChangeNotifier } from "@rakazo/adapters";
-import { createMachines, isSupportedDaemonAgent, RunJobPublisher } from "@rakazo/adapters";
+import {
+  BUILTIN_AGENT_SKILLS,
+  createMachines,
+  isSupportedDaemonAgent,
+  RunJobPublisher,
+} from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { BoardEvents, FinalizeRunInput, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   createLiveDaemonAsk,
   finalizeRun,
+  personalOrOrganizationItemIn,
   recordUsage,
   runAsSystem,
   runAsTenant,
@@ -301,6 +307,133 @@ export function mountDaemonMachines(
     }
     return c.json({ ok: true });
   });
+  app.post("/api/machines/:machineId/probe", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    const machineId = c.req.param("machineId");
+    const owned = await runAsSystem("verify machine ownership for probe", () =>
+      machines.list(user.userId),
+    );
+    const target = owned.find((m) => m.id === machineId);
+    if (!target) return c.json({ error: "Machine not found" }, 404);
+    const sent = machines.push(machineId, { type: "probe" });
+    return c.json({ ok: true, sent });
+  });
+  app.get("/api/bots/:botId/skills", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    const bot = await runAsSystem("resolve bot for skills list", () =>
+      prisma.bot.findFirst({
+        where: {
+          id: c.req.param("botId"),
+          space: { memberships: { some: { userId: user.userId } } },
+        },
+        select: { id: true, spaceId: true },
+      }),
+    );
+    if (!bot) return c.json({ error: "没有这个 bot" }, 404);
+    const [bindings, dbSkills] = await runAsTenant(
+      { spaceId: bot.spaceId, userId: user.userId },
+      () =>
+        Promise.all([
+          prisma.botSkill.findMany({
+            where: { botId: bot.id, spaceId: bot.spaceId },
+            orderBy: [{ createdAt: "asc" }],
+            select: { skillId: true },
+          }),
+          prisma.agentSkill.findMany({
+            where: personalOrOrganizationItemIn({ spaceId: bot.spaceId, userId: user.userId }),
+            orderBy: [{ updatedAt: "desc" }],
+            select: {
+              id: true,
+              name: true,
+              description: true,
+              content: true,
+              source: true,
+            },
+          }),
+        ]),
+    );
+    const dbNames = new Set(dbSkills.map((s) => s.name.trim().toLowerCase()));
+    const builtinSkills = BUILTIN_AGENT_SKILLS.filter(
+      (s) => !dbNames.has(s.name.trim().toLowerCase()),
+    ).map((s) => ({
+      id: `builtin:${s.name}`,
+      name: s.name,
+      description: s.description,
+      content: s.content,
+      source: "builtin" as const,
+      readOnly: true,
+    }));
+    const catalog = [
+      ...dbSkills.map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        content: s.content,
+        source: s.source === "plugin" || s.source === "builtin" ? s.source : ("user" as const),
+        readOnly: s.source !== "user",
+      })),
+      ...builtinSkills,
+    ];
+    const validIds = new Set(catalog.map((s) => s.id));
+    const skillIds = bindings.map((b) => b.skillId).filter((id) => validIds.has(id));
+    return c.json({ skillIds, skills: catalog });
+  });
+  app.put("/api/bots/:botId/skills", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    const bot = await runAsSystem("resolve bot for skills update", () =>
+      prisma.bot.findFirst({
+        where: {
+          id: c.req.param("botId"),
+          space: { memberships: { some: { userId: user.userId } } },
+        },
+        select: { id: true, spaceId: true },
+      }),
+    );
+    if (!bot) return c.json({ error: "没有这个 bot" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { skillIds?: unknown } | null;
+    if (!Array.isArray(body?.skillIds)) {
+      return c.json({ error: "skillIds must be an array" }, 400);
+    }
+    const requested = Array.from(
+      new Set(
+        body.skillIds
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
+    ).slice(0, 50);
+
+    const savedIds = await runAsTenant({ spaceId: bot.spaceId, userId: user.userId }, async () => {
+      const dbSkills = await prisma.agentSkill.findMany({
+        where: personalOrOrganizationItemIn({ spaceId: bot.spaceId, userId: user.userId }),
+        select: { id: true },
+      });
+      const validIds = new Set<string>([
+        ...dbSkills.map((s) => s.id),
+        ...BUILTIN_AGENT_SKILLS.map((s) => `builtin:${s.name}`),
+      ]);
+      const validRequested = requested.filter((id) => validIds.has(id));
+      await prisma.$transaction(async (tx) => {
+        await tx.botSkill.deleteMany({ where: { botId: bot.id, spaceId: bot.spaceId } });
+        if (validRequested.length > 0) {
+          await tx.botSkill.createMany({
+            data: validRequested.map((skillId) => ({
+              botId: bot.id,
+              skillId,
+              spaceId: bot.spaceId,
+              userId: user.userId,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      });
+      return validRequested;
+    });
+    return c.json({ ok: true, skillIds: savedIds });
+  });
   app.post("/api/bots/:botId/machine", async (c) => {
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
@@ -483,6 +616,16 @@ export function createDaemonRunGateway(
               }
             : {}),
           ...(Object.keys(turnContext.mcp).length ? { mcp: turnContext.mcp } : {}),
+          ...(turnContext.skills.length
+            ? {
+                skills: turnContext.skills.map(({ name, description, content, files }) => ({
+                  name,
+                  description,
+                  content,
+                  ...(files ? { files } : {}),
+                })),
+              }
+            : {}),
         },
       });
       if (!submitted) throw new Error("Daemon turn was not submitted");

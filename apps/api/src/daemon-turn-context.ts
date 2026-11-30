@@ -1,5 +1,6 @@
 import type { ArtifactStore, SecretStore } from "@rakazo/adapter-kit";
 import { createAdapterContext } from "@rakazo/adapter-kit";
+import { BUILTIN_AGENT_SKILLS } from "@rakazo/adapters";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { personalOrOrganizationItemIn, serverSecretIn } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -9,11 +10,19 @@ export interface DaemonTurnImage {
   data: string;
 }
 
+export interface DaemonTurnSkill {
+  name: string;
+  description: string;
+  content: string;
+  files?: Record<string, string>;
+}
+
 export interface DaemonTurnContext {
   text: string;
   system?: string;
   images: DaemonTurnImage[];
   mcp: Record<string, Prisma.InputJsonObject>;
+  skills: DaemonTurnSkill[];
 }
 
 interface StoredMcpSecretMaterial {
@@ -162,6 +171,77 @@ async function loadTurnMcpServers(
   return mcp;
 }
 
+async function loadTurnSkills(
+  prisma: PrismaClient,
+  input: {
+    botId: string;
+    spaceId: string;
+    userId: string;
+  },
+): Promise<DaemonTurnSkill[]> {
+  if (!prisma.botSkill?.findMany) return [];
+  const bindings = await prisma.botSkill.findMany({
+    where: { botId: input.botId, spaceId: input.spaceId },
+    orderBy: [{ createdAt: "asc" }],
+    select: { skillId: true },
+  });
+  if (!bindings.length) return [];
+
+  const builtinNames = new Set<string>();
+  const dbIds: string[] = [];
+  for (const row of bindings) {
+    if (row.skillId.startsWith("builtin:")) {
+      builtinNames.add(row.skillId.slice("builtin:".length).toLowerCase());
+    } else {
+      dbIds.push(row.skillId);
+    }
+  }
+
+  const dbSkills =
+    dbIds.length && prisma.agentSkill?.findMany
+      ? await prisma.agentSkill.findMany({
+          where: {
+            id: { in: dbIds },
+            ...personalOrOrganizationItemIn({ spaceId: input.spaceId, userId: input.userId }),
+          },
+          select: { id: true, name: true, description: true, content: true, files: true },
+        })
+      : [];
+  const byId = new Map(dbSkills.map((row) => [row.id, row]));
+  const builtinByName = new Map(
+    BUILTIN_AGENT_SKILLS.map((skill) => [skill.name.toLowerCase(), skill]),
+  );
+
+  const out: DaemonTurnSkill[] = [];
+  const seenNames = new Set<string>();
+  for (const row of bindings) {
+    if (row.skillId.startsWith("builtin:")) {
+      const key = row.skillId.slice("builtin:".length).toLowerCase();
+      if (!builtinNames.has(key)) continue;
+      const skill = builtinByName.get(key);
+      if (!skill || seenNames.has(skill.name.toLowerCase())) continue;
+      seenNames.add(skill.name.toLowerCase());
+      out.push({
+        name: skill.name,
+        description: skill.description,
+        content: skill.content,
+      });
+      continue;
+    }
+    const skill = byId.get(row.skillId);
+    if (!skill || seenNames.has(skill.name.toLowerCase())) continue;
+    seenNames.add(skill.name.toLowerCase());
+    const files = stringRecord(skill.files);
+    out.push({
+      name: skill.name,
+      description: skill.description,
+      content: skill.content,
+      ...(Object.keys(files).length ? { files } : {}),
+    });
+  }
+  return out;
+}
+
 export async function loadDaemonTurnContext(
   deps: {
     prisma: PrismaClient;
@@ -176,7 +256,7 @@ export async function loadDaemonTurnContext(
     signal?: AbortSignal;
   },
 ): Promise<DaemonTurnContext> {
-  const [run, bot, mcp] = await Promise.all([
+  const [run, bot, mcp, skills] = await Promise.all([
     deps.prisma.run.findUnique({
       where: { id: input.runId },
       select: {
@@ -191,6 +271,7 @@ export async function loadDaemonTurnContext(
         })
       : Promise.resolve(null),
     loadTurnMcpServers(deps.prisma, deps.secrets, input),
+    loadTurnSkills(deps.prisma, input),
   ]);
 
   const blocks = Array.isArray(run?.sourceMessage?.blocks) ? run.sourceMessage.blocks : [];
@@ -262,5 +343,6 @@ export async function loadDaemonTurnContext(
     system: buildBotSystemPrompt(bot),
     images,
     mcp,
+    skills,
   };
 }

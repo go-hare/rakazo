@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   listDaemonMachines,
   pinDaemonMachine,
+  probeDaemonMachine,
   revokeDaemonMachine,
 } from "../../lib/daemon-machines";
 import { rpc } from "../../lib/query/rpc";
@@ -53,8 +54,16 @@ vi.mock("@rakazo/ui-web", () => ({
   ),
 }));
 vi.mock("../../lib/daemon-machines", () => ({
+  DAEMON_PERMISSION_OPTIONS: [
+    { value: "default", label: "每次询问" },
+    { value: "acceptEdits", label: "自动编辑" },
+    { value: "bypassPermissions", label: "全自动免审批" },
+    { value: "plan", label: "只读计划" },
+  ],
   listDaemonMachines: vi.fn(),
   pinDaemonMachine: vi.fn(),
+  probeDaemonMachine: vi.fn(async () => undefined),
+  refreshDaemonMachinesCache: vi.fn(async () => ({ machines: [], pins: {} })),
   revokeDaemonMachine: vi.fn(),
 }));
 vi.mock("../../lib/query/rpc", () => ({
@@ -145,7 +154,13 @@ it("displays discovered CLIs from a connected daemon and lets bots pin any suppo
   >);
   vi.mocked(pinDaemonMachine).mockResolvedValue();
   await act(async () => root.render(<ComputerDeviceSettings />));
-  expect(host.textContent).toContain("antigravity, opencode");
+  const runtimesGrid = host.querySelector('[data-testid="machine-runtimes-m1"]');
+  expect(runtimesGrid).not.toBeNull();
+  expect(runtimesGrid?.textContent).toContain("antigravity");
+  expect(runtimesGrid?.textContent).toContain("1.4.12");
+  expect(runtimesGrid?.textContent).toContain("opencode");
+  expect(runtimesGrid?.textContent).toContain("1.2.20");
+  expect(runtimesGrid?.textContent).toContain("Scout");
   const selects = host.querySelectorAll("select");
   expect(selects[1]?.textContent).toContain("antigravity (1.4.12)");
   expect(selects[1]?.textContent).toContain("opencode (1.2.20)");
@@ -159,6 +174,14 @@ it("displays discovered CLIs from a connected daemon and lets bots pin any suppo
     "antigravity",
     "bypassPermissions",
   );
+  const reprobeButton = Array.from(host.querySelectorAll("button")).find((button) =>
+    button.textContent?.includes("重新探测"),
+  );
+  expect(reprobeButton).not.toBeUndefined();
+  await act(async () => {
+    reprobeButton?.click();
+  });
+  expect(probeDaemonMachine).toHaveBeenCalledWith("m1");
 });
 
 it("removes a connected computer and still lets a bot pinned to it switch back to Server", async () => {

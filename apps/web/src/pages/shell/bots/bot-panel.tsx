@@ -41,6 +41,7 @@ import {
   ToolsGroup,
   VoiceRow,
 } from "./bot-settings-sections";
+import { BotRuntimeSection, BotSkillsSection } from "./bot-runtime-and-skills";
 import { InstructionSettings } from "./instruction-settings";
 
 const ScratchpadSection = lazyComponent(() =>
@@ -597,6 +598,8 @@ export function BotSettings({
           ) : null}
         </div>
         <div className="space-y-6">
+          <BotRuntimeSection botId={bot.id} />
+          <BotSkillsSection botId={bot.id} />
           {computer ? (
             <PanelSection label={<Trans>Computer</Trans>}>{computer}</PanelSection>
           ) : null}

@@ -147,4 +147,57 @@ describe("loadDaemonTurnContext", () => {
     });
     expect(ctx.mcp.rakazo).toBeUndefined();
   });
+
+  it("loads bound DB skills and builtin skills for the bot", async () => {
+    const prisma = {
+      run: {
+        findUnique: vi.fn().mockResolvedValue({
+          task: null,
+          sourceMessage: { blocks: [{ kind: "text", text: "Review PR" }] },
+        }),
+      },
+      bot: {
+        findFirst: vi.fn().mockResolvedValue({
+          name: "Reviewer",
+          description: "",
+          instructions: "",
+        }),
+      },
+      botMcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+      mcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+      botSkill: {
+        findMany: vi.fn().mockResolvedValue([
+          { skillId: "skill-db-1" },
+          { skillId: "builtin:interrogate" },
+          { skillId: "builtin:nonexistent-skill" },
+        ]),
+      },
+      agentSkill: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "skill-db-1",
+            name: "code-review",
+            description: "Strict code review checklist",
+            content: "# Code Review\nCheck edge cases.",
+            files: { "checklist.md": "- Tests pass" },
+          },
+        ]),
+      },
+    } as unknown as PrismaClient;
+
+    const ctx = await loadDaemonTurnContext(
+      { prisma },
+      { runId: "run-2", botId: "bot-2", spaceId: "space-1", userId: "user-1" },
+    );
+
+    expect(ctx.skills).toHaveLength(2);
+    expect(ctx.skills[0]).toEqual({
+      name: "code-review",
+      description: "Strict code review checklist",
+      content: "# Code Review\nCheck edge cases.",
+      files: { "checklist.md": "- Tests pass" },
+    });
+    expect(ctx.skills[1]?.name).toBe("Interrogate");
+    expect(ctx.skills[1]?.content.length).toBeGreaterThan(20);
+  });
 });

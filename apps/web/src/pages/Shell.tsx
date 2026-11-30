@@ -30,6 +30,7 @@ import { createSpaceRpc, selectedSpaceId } from "../lib/query/rpc";
 import { SpaceRpcProvider } from "../lib/query/space-rpc";
 import { InboundOriginProvider } from "../lib/routines/inbound-url";
 import type { CreateBotDialogInput } from "./shell/bots/create-bot-dialog";
+import { pinDaemonMachine, refreshDaemonMachinesCache, setBotSkills } from "../lib/daemon-machines";
 import { useTeaching } from "./shell/bots/use-teaching";
 import { ChatColumn } from "./shell/chat/chat-column";
 import { useChatMenu } from "./shell/chat/chat-context-menu";
@@ -602,7 +603,18 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
 
   async function createBot(input: CreateBotDialogInput, client: RpcClient) {
     const isFirstBot = botsRef.current.length === 0;
-    const bot = await client.bots.create({ ...input, notifyOnFinish: true });
+    const { runtime, skillIds, ...botPayload } = input;
+    const bot = await client.bots.create({ ...botPayload, notifyOnFinish: true });
+    if (skillIds?.length) {
+      await bestEffort("bind initial skills to bot", setBotSkills(bot.id, skillIds));
+    }
+    if (runtime) {
+      await bestEffort(
+        "bind initial local runtime to bot",
+        pinDaemonMachine(bot.id, runtime.machineId, runtime.cwd, runtime.agent, runtime.permission),
+      );
+      void refreshDaemonMachinesCache(true);
+    }
     openCreatedBot(bot);
     dialogs.setCreateBotOpen(false);
     await composer.startFocusPrompt(bot.id, isFirstBot);
