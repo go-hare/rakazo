@@ -2953,6 +2953,7 @@ model Ticket {
   dueDate          DateTime?
   labels           String[]  @default([])
   customProperties Json?
+  projectId        String?
   parentTicketId   String?
   parent          Ticket?   @relation("TicketSubIssues", fields: [parentTicketId], references: [id], onDelete: SetNull)
   children        Ticket[]  @relation("TicketSubIssues")
@@ -2973,6 +2974,7 @@ model Ticket {
   @@unique([boardId, number])
   @@index([spaceId, status])
   @@index([boardId, status])
+  @@index([boardId, projectId])
   @@index([parentTicketId])
   @@map("tickets")
 }

@@ -144,6 +144,7 @@ export function toTicketDto(
     customProperties: coerceTicketCustomProperties(
       (row as { customProperties?: unknown }).customProperties,
     ),
+    projectId: (row as { projectId?: string | null }).projectId ?? null,
     parentTicketId: row.parentTicketId ?? null,
     threadId: row.threadId ?? null,
     assigneeBotId: row.assigneeBotId,

@@ -1,15 +1,17 @@
 import { useLingui } from "@lingui/react/macro";
 import type {
+  BoardWorkflow,
   Ticket,
   TicketPermissionMode,
   TicketPriority,
   TicketStatus,
 } from "@rakazo/contracts";
+import { isTicketCompletedStatus } from "@rakazo/contracts";
 import { abortableDelay, isRetryableError, reconnectDelayMs, retryDelayMs } from "@rakazo/core";
 import { fetchFresh } from "@rakazo/core/query";
 import { buttonVariants, Spinner, toast } from "@rakazo/ui-web";
 import { isCancelledError, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, PanelLeftOpen } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { IconTooltip } from "../../components/IconTooltip";
@@ -39,9 +41,22 @@ import {
   MulticaTableView,
 } from "./board/BoardViews";
 import { TicketDetailView } from "./board/TicketDetailView";
+import type { WorkNavScope } from "./board/BoardWorkSidebar";
+import { BoardWorkSidebar, scopeTitle } from "./board/BoardWorkSidebar";
 import { BoardWorkflowProvider } from "./board/workflow-context";
 
 const PREFS_STORAGE_KEY = "rakazo.multica-board.prefs.v1";
+const SIDEBAR_STORAGE_KEY = "rakazo.multica-board.sidebar.v1";
+
+function loadSidebarOpen(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (raw === "0") return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
 
 function loadDisplayPrefs(urlView: string | null): BoardDisplayPrefs {
   let stored: Partial<BoardDisplayPrefs> = {};
@@ -77,17 +92,49 @@ export function BoardPage() {
 
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_BOARD_FILTERS);
   const [prefs, setPrefs] = useState<BoardDisplayPrefs>(() => loadDisplayPrefs(params.get("view")));
+  const [workSidebarOpen, setWorkSidebarOpen] = useState<boolean>(() => loadSidebarOpen());
+  const [scope, setScope] = useState<WorkNavScope>({ kind: "builtin", id: "all" });
+
+  const toggleWorkSidebar = useCallback((open: boolean) => {
+    setWorkSidebarOpen(open);
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, open ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const baseWorkflow = boardQuery.data?.workflow;
+  const effectiveWorkflow = useMemo<BoardWorkflow | undefined>(() => {
+    if (!baseWorkflow) return undefined;
+    if (scope.kind === "project" && scope.id !== "__none__") {
+      const project = (baseWorkflow.projects ?? []).find((p) => p.id === scope.id);
+      if (project?.workflowId) {
+        const matched = (baseWorkflow.workflows ?? []).find((w) => w.id === project.workflowId);
+        if (matched) {
+          return {
+            ...baseWorkflow,
+            name: matched.name,
+            description: matched.description,
+            steps: matched.steps,
+            activeWorkflowId: matched.id,
+          };
+        }
+      }
+    }
+    return baseWorkflow;
+  }, [baseWorkflow, scope]);
 
   // Prune stale status filters if the active workflow removed a custom column.
   useEffect(() => {
-    const wf = boardQuery.data?.workflow;
+    const wf = effectiveWorkflow;
     if (!wf) return;
     const valid = new Set(wf.steps.map((s) => s.statusKey));
     setFilters((prev) => {
       if (prev.statuses.length === 0 || prev.statuses.every((s) => valid.has(s))) return prev;
       return { ...prev, statuses: prev.statuses.filter((s) => valid.has(s)) };
     });
-  }, [boardQuery.data?.workflow]);
+  }, [effectiveWorkflow]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string | null>(null);
   const [peekTicketId, setPeekTicketId] = useState<string | null>(null);
@@ -96,6 +143,7 @@ export function BoardPage() {
     status?: TicketStatus;
     assigneeBotId?: string | null;
     parentTicketId?: string | null;
+    projectId?: string | null;
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [streamError, setStreamError] = useState("");
@@ -187,9 +235,47 @@ export function BoardPage() {
     };
   }, [queries]);
 
+  const scopedTickets = useMemo(() => {
+    if (scope.kind === "builtin") {
+      switch (scope.id) {
+        case "all":
+          return allTickets;
+        case "active":
+          return allTickets.filter(
+            (item) =>
+              !isTicketCompletedStatus(item.status, effectiveWorkflow) &&
+              item.status !== "backlog",
+          );
+        case "running":
+          return allTickets.filter((item) => Boolean(item.activeRun));
+        case "backlog":
+          return allTickets.filter((item) => item.status === "backlog");
+      }
+    }
+    if (scope.kind === "project") {
+      return scope.id === "__none__"
+        ? allTickets.filter((item) => !item.projectId)
+        : allTickets.filter((item) => item.projectId === scope.id);
+    }
+    const saved = (baseWorkflow?.savedViews ?? []).find((v) => v.id === scope.id);
+    if (!saved) return allTickets;
+    return filterAndSortTickets(
+      allTickets,
+      {
+        search: "",
+        statuses: saved.statuses,
+        priorities: saved.priorities,
+        assigneeIds: saved.assigneeIds,
+        labels: saved.labels,
+        runningOnly: saved.runningOnly,
+      },
+      prefs,
+    );
+  }, [allTickets, scope, effectiveWorkflow, baseWorkflow?.savedViews, prefs]);
+
   const filteredTickets = useMemo(
-    () => filterAndSortTickets(allTickets, filters, prefs),
-    [allTickets, filters, prefs],
+    () => filterAndSortTickets(scopedTickets, filters, prefs),
+    [scopedTickets, filters, prefs],
   );
 
   // Multica keyboard shortcuts on Board: Space toggles peek on hovered card, Esc closes peek, J/K steps peek
@@ -260,6 +346,7 @@ export function BoardPage() {
                   ...(patch.customProperties !== undefined
                     ? { customProperties: patch.customProperties }
                     : {}),
+                  ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
                   ...(patch.parentTicketId !== undefined
                     ? { parentTicketId: patch.parentTicketId }
                     : {}),
@@ -289,6 +376,7 @@ export function BoardPage() {
       assigneeBotId: string | null;
       dueDate: string | null;
       labels: string[];
+      projectId?: string | null;
       parentTicketId: string | null;
     }) => {
       setBusy(true);
@@ -400,6 +488,43 @@ export function BoardPage() {
     [refreshBoard],
   );
 
+  const handlePersistWorkflow = useCallback(
+    async (next: BoardWorkflow, successMessage: string) => {
+      try {
+        await rpc.boards.updateWorkflow({ workflow: next });
+        await queryClient.invalidateQueries({ queryKey: queries.boards.get.key() });
+        toast.success(successMessage);
+      } catch (err) {
+        toast.error(errorText(err));
+      }
+    },
+    [queryClient, queries.boards.get],
+  );
+
+  const activeProjectId = scope.kind === "project" && scope.id !== "__none__" ? scope.id : null;
+
+  const sidebarNode = workSidebarOpen ? (
+    <BoardWorkSidebar
+      tickets={allTickets}
+      activeTicketRef={ticketRef}
+      scope={scope}
+      onSelectScope={(next) => {
+        setScope(next);
+        if (ticketRef) navigate("/app/board");
+      }}
+      onOpenTicket={(target) => navigate(`/app/board/${target.ref}`)}
+      onNewTicket={() =>
+        setCreateDefaults({
+          status: scope.kind === "builtin" && scope.id === "backlog" ? "backlog" : "todo",
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
+        })
+      }
+      onCollapse={() => toggleWorkSidebar(false)}
+      currentFilters={filters}
+      onPersistWorkflow={handlePersistWorkflow}
+    />
+  ) : null;
+
   // Full-Page Issue Detail route (`/app/board/RAK-1`)
   if (ticketRef) {
     const target = allTickets.find(
@@ -415,27 +540,37 @@ export function BoardPage() {
     }
     if (!target) {
       return (
-        <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-          <p className="text-[14px] text-muted-foreground">未找到工单 {ticketRef}</p>
-          <Link to="/app/board" className={buttonVariants({ variant: "secondary", size: "sm" })}>
-            返回看板
-          </Link>
-        </div>
+        <BoardWorkflowProvider workflow={effectiveWorkflow}>
+          <div className="flex h-full min-w-0 overflow-hidden bg-background text-foreground">
+            {sidebarNode}
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              <p className="text-[14px] text-muted-foreground">未找到工单 {ticketRef}</p>
+              <Link to="/app/board" className={buttonVariants({ variant: "secondary", size: "sm" })}>
+                返回看板
+              </Link>
+            </div>
+          </div>
+        </BoardWorkflowProvider>
       );
     }
     return (
-      <BoardWorkflowProvider workflow={boardQuery.data?.workflow}>
-        <TicketDetailView
-          ticket={target}
-          allTickets={allTickets}
-          bots={bots}
-          mode="page"
-          onBack={() => navigate("/app/board")}
-          onOpenTicket={(next) => navigate(`/app/board/${next.ref}`)}
-          onUpdateTicket={(patch) => void handleUpdateTicket(patch)}
-          onDeleteTicket={(id) => void handleDeleteTicket(id)}
-          onCreateSubIssue={handleCreateSubIssue}
-        />
+      <BoardWorkflowProvider workflow={effectiveWorkflow}>
+        <div className="flex h-full min-w-0 overflow-hidden bg-background text-foreground">
+          {sidebarNode}
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <TicketDetailView
+              ticket={target}
+              allTickets={allTickets}
+              bots={bots}
+              mode="page"
+              onBack={() => navigate("/app/board")}
+              onOpenTicket={(next) => navigate(`/app/board/${next.ref}`)}
+              onUpdateTicket={(patch) => void handleUpdateTicket(patch)}
+              onDeleteTicket={(id) => void handleDeleteTicket(id)}
+              onCreateSubIssue={handleCreateSubIssue}
+            />
+          </div>
+        </div>
       </BoardWorkflowProvider>
     );
   }
@@ -443,6 +578,11 @@ export function BoardPage() {
   const peekTicket = peekTicketId ? allTickets.find((item) => item.id === peekTicketId) : null;
   const loadFailed = ticketsQuery.error ?? botsQuery.error;
   const error = streamError || (loadFailed ? errorText(loadFailed) : "");
+  const headerTitle = scopeTitle(
+    scope,
+    baseWorkflow?.projects ?? [],
+    baseWorkflow?.savedViews ?? [],
+  );
 
   const sharedViewProps = {
     tickets: filteredTickets,
@@ -461,7 +601,11 @@ export function BoardPage() {
       status?: TicketStatus;
       assigneeBotId?: string | null;
       parentTicketId?: string | null;
-    }) => setCreateDefaults(defaults),
+    }) =>
+      setCreateDefaults({
+        ...defaults,
+        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+      }),
     onHideStatus: (status: TicketStatus) =>
       updatePrefs({ ...prefs, hiddenStatuses: [...prefs.hiddenStatuses, status] }),
     onHoverCard: (id: string | null) => {
@@ -470,36 +614,56 @@ export function BoardPage() {
   };
 
   return (
-    <BoardWorkflowProvider workflow={boardQuery.data?.workflow}>
-      <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-      <BoardHeader
-        boardName={boardQuery.data?.name ?? t`Board`}
-        tickets={allTickets}
-        bots={bots}
-        filters={filters}
-        onFiltersChange={setFilters}
-        prefs={prefs}
-        onPrefsChange={updatePrefs}
-        onNewTicket={() => setCreateDefaults({ status: "todo" })}
-        leftSlot={
-          <>
-            {desktopBridge() ? <WindowChrome className={rail ? "md:hidden" : undefined} /> : null}
-            <IconTooltip label={t`Back`}>
-              <Link
-                to="/app"
-                aria-label={t`Back`}
-                className={buttonVariants({
-                  variant: "ghost",
-                  size: "icon",
-                  className: `app-no-drag size-7 text-muted-foreground ${rail ? "md:hidden" : ""}`,
-                })}
-              >
-                <ChevronLeft className="size-4" />
-              </Link>
-            </IconTooltip>
-          </>
-        }
-      />
+    <BoardWorkflowProvider workflow={effectiveWorkflow}>
+      <div className="flex h-full min-w-0 overflow-hidden bg-background text-foreground">
+        {sidebarNode}
+        <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+          <BoardHeader
+            boardName={headerTitle || boardQuery.data?.name || t`Board`}
+            tickets={scopedTickets}
+            bots={bots}
+            filters={filters}
+            onFiltersChange={setFilters}
+            prefs={prefs}
+            onPrefsChange={updatePrefs}
+            onNewTicket={() =>
+              setCreateDefaults({
+                status: scope.kind === "builtin" && scope.id === "backlog" ? "backlog" : "todo",
+                ...(activeProjectId ? { projectId: activeProjectId } : {}),
+              })
+            }
+            leftSlot={
+              <>
+                {desktopBridge() ? (
+                  <WindowChrome className={rail ? "md:hidden" : undefined} />
+                ) : null}
+                {!workSidebarOpen ? (
+                  <button
+                    type="button"
+                    title="展开工作侧栏"
+                    aria-label="展开工作侧栏"
+                    onClick={() => toggleWorkSidebar(true)}
+                    className="app-no-drag hidden size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex"
+                  >
+                    <PanelLeftOpen className="size-4" />
+                  </button>
+                ) : null}
+                <IconTooltip label={t`Back`}>
+                  <Link
+                    to="/app"
+                    aria-label={t`Back`}
+                    className={buttonVariants({
+                      variant: "ghost",
+                      size: "icon",
+                      className: `app-no-drag size-7 text-muted-foreground ${rail ? "md:hidden" : ""}`,
+                    })}
+                  >
+                    <ChevronLeft className="size-4" />
+                  </Link>
+                </IconTooltip>
+              </>
+            }
+          />
 
       <FilterChipsBar filters={filters} bots={bots} onChange={setFilters} />
 
@@ -561,20 +725,21 @@ export function BoardPage() {
         </div>
       ) : null}
 
-      {/* Create Ticket Modal */}
-      {createDefaults !== null ? (
-        <CreateTicketModal
-          open
-          onOpenChange={(open) => {
-            if (!open) setCreateDefaults(null);
-          }}
-          bots={bots}
-          tickets={allTickets}
-          defaults={createDefaults}
-          submitting={busy}
-          onSubmit={(payload) => void handleCreateTicket(payload)}
-        />
-      ) : null}
+        {/* Create Ticket Modal */}
+        {createDefaults !== null ? (
+          <CreateTicketModal
+            open
+            onOpenChange={(open) => {
+              if (!open) setCreateDefaults(null);
+            }}
+            bots={bots}
+            tickets={allTickets}
+            defaults={createDefaults}
+            submitting={busy}
+            onSubmit={(payload) => void handleCreateTicket(payload)}
+          />
+        ) : null}
+        </div>
       </div>
     </BoardWorkflowProvider>
   );

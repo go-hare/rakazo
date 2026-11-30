@@ -218,6 +218,7 @@ export async function createTicket(
     dueDate?: string | null;
     labels?: string[];
     customProperties?: Record<string, string | number | boolean | null>;
+    projectId?: string | null;
     parentTicketId?: string | null;
     ownerBotId?: string | null;
   },
@@ -287,6 +288,7 @@ export async function createTicket(
         ...(data.customProperties !== undefined
           ? { customProperties: data.customProperties as object }
           : {}),
+        projectId: data.projectId ?? null,
         parentTicketId: data.parentTicketId ?? null,
         assigneeBotId: finalAssigneeBotId,
         createdByBotId: input.botId ?? null,
@@ -342,6 +344,7 @@ export async function updateTicket(
     dueDate?: string | null;
     labels?: string[];
     customProperties?: Record<string, string | number | boolean | null>;
+    projectId?: string | null;
     parentTicketId?: string | null;
     ownerBotId?: string | null;
   },
@@ -407,6 +410,7 @@ export async function updateTicket(
         ...(data.customProperties !== undefined
           ? { customProperties: data.customProperties as object }
           : {}),
+        ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
         ...(data.parentTicketId !== undefined ? { parentTicketId: data.parentTicketId } : {}),
         ...effectiveAssigneeUpdate,
         ...(data.status !== undefined

@@ -1,7 +1,9 @@
 import type {
   BoardLabelConfig,
+  BoardProjectConfig,
   BoardPropertyDef,
   BoardQuickAction,
+  BoardSavedViewConfig,
   BoardStatusConfig,
   BoardWorkflow,
   BoardWorkflowStep,
@@ -25,6 +27,8 @@ export interface BoardWorkflowContextValue {
   labelColor: (name: string) => string | null;
   properties: readonly BoardPropertyDef[];
   quickActions: readonly BoardQuickAction[];
+  projects: readonly BoardProjectConfig[];
+  savedViews: readonly BoardSavedViewConfig[];
   statusLabel: (statusKey: string) => string;
   statusMeta: (statusKey: string) => BoardStatusConfig;
   isCompleted: (statusKey: string) => boolean;
@@ -117,6 +121,8 @@ export function useBoardWorkflow(): BoardWorkflowContextValue {
       labelColor,
       properties: workflow.properties ?? [],
       quickActions: workflow.quickActions ?? [],
+      projects: workflow.projects ?? [],
+      savedViews: workflow.savedViews ?? [],
       statusLabel,
       statusMeta,
       isCompleted,

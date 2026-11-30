@@ -140,6 +140,29 @@ export const BoardWorkflowDefinitionSchema = z.object({
 });
 export type BoardWorkflowDefinition = z.infer<typeof BoardWorkflowDefinitionSchema>;
 
+export const BoardProjectConfigSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(60),
+  description: z.string().max(240).default(""),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .default("#6b7280"),
+  workflowId: z.string().trim().min(1).max(64).nullable().optional(),
+});
+export type BoardProjectConfig = z.infer<typeof BoardProjectConfigSchema>;
+
+export const BoardSavedViewConfigSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(60),
+  statuses: z.array(TicketStatusKeySchema).default([]),
+  priorities: z.array(z.enum(["low", "normal", "high", "urgent"])).default([]),
+  assigneeIds: z.array(z.string()).default([]),
+  labels: z.array(z.string()).default([]),
+  runningOnly: z.boolean().default(false),
+});
+export type BoardSavedViewConfig = z.infer<typeof BoardSavedViewConfigSchema>;
+
 export const BoardWorkflowSchema = z.object({
   name: z.string().trim().min(1).max(80).default("默认工作流"),
   description: z.string().max(300).default(""),
@@ -150,6 +173,8 @@ export const BoardWorkflowSchema = z.object({
   labelsCatalog: z.array(BoardLabelConfigSchema).max(100).optional(),
   properties: z.array(BoardPropertyDefSchema).max(30).optional(),
   quickActions: z.array(BoardQuickActionSchema).max(30).optional(),
+  projects: z.array(BoardProjectConfigSchema).max(50).optional(),
+  savedViews: z.array(BoardSavedViewConfigSchema).max(30).optional(),
 });
 export type BoardWorkflow = z.infer<typeof BoardWorkflowSchema>;
 
@@ -250,6 +275,8 @@ export const DEFAULT_BOARD_WORKFLOW: BoardWorkflow = {
   labelsCatalog: [],
   properties: [],
   quickActions: [],
+  projects: [],
+  savedViews: [],
 };
 
 export const WORKFLOW_FIXED_STATUSES = new Set<string>([
@@ -449,6 +476,8 @@ export function normalizeBoardWorkflow(raw: unknown): BoardWorkflow {
     labelsCatalog: input.labelsCatalog ?? [],
     properties: input.properties ?? [],
     quickActions: input.quickActions ?? [],
+    projects: input.projects ?? [],
+    savedViews: input.savedViews ?? [],
   };
 }
 
@@ -854,6 +883,7 @@ export const TicketSchema = z.object({
   dueDate: z.string().nullable().default(null),
   labels: z.array(z.string()).default([]),
   customProperties: TicketCustomPropertiesSchema.default({}),
+  projectId: z.string().trim().min(1).max(64).nullable().default(null),
   parentTicketId: Id.nullable().default(null),
   threadId: Id.nullable().default(null),
   assigneeBotId: Id.nullable(),
@@ -904,6 +934,7 @@ export const CreateTicketInput = z.object({
   dueDate: z.string().nullable().optional(),
   labels: z.array(TicketLabelSchema).max(20).optional(),
   customProperties: TicketCustomPropertiesSchema.optional(),
+  projectId: z.string().trim().min(1).max(64).nullable().optional(),
   parentTicketId: Id.nullable().optional(),
   assigneeBotId: Id.nullable().optional(),
 });
@@ -920,6 +951,7 @@ export const UpdateTicketInput = z.object({
   dueDate: z.string().nullable().optional(),
   labels: z.array(TicketLabelSchema).max(20).optional(),
   customProperties: TicketCustomPropertiesSchema.optional(),
+  projectId: z.string().trim().min(1).max(64).nullable().optional(),
   parentTicketId: Id.nullable().optional(),
   assigneeBotId: Id.nullable().optional(),
 });

@@ -848,6 +848,7 @@ export function CreateTicketModal({
     status?: TicketStatus;
     assigneeBotId?: string | null;
     parentTicketId?: string | null;
+    projectId?: string | null;
   };
   submitting: boolean;
   onSubmit: (payload: {
@@ -859,10 +860,11 @@ export function CreateTicketModal({
     assigneeBotId: string | null;
     dueDate: string | null;
     labels: string[];
+    projectId?: string | null;
     parentTicketId: string | null;
   }) => void;
 }) {
-  const { handlerBotId, isCompleted } = useBoardWorkflow();
+  const { handlerBotId, isCompleted, projects } = useBoardWorkflow();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [status, setStatus] = useState<TicketStatus>(defaults?.status ?? "todo");
@@ -875,6 +877,7 @@ export function CreateTicketModal({
   const stepHandlerBot = stepHandlerId ? bots.find((b) => b.id === stepHandlerId) : undefined;
   const [dueDate, setDueDate] = useState<string | null>(null);
   const [labelText, setLabelText] = useState("");
+  const [projectId, setProjectId] = useState<string | null>(defaults?.projectId ?? null);
   const [parentTicketId, setParentTicketId] = useState<string | null>(
     defaults?.parentTicketId ?? null,
   );
@@ -896,6 +899,7 @@ export function CreateTicketModal({
       assigneeBotId,
       dueDate,
       labels,
+      ...(projectId ? { projectId } : {}),
       parentTicketId,
     });
   };
@@ -958,6 +962,18 @@ export function CreateTicketModal({
               onChange={setPermissionMode}
               className="border-border/70 bg-muted/30"
             />
+            {projects.length > 0 ? (
+              <CompactSelect<string>
+                ariaLabel="所属项目"
+                value={projectId ?? "__none__"}
+                onChange={(v) => setProjectId(v === "__none__" ? null : v)}
+                className="h-7 rounded-md border-border/70 bg-muted/30 px-2 text-[12px]"
+                options={[
+                  { value: "__none__", label: "无项目" },
+                  ...projects.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            ) : null}
           </div>
 
           <Input

@@ -220,7 +220,7 @@ export function TicketDetailView({
     () => allTickets.filter((t) => t.parentTicketId === ticket.id),
     [allTickets, ticket.id],
   );
-  const { isCompleted, labelsCatalog, properties, quickActions, handlerBotId, columnKeys } =
+  const { isCompleted, labelsCatalog, properties, quickActions, projects, handlerBotId, columnKeys } =
     useBoardWorkflow();
   const subDoneCount = subIssues.filter((t) => isCompleted(t.status)).length;
 
@@ -1131,6 +1131,24 @@ export function TicketDetailView({
                       onUpdateTicket({ id: ticket.id, parentTicketId })
                     }
                   />
+
+                  {projects.length > 0 ? (
+                    <>
+                      <span className="text-[12px] text-muted-foreground">项目</span>
+                      <OptionSelect
+                        size="sm"
+                        aria-label="所属项目"
+                        value={ticket.projectId ?? "__none__"}
+                        options={[
+                          { value: "__none__", label: "无项目" },
+                          ...projects.map((p) => ({ value: p.id, label: p.name })),
+                        ]}
+                        onValueChange={(v) =>
+                          onUpdateTicket({ id: ticket.id, projectId: v === "__none__" ? null : v })
+                        }
+                      />
+                    </>
+                  ) : null}
                 </div>
 
                 {/* Labels editor */}

@@ -54,6 +54,7 @@ export type TicketPatch = {
   dueDate?: string | null;
   labels?: string[];
   customProperties?: Record<string, string | number | boolean | null>;
+  projectId?: string | null;
   parentTicketId?: string | null;
   position?: number;
 };
