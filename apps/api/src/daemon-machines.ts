@@ -38,6 +38,9 @@ import { handleDaemonTeam } from "./daemon-team.js";
 import { loadDaemonTurnContext } from "./daemon-turn-context.js";
 
 const LEASE_OWNER = "daemon";
+// Turns routed through `/api/daemon-model-proxy` already record exact provider/model
+// token usage via SSE tap, so `completeDaemonTurn` skips duplicate `daemon/local-agent` billing.
+const modelProxyTurns = new Set<string>();
 
 export function startDaemonMachines(
   dataDir: string,
@@ -901,7 +904,11 @@ export function createDaemonRunGateway(
         const effectivePermission =
           runTicket?.ticket?.permissionMode || pin.permission || "default";
         const turnId = randomUUID();
-        const submitted = await machines.store.submitTurn({
+        if (modelInjection) {
+          modelProxyTurns.add(turnId);
+        }
+        try {
+          const submitted = await machines.store.submitTurn({
           runId: input.runId,
           attemptId: input.attemptId,
           leaseOwner: input.leaseOwner,
@@ -982,6 +989,9 @@ export function createDaemonRunGateway(
           await machines.store.touchMachineActivity(machine.id).catch(() => undefined);
         }
         return "handled" as const;
+        } finally {
+          modelProxyTurns.delete(turnId);
+        }
       } finally {
         modelInjection?.revoke();
       }
@@ -1090,7 +1100,9 @@ async function completeDaemonTurn(
       getLogger().warn("daemon bot_message outcome return failed", { runId: run.id, error: err });
     });
   }
+  const billedByModelProxy = modelProxyTurns.delete(turnId);
   if (
+    !billedByModelProxy &&
     frame.usage &&
     (frame.usage.input > 0 || frame.usage.output > 0) &&
     typeof prisma.$transaction === "function"

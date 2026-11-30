@@ -82,8 +82,10 @@ export async function handleDaemonTeam(input: {
       return;
     }
     const text = await runTeamTool(input, run, tool, { ...args, deliveryKey: requestId });
-    if (tool === "ticket_update" || tool === "ticket_comment") {
-      input.onTicketToolCalled?.(tool);
+    if (tool === "ticket_update" && typeof args.status === "string" && args.status.trim()) {
+      input.onTicketToolCalled?.("ticket_update");
+    } else if (tool === "ticket_comment") {
+      input.onTicketToolCalled?.("ticket_comment");
     }
     reply(true, text);
   } catch (error) {

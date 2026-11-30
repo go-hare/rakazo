@@ -121,10 +121,41 @@ function nodeRequestToWebRequest(req: IncomingMessage): Request {
   return new Request(url, { method: req.method || "GET", headers });
 }
 
+export function isAllowedGuiWsOrigin(
+  originHeader: string | undefined,
+  hostHeader: string | undefined,
+  allowedOrigins?: readonly string[],
+): boolean {
+  const rawOrigin = originHeader?.trim();
+  if (!rawOrigin) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+
+  const normalizedOrigin = parsed.origin.toLowerCase();
+  if (allowedOrigins?.length) {
+    for (const candidate of allowedOrigins) {
+      try {
+        if (new URL(candidate).origin.toLowerCase() === normalizedOrigin) return true;
+      } catch {
+        // ignore invalid configured origin
+      }
+    }
+  }
+  const host = hostHeader?.trim().toLowerCase();
+  if (host && parsed.host.toLowerCase() === host) return true;
+  return false;
+}
+
 export function acceptCloudGuiUpgrade(
   deps: {
     machines: MachinesHub;
     session: (request: Request) => Promise<{ userId: string; sessionId?: string } | null>;
+    allowedOrigins?: readonly string[];
   },
   request: IncomingMessage,
   socket: Duplex,
@@ -134,6 +165,15 @@ export function acceptCloudGuiUpgrade(
   const pathname = rawUrl.split("?")[0] || "";
   const match = GUI_WS_PATH_RE.exec(pathname);
   if (!match?.[1]) return false;
+
+  const originHeader =
+    typeof request.headers.origin === "string" ? request.headers.origin : undefined;
+  const hostHeader = typeof request.headers.host === "string" ? request.headers.host : undefined;
+  if (!isAllowedGuiWsOrigin(originHeader, hostHeader, deps.allowedOrigins)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return true;
+  }
 
   const machineId = decodeURIComponent(match[1]);
   const wsTail = match[2] || "websockify";

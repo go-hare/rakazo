@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildAuthenticatedGuiUrl,
+  isAllowedGuiWsOrigin,
   isSafeGuiAssetPath,
   mountCloudGuiProxyRoutes,
 } from "./cloud-gui-proxy.js";
@@ -72,5 +73,13 @@ describe("cloud-gui-proxy", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
     expect(await ok.text()).toContain("noVNC");
+  });
+
+  it("rejects cross-site and missing Origin headers on GUI WebSocket upgrades (CSWSH guard)", () => {
+    expect(isAllowedGuiWsOrigin("http://127.0.0.1:5173", "127.0.0.1:3100", ["http://127.0.0.1:5173"])).toBe(true);
+    expect(isAllowedGuiWsOrigin("https://app.rakazo.dev", "app.rakazo.dev", [])).toBe(true);
+    expect(isAllowedGuiWsOrigin("https://evil.example", "127.0.0.1:3100", ["http://127.0.0.1:5173"])).toBe(false);
+    expect(isAllowedGuiWsOrigin(undefined, "127.0.0.1:3100", ["http://127.0.0.1:5173"])).toBe(false);
+    expect(isAllowedGuiWsOrigin("null", "127.0.0.1:3100", ["http://127.0.0.1:5173"])).toBe(false);
   });
 });

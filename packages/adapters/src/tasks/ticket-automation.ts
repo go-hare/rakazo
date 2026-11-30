@@ -104,6 +104,7 @@ export async function notifyTicketChatBridge(
         status: true,
         threadId: true,
         assigneeBotId: true,
+        createdByUserId: true,
         customProperties: true,
         board: { select: { ticketPrefix: true } },
       },
@@ -112,10 +113,11 @@ export async function notifyTicketChatBridge(
   if (!ticket) return false;
 
   const props = readProps(ticket.customProperties);
-  let targetThreadId =
+  const explicitSourceThreadId =
     typeof props._sourceThreadId === "string" && props._sourceThreadId.trim()
       ? props._sourceThreadId.trim()
       : null;
+  let targetThreadId = explicitSourceThreadId;
 
   const speakerBotId = input.botId ?? ticket.assigneeBotId;
   if (!targetThreadId && speakerBotId && deps.prisma.bot?.findFirst) {
@@ -129,16 +131,26 @@ export async function notifyTicketChatBridge(
   }
   if (!targetThreadId || targetThreadId === ticket.threadId) return false;
 
-  // Ensure the target thread still belongs to this space.
+  // Ensure the target thread belongs to this space, and for explicit `_sourceThreadId`
+  // never allow delivering into another member's private DM thread in a shared space.
   const thread = deps.prisma.thread?.findFirst
     ? await deps.prisma.thread
         .findFirst({
           where: { id: targetThreadId, spaceId: input.spaceId },
-          select: { id: true, botId: true },
+          select: { id: true, botId: true, groupId: true, userId: true },
         })
         .catch(() => null)
-    : { id: targetThreadId, botId: speakerBotId };
+    : { id: targetThreadId, botId: speakerBotId, groupId: null, userId: ticket.createdByUserId };
   if (!thread) return false;
+  if (
+    explicitSourceThreadId &&
+    thread.groupId === null &&
+    ticket.createdByUserId &&
+    thread.userId &&
+    thread.userId !== ticket.createdByUserId
+  ) {
+    return false;
+  }
 
   const ref = `${ticket.board.ticketPrefix}-${ticket.number}`;
   const link = `[${ref} ${ticket.title}](/app/board/${encodeURIComponent(ref)})`;

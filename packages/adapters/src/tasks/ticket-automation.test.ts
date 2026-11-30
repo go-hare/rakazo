@@ -5,6 +5,7 @@ import {
   handleTicketRunCompleted,
   markTicketDoingOnRunStart,
   MAX_AUTO_ADVANCE_HOPS,
+  notifyTicketChatBridge,
 } from "./ticket-automation.js";
 import { updateTicket } from "./ticket-tools.js";
 
@@ -258,5 +259,64 @@ describe("ticket-automation", () => {
         notifyChatEventKind: "subissues_done",
       }),
     );
+
+    // Idempotency guard: if parent already carries `_subissuesAggregatedSig`, do not duplicate comment/wake.
+    parentCommentCreate.mockClear();
+    onTicketChange.mockClear();
+    const alreadyAggregatedParent = {
+      ...parentRow,
+      customProperties: { _subissuesAggregatedSig: "t-child-1,t-child-2" },
+    };
+    tx.ticket.findFirst = vi
+      .fn()
+      .mockResolvedValueOnce(childRow)
+      .mockResolvedValueOnce(alreadyAggregatedParent);
+    await updateTicket(
+      { prisma, onTicketChange },
+      { spaceId: "space-1", botId: "bot-cc", userId: "u-1", id: "t-child-2", status: "done" },
+    );
+    expect(parentCommentCreate).not.toHaveBeenCalled();
+    expect(onTicketChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to deliver _sourceThreadId notifications into another member's private DM thread", async () => {
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const prisma = {
+      ticket: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "t-sec",
+          number: 44,
+          title: "Sensitive Task",
+          status: "done",
+          threadId: "th-ticket",
+          assigneeBotId: "bot-1",
+          createdByUserId: "user-alice",
+          customProperties: { _sourceThreadId: "th-bob-dm" },
+          board: { ticketPrefix: "RAK" },
+        }),
+      },
+      thread: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "th-bob-dm",
+          botId: "bot-bob",
+          groupId: null,
+          userId: "user-bob",
+        }),
+      },
+      $transaction: vi.fn(),
+    } as unknown as PrismaClient;
+
+    const delivered = await notifyTicketChatBridge(
+      { prisma, events: { append: vi.fn(), notify } },
+      {
+        spaceId: "space-1",
+        ticketId: "t-sec",
+        eventKind: "completed",
+        botId: "bot-1",
+      },
+    );
+    expect(delivered).toBe(false);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
   });
 });

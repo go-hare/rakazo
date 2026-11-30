@@ -868,7 +868,9 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
             onQuote={quoteMessage}
             onQuoteShortcutChange={registerQuoteShortcut}
             onReact={composer.reactToMessage}
-            onCreateIssue={openCreateIssueFromMessage}
+            onCreateIssue={
+              hasLab(bootstrapMe?.labs, "board") ? openCreateIssueFromMessage : undefined
+            }
             onJumpToMessage={jumpToReplyMessage}
             onOpenPeerMessages={openPeerMessages}
             onRefresh={refreshActiveThread}

@@ -1033,7 +1033,11 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       if (acceptDaemonUpgrade(daemonMachines, request, socket, head)) return;
       if (
         acceptCloudGuiUpgrade(
-          { machines: daemonMachines, session: daemonSessionReader },
+          {
+            machines: daemonMachines,
+            session: daemonSessionReader,
+            allowedOrigins: env.webOrigin ? [env.webOrigin] : [],
+          },
           request,
           socket,
           head,

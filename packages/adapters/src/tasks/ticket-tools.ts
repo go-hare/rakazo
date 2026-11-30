@@ -486,6 +486,11 @@ export async function updateTicket(
       | undefined;
 
     if (!wasCompleted && nowCompleted && row.parentTicketId && typeof tx.ticket.findMany === "function") {
+      // Lock the parent ticket row in strict child -> parent order so parallel sub-issue
+      // completions serialize cleanly and never duplicate aggregation or double-wake parent.
+      if (typeof tx.$queryRaw === "function") {
+        await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${row.parentTicketId} AND "spaceId" = ${input.spaceId} FOR UPDATE`;
+      }
       const parent = await tx.ticket.findFirst({
         where: { id: row.parentTicketId, spaceId: input.spaceId, boardId: board.id },
         select: {
@@ -495,6 +500,7 @@ export async function updateTicket(
           status: true,
           projectId: true,
           assigneeBotId: true,
+          customProperties: true,
         },
       });
       if (parent) {
@@ -514,27 +520,48 @@ export async function updateTicket(
               ),
             )
           ) {
-            const completedChildRefs = siblings.map(
-              (child) => `${board.ticketPrefix}-${child.number} (${child.title})`,
-            );
-            if (typeof tx.ticketComment?.create === "function") {
-              await tx.ticketComment.create({
+            const parentProps =
+              parent.customProperties &&
+              typeof parent.customProperties === "object" &&
+              !Array.isArray(parent.customProperties)
+                ? (parent.customProperties as Record<string, unknown>)
+                : {};
+            const aggSig = siblings
+              .map((child) => child.id)
+              .sort()
+              .join(",");
+            if (parentProps._subissuesAggregatedSig !== aggSig) {
+              await tx.ticket.update({
+                where: { id: parent.id },
                 data: {
-                  ticketId: parent.id,
-                  spaceId: input.spaceId,
-                  authorBotId: input.botId ?? null,
-                  authorUserId: input.botId ? null : input.userId,
-                  body: `所有子工单（${siblings.length}/${siblings.length}）均已完成：\n${completedChildRefs.map((r) => `- ${r}`).join("\n")}\n\n已自动唤醒父工单负责人进行最终汇总与验收。`,
+                  customProperties: {
+                    ...parentProps,
+                    _subissuesAggregatedSig: aggSig,
+                  } as object,
                 },
               });
+              const completedChildRefs = siblings.map(
+                (child) => `${board.ticketPrefix}-${child.number} (${child.title})`,
+              );
+              if (typeof tx.ticketComment?.create === "function") {
+                await tx.ticketComment.create({
+                  data: {
+                    ticketId: parent.id,
+                    spaceId: input.spaceId,
+                    authorBotId: input.botId ?? null,
+                    authorUserId: input.botId ? null : input.userId,
+                    body: `所有子工单（${siblings.length}/${siblings.length}）均已完成：\n${completedChildRefs.map((r) => `- ${r}`).join("\n")}\n\n已自动唤醒父工单负责人进行最终汇总与验收。`,
+                  },
+                });
+              }
+              parentAllChildrenDone = {
+                parentId: parent.id,
+                parentRef: `${board.ticketPrefix}-${parent.number}`,
+                parentTitle: parent.title,
+                parentAssigneeBotId: parent.assigneeBotId,
+                completedChildRefs,
+              };
             }
-            parentAllChildrenDone = {
-              parentId: parent.id,
-              parentRef: `${board.ticketPrefix}-${parent.number}`,
-              parentTitle: parent.title,
-              parentAssigneeBotId: parent.assigneeBotId,
-              completedChildRefs,
-            };
           }
         }
       }

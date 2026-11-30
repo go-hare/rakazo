@@ -312,4 +312,55 @@ describe("daemon team actions", () => {
     );
     expect(push.mock.calls[0]?.[1]).toMatchObject({ ok: true, requestId: "req-h1" });
   });
+
+  it("only marks ticket_update callback when status is explicitly updated", async () => {
+    vi.mocked(getTicket).mockResolvedValue({
+      ticket: { id: "tkt_1", ref: "RAK-1", title: "T", status: "doing" },
+      comments: [],
+    } as never);
+    vi.mocked(updateTicket).mockResolvedValue({
+      ticket: { id: "tkt_1", ref: "RAK-1", status: "doing" },
+    } as never);
+
+    const onTicketToolCalled = vi.fn();
+    const prisma = prismaFor(run);
+
+    // Updating only labels must NOT trigger onTicketToolCalled("ticket_update")
+    await handleDaemonTeam({
+      prisma,
+      events,
+      jobs,
+      onTicketToolCalled,
+      push,
+      frame: {
+        type: "team",
+        machineId: "machine",
+        threadId: "thread",
+        turnId: "turn",
+        requestId: "req-label",
+        tool: "ticket_update",
+        input: { id: "RAK-1", labels: ["backend"] },
+      },
+    });
+    expect(onTicketToolCalled).not.toHaveBeenCalled();
+
+    // Updating status MUST trigger onTicketToolCalled("ticket_update")
+    await handleDaemonTeam({
+      prisma,
+      events,
+      jobs,
+      onTicketToolCalled,
+      push,
+      frame: {
+        type: "team",
+        machineId: "machine",
+        threadId: "thread",
+        turnId: "turn",
+        requestId: "req-status",
+        tool: "ticket_update",
+        input: { id: "RAK-1", status: "blocked" },
+      },
+    });
+    expect(onTicketToolCalled).toHaveBeenCalledWith("ticket_update");
+  });
 });

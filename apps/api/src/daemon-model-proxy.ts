@@ -667,6 +667,7 @@ export function createUsageTapStream(
   let lineBuffer = "";
   let jsonChunks = "";
   const MAX_JSON_TAP_CHARS = 512 * 1024;
+  const MAX_SSE_LINE_CHARS = 256 * 1024;
 
   function processSseLine(line: string) {
     const trimmed = line.trim();
@@ -685,6 +686,13 @@ export function createUsageTapStream(
       controller.enqueue(chunk);
       if (isSse) {
         lineBuffer += decoder.decode(chunk, { stream: true });
+        if (lineBuffer.length > MAX_SSE_LINE_CHARS) {
+          const lastNewline = lineBuffer.lastIndexOf("\n");
+          lineBuffer = lastNewline >= 0 ? lineBuffer.slice(lastNewline + 1) : "";
+          if (lineBuffer.length > MAX_SSE_LINE_CHARS) {
+            lineBuffer = "";
+          }
+        }
         const lines = lineBuffer.split(/\r?\n/);
         lineBuffer = lines.pop() ?? "";
         for (const line of lines) processSseLine(line);

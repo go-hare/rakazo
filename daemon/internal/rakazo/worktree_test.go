@@ -90,4 +90,23 @@ func TestResolveIssueWorktreeCreatesReusesAndIsolatesConcurrently(t *testing.T) 
 	if err != nil || !ok2 || p2 != paths[0] || b2 != "issue/rak-11" {
 		t.Fatalf("expected reuse of RAK-11 worktree, got p=%q b=%q ok=%v err=%v", p2, b2, ok2, err)
 	}
+
+	// Subdirectory cwd inside repo preserves its relative path inside the worktree.
+	subDir := filepath.Join(repo, "apps", "web")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "index.ts"), []byte("export {};\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit("add", "apps/web/index.ts")
+	mustGit("commit", "-m", "add subdir")
+
+	subWt, subBranch, subOk, err := ResolveIssueWorktree(ctx, subDir, "RAK-20")
+	if err != nil || !subOk || subBranch != "issue/rak-20" {
+		t.Fatalf("expected subdir worktree, got p=%q b=%q ok=%v err=%v", subWt, subBranch, subOk, err)
+	}
+	if filepath.Base(subWt) != "web" || filepath.Base(filepath.Dir(subWt)) != "apps" {
+		t.Fatalf("expected worktree to preserve apps/web suffix, got %q", subWt)
+	}
 }
