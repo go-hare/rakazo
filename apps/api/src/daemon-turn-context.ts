@@ -1,6 +1,15 @@
 import type { ArtifactStore, SecretStore } from "@rakazo/adapter-kit";
 import { createAdapterContext } from "@rakazo/adapter-kit";
-import { BUILTIN_AGENT_SKILLS } from "@rakazo/adapters";
+import {
+  BUILTIN_AGENT_SKILLS,
+  loadBotGroupDirectory,
+  loadGroupContext,
+} from "@rakazo/adapters";
+import {
+  BOT_MESSAGE_WAKE_CUE,
+  buildBotMessageWakePrompt,
+  escapePromptData,
+} from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { personalOrOrganizationItemIn, serverSecretIn } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -38,7 +47,185 @@ interface StoredMcpSecretMaterial {
 
 const MAX_TURN_IMAGES = 6;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_GROUP_HISTORY_MESSAGES = 25;
+const MAX_GROUP_HISTORY_CHARS = 12_000;
 const RESERVED_MCP_SLUGS = new Set(["rakazo"]);
+
+function extractBlockText(
+  blocks: readonly unknown[],
+  botNameMap: ReadonlyMap<string, string>,
+): { text: string; handoffFromBotId?: string; handoffToBotId?: string; botMsg?: { fromBotId: string; fromBotName: string; text: string; intent?: "request" | "result" | "question" | "status" | "fyi" } } {
+  const parts: string[] = [];
+  let handoffFromBotId: string | undefined;
+  let handoffToBotId: string | undefined;
+  let botMsg: { fromBotId: string; fromBotName: string; text: string; intent?: "request" | "result" | "question" | "status" | "fyi" } | undefined;
+
+  for (const block of blocks) {
+    if (!block || typeof block !== "object" || !("kind" in block)) continue;
+    const record = block as Record<string, unknown>;
+    if (record.kind === "text" && typeof record.text === "string" && record.text.trim()) {
+      parts.push(record.text.trim());
+    } else if (record.kind === "handoff" && typeof record.text === "string") {
+      handoffFromBotId = typeof record.fromBotId === "string" ? record.fromBotId : undefined;
+      handoffToBotId = typeof record.toBotId === "string" ? record.toBotId : undefined;
+      const fromName = (handoffFromBotId && botNameMap.get(handoffFromBotId)) || handoffFromBotId || "teammate";
+      const toName = (handoffToBotId && botNameMap.get(handoffToBotId)) || handoffToBotId || "teammate";
+      parts.push(`[Handoff ${fromName} -> ${toName}]: ${record.text.trim()}`);
+    } else if (record.kind === "bot_message_received" && typeof record.text === "string") {
+      const fromBotId = typeof record.fromBotId === "string" ? record.fromBotId : "";
+      const fromBotName =
+        (typeof record.fromBotName === "string" && record.fromBotName.trim()) ||
+        (fromBotId && botNameMap.get(fromBotId)) ||
+        "teammate";
+      const intent =
+        record.intent === "request" ||
+        record.intent === "result" ||
+        record.intent === "question" ||
+        record.intent === "status" ||
+        record.intent === "fyi"
+          ? record.intent
+          : undefined;
+      botMsg = { fromBotId, fromBotName, text: record.text.trim(), intent };
+      parts.push(record.text.trim());
+    }
+  }
+  return { text: parts.join("\n"), handoffFromBotId, handoffToBotId, botMsg };
+}
+
+async function loadGroupIncrementalHistory(
+  prisma: PrismaClient,
+  input: {
+    threadId: string;
+    botId: string;
+    selfName: string;
+    beforeSeq?: number;
+    botNameMap: Map<string, string>;
+  },
+): Promise<string | undefined> {
+  if (typeof prisma.message?.findMany !== "function") return undefined;
+  const rows: Array<{
+    id: string;
+    seq: number;
+    role: string;
+    botId: string | null;
+    authorUserId: string | null;
+    blocks: Prisma.JsonValue;
+  }> = await prisma.message
+    .findMany({
+      where: {
+        threadId: input.threadId,
+        ...(typeof input.beforeSeq === "number" ? { seq: { lt: input.beforeSeq } } : {}),
+      },
+      orderBy: { seq: "desc" },
+      take: MAX_GROUP_HISTORY_MESSAGES + 5,
+      select: {
+        id: true,
+        seq: true,
+        role: true,
+        botId: true,
+        authorUserId: true,
+        blocks: true,
+      },
+    })
+    .catch(() => []);
+  if (!rows.length) return undefined;
+
+  // Keep unseen messages since this bot's own previous turn in the group.
+  const unseenDesc: typeof rows = [];
+  for (const row of rows) {
+    if (row.role === "bot" && row.botId === input.botId) {
+      break;
+    }
+    unseenDesc.push(row);
+    if (unseenDesc.length >= MAX_GROUP_HISTORY_MESSAGES) break;
+  }
+  if (!unseenDesc.length) return undefined;
+
+  const userIds = Array.from(
+    new Set(
+      unseenDesc
+        .map((row) => row.authorUserId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    ),
+  );
+  const missingBotIds = Array.from(
+    new Set(
+      unseenDesc
+        .map((row) => row.botId)
+        .filter(
+          (id): id is string =>
+            typeof id === "string" && id.length > 0 && !input.botNameMap.has(id),
+        ),
+    ),
+  );
+
+  const userNameMap = new Map<string, string>();
+  const [users, extraBots] = await Promise.all([
+    userIds.length && typeof prisma.user?.findMany === "function"
+      ? prisma.user
+          .findMany({
+            where: { id: { in: userIds } },
+            select: { id: true, name: true },
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+    missingBotIds.length && typeof prisma.bot?.findMany === "function"
+      ? prisma.bot
+          .findMany({
+            where: { id: { in: missingBotIds } },
+            select: { id: true, name: true },
+          })
+          .catch(() => [])
+      : Promise.resolve([]),
+  ]);
+  for (const u of users) {
+    if (u.id && u.name) userNameMap.set(u.id, u.name);
+  }
+  for (const b of extraBots) {
+    if (b.id && b.name) input.botNameMap.set(b.id, b.name);
+  }
+
+  const lines: string[] = [];
+  let totalChars = 0;
+  for (const row of unseenDesc.reverse()) {
+    const blocks = Array.isArray(row.blocks) ? row.blocks : [];
+    const extracted = extractBlockText(blocks, input.botNameMap);
+    const body = extracted.text.trim();
+    if (!body) continue;
+
+    let line: string;
+    if (extracted.handoffFromBotId) {
+      line = body;
+    } else if (row.role === "user") {
+      const userName = row.authorUserId ? userNameMap.get(row.authorUserId)?.trim() : undefined;
+      const userLabel = userName ? `User ${userName}` : "User";
+      line = `[${userLabel}]: ${body}`;
+    } else if (row.role === "bot") {
+      const botName = (row.botId ? input.botNameMap.get(row.botId) : undefined) || "Bot";
+      line = `[${botName}]: ${body}`;
+    } else {
+      line = `[System]: ${body}`;
+    }
+
+    if (totalChars + line.length > MAX_GROUP_HISTORY_CHARS) {
+      const remaining = MAX_GROUP_HISTORY_CHARS - totalChars;
+      if (remaining > 120) {
+        lines.push(`${line.slice(0, remaining - 3)}...`);
+      }
+      break;
+    }
+    lines.push(line);
+    totalChars += line.length + 1;
+  }
+
+  if (!lines.length) return undefined;
+  return [
+    "<group_chat_history>",
+    "Recent messages in this group chat since your last turn (for context only):",
+    escapePromptData(lines.join("\n")),
+    "</group_chat_history>",
+  ].join("\n");
+}
 
 function stringRecord(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
@@ -260,8 +447,10 @@ export async function loadDaemonTurnContext(
     deps.prisma.run.findUnique({
       where: { id: input.runId },
       select: {
+        threadId: true,
         task: { select: { prompt: true } },
-        sourceMessage: { select: { blocks: true } },
+        thread: { select: { id: true, groupId: true } },
+        sourceMessage: { select: { id: true, seq: true, role: true, botId: true, blocks: true } },
       },
     }),
     deps.prisma.bot?.findFirst
@@ -274,21 +463,87 @@ export async function loadDaemonTurnContext(
     loadTurnSkills(deps.prisma, input),
   ]);
 
+  const selfName = bot?.name?.trim() || "Bot";
+  const groupId = run?.thread?.groupId ?? null;
+  const threadId = run?.thread?.id ?? run?.threadId;
+  const botNameMap = new Map<string, string>([[input.botId, selfName]]);
+
+  let groupSystemContext: string | undefined;
+  let groupHistoryText: string | undefined;
+  if (groupId && typeof deps.prisma.chatGroup?.findUnique === "function") {
+    const groupRow = await deps.prisma.chatGroup
+      .findUnique({
+        where: { id: groupId },
+        select: {
+          members: {
+            where: { bot: { archivedAt: null } },
+            select: { bot: { select: { id: true, name: true } } },
+          },
+        },
+      })
+      .catch(() => null);
+    for (const member of groupRow?.members ?? []) {
+      if (member.bot?.id && member.bot.name) {
+        botNameMap.set(member.bot.id, member.bot.name);
+      }
+    }
+    const [ctxText, historyText] = await Promise.all([
+      loadGroupContext(deps.prisma, groupId, { id: input.botId, name: selfName }).catch(
+        () => undefined,
+      ),
+      threadId
+        ? loadGroupIncrementalHistory(deps.prisma, {
+            threadId,
+            botId: input.botId,
+            selfName,
+            beforeSeq: run?.sourceMessage?.seq,
+            botNameMap,
+          })
+        : Promise.resolve(undefined),
+    ]);
+    groupSystemContext = ctxText;
+    groupHistoryText = historyText;
+  } else if (!groupId && typeof deps.prisma.chatGroup?.findMany === "function") {
+    groupSystemContext = await loadBotGroupDirectory(deps.prisma, {
+      botId: input.botId,
+      spaceId: input.spaceId,
+    }).catch(() => undefined);
+  }
+
   const blocks = Array.isArray(run?.sourceMessage?.blocks) ? run.sourceMessage.blocks : [];
-  const prompt = run?.task?.prompt.trim();
-  const text =
-    prompt ||
-    blocks
-      .flatMap((block) =>
-        block &&
-        typeof block === "object" &&
-        "kind" in block &&
-        block.kind === "text" &&
-        "text" in block
-          ? [String(block.text)]
-          : [],
-      )
-      .join("\n");
+  const extractedSource = extractBlockText(blocks, botNameMap);
+  const prompt = run?.task?.prompt?.trim() ?? "";
+  let triggerText = prompt || extractedSource.text;
+
+  if (extractedSource.handoffFromBotId && triggerText) {
+    const fromName =
+      botNameMap.get(extractedSource.handoffFromBotId) || extractedSource.handoffFromBotId;
+    if (!triggerText.startsWith("[Handoff ")) {
+      triggerText = `[Handoff from ${fromName} (id: ${extractedSource.handoffFromBotId}) to you]:\n${triggerText}`;
+    }
+  } else if (
+    !groupId &&
+    extractedSource.botMsg &&
+    !triggerText.startsWith(BOT_MESSAGE_WAKE_CUE)
+  ) {
+    triggerText = buildBotMessageWakePrompt({
+      from: {
+        id: extractedSource.botMsg.fromBotId,
+        name: extractedSource.botMsg.fromBotName,
+      },
+      text: extractedSource.botMsg.text || triggerText,
+      intent: extractedSource.botMsg.intent,
+    });
+  }
+
+  const text = groupHistoryText
+    ? `${groupHistoryText}\n\nCurrent message for you:\n${triggerText}`
+    : triggerText;
+
+  const systemParts = [buildBotSystemPrompt(bot), groupSystemContext].filter(
+    (part): part is string => Boolean(part && part.trim()),
+  );
+  const system = systemParts.length ? systemParts.join("\n\n") : undefined;
 
   const images: DaemonTurnImage[] = [];
   if (deps.artifacts && blocks.length) {
@@ -340,7 +595,7 @@ export async function loadDaemonTurnContext(
 
   return {
     text,
-    system: buildBotSystemPrompt(bot),
+    system,
     images,
     mcp,
     skills,

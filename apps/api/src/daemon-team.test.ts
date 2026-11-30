@@ -2,6 +2,7 @@ import {
   commentTicket,
   createTicket,
   getTicket,
+  handoffToGroupBot,
   listBoardTickets,
   messageBot,
   updateTicket,
@@ -270,5 +271,45 @@ describe("daemon team actions", () => {
       { spaceId: "space", botId: "sender", userId: "user", id: "tkt_1", body: "Started working" },
     );
     expect(push.mock.calls[2]?.[1]).toMatchObject({ ok: true, requestId: "req-t3" });
+  });
+
+  it("passes active run lease into handoffToGroupBot", async () => {
+    vi.mocked(handoffToGroupBot).mockResolvedValue({
+      ok: true,
+      botId: "peer",
+      runId: "run-next",
+      groupId: "group",
+      groupName: "Desk",
+      note: "Handoff recorded.",
+    });
+    const leasedRun = { ...run, leaseOwner: "daemon", leaseFence: 7 };
+    await handleDaemonTeam({
+      prisma: prismaFor(leasedRun),
+      events,
+      jobs,
+      push,
+      frame: {
+        type: "team",
+        machineId: "machine",
+        threadId: "thread",
+        turnId: "turn",
+        requestId: "req-h1",
+        tool: "handoff_to_bot",
+        input: { confirm_name: "Ops", message: "Take over QA." },
+      },
+    });
+    expect(handoffToGroupBot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runLease: { runId: "run", owner: "daemon", fence: 7 },
+      }),
+      expect.objectContaining({ id: "run", botId: "sender" }),
+      "group",
+      expect.objectContaining({
+        confirm_name: "Ops",
+        message: "Take over QA.",
+        deliveryKey: "req-h1",
+      }),
+    );
+    expect(push.mock.calls[0]?.[1]).toMatchObject({ ok: true, requestId: "req-h1" });
   });
 });

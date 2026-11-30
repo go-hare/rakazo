@@ -8,7 +8,10 @@ import {
   BUILTIN_AGENT_SKILLS,
   createMachines,
   isSupportedDaemonAgent,
+  reportBotMessageWait,
+  returnBotMessageOutcome,
   RunJobPublisher,
+  stripNoResponseReply,
 } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { BoardEvents, FinalizeRunInput, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -112,7 +115,7 @@ export function startDaemonMachines(
       };
       turns.set(turnId, turn);
       if (frame.type === "ask" && typeof frame.summary === "string") {
-        await openDaemonAsk(prisma, events, frame, boardEvents);
+        await openDaemonAsk(prisma, events, frame, boardEvents, jobs);
         return;
       }
       if (frame.type === "usage") {
@@ -139,6 +142,8 @@ export function startDaemonMachines(
             usage: turn.usage,
           },
           boardEvents,
+          events,
+          jobs,
         );
         turns.delete(turnId);
         return;
@@ -224,6 +229,8 @@ export function startDaemonMachines(
           blocks: turns.has(turnId) ? blocksOf(turns.get(turnId)!) : [],
         },
         boardEvents,
+        events,
+        jobs,
       );
       turns.delete(turnId);
     },
@@ -937,6 +944,8 @@ async function completeDaemonTurn(
     usage?: { input: number; output: number };
   },
   boardEvents?: BoardEvents,
+  events?: Pick<ThreadEvents, "append" | "notify">,
+  jobs?: JobPublisher,
 ) {
   const run = await prisma.run.findFirst({
     where: {
@@ -952,13 +961,22 @@ async function completeDaemonTurn(
       botId: true,
       taskId: true,
       ticketId: true,
+      trigger: true,
+      sourceMessageId: true,
       leaseOwner: true,
       leaseFence: true,
+      bot: { select: { name: true } },
       attempts: { where: { status: "running" }, select: { id: true, fence: true } },
     },
   });
   const attempt = run?.attempts.find((item) => item.fence === run.leaseFence) ?? run?.attempts[0];
   if (!run || !attempt || !run.leaseOwner) return;
+  const rawBlocks: MessageBlock[] =
+    frame.blocks ?? (frame.text ? [{ kind: "text", text: frame.text }] : []);
+  const stripped = frame.ok
+    ? stripNoResponseReply(frame.text, rawBlocks)
+    : { assembled: frame.text, blocks: rawBlocks };
+  let finalized = false;
   try {
     await finalizeRun(
       prisma,
@@ -973,7 +991,7 @@ async function completeDaemonTurn(
             leaseOwner: run.leaseOwner,
             leaseFence: run.leaseFence,
             outcome: "completed",
-            blocks: frame.blocks ?? (frame.text ? [{ kind: "text", text: frame.text }] : []),
+            blocks: stripped.blocks,
           }
         : failed(
             run,
@@ -985,6 +1003,7 @@ async function completeDaemonTurn(
             frame.blocks,
           ),
     );
+    finalized = true;
   } catch (error) {
     if (error instanceof RunHistoryWriteError) {
       getLogger().debug("daemon turn finalize skipped (stale lease)", {
@@ -994,6 +1013,21 @@ async function completeDaemonTurn(
     } else {
       throw error;
     }
+  }
+  if (finalized && run.trigger === "bot_message" && events && jobs) {
+    const returnText = frame.ok
+      ? stripped.assembled.trim() || "(completed without a message)"
+      : `Failed: ${frame.error ?? "The agent failed."}`;
+    await returnBotMessageOutcome(
+      { prisma, events: events as ThreadEvents, jobs },
+      run,
+      { id: run.botId, name: run.bot?.name ?? "Bot" },
+      returnText,
+      frame.ok ? "result" : "status",
+      { forceUnread: true },
+    ).catch((err) => {
+      getLogger().warn("daemon bot_message outcome return failed", { runId: run.id, error: err });
+    });
   }
   if (
     frame.usage &&
@@ -1060,6 +1094,7 @@ async function openDaemonAsk(
   events: Pick<ThreadEvents, "append" | "notify">,
   frame: Record<string, unknown>,
   boardEvents?: BoardEvents,
+  jobs?: JobPublisher,
 ) {
   const machineId = typeof frame.machineId === "string" ? frame.machineId : "";
   const connectionId = typeof frame.connectionId === "string" ? frame.connectionId : "";
@@ -1135,13 +1170,33 @@ async function openDaemonAsk(
     await events.notify(threadId, created.seq).catch((error) => {
       getLogger().error("daemon ask realtime notification", error);
     });
-    if (boardEvents) {
-      const run = await prisma.run
-        .findUnique({ where: { id: runId }, select: { ticketId: true } })
-        .catch(() => null);
-      if (run?.ticketId) {
-        await boardEvents.notify(spaceId, { ticketId: run.ticketId }).catch(() => undefined);
-      }
+    const run = await prisma.run
+      .findUnique({
+        where: { id: runId },
+        select: {
+          id: true,
+          spaceId: true,
+          threadId: true,
+          botId: true,
+          userId: true,
+          trigger: true,
+          sourceMessageId: true,
+          ticketId: true,
+          bot: { select: { name: true } },
+        },
+      })
+      .catch(() => null);
+    if (run?.ticketId && boardEvents) {
+      await boardEvents.notify(spaceId, { ticketId: run.ticketId }).catch(() => undefined);
+    }
+    if (run && run.trigger === "bot_message" && jobs) {
+      await reportBotMessageWait(
+        { prisma, events: events as ThreadEvents, jobs },
+        run,
+        { id: run.botId, name: run.bot?.name ?? "Bot" },
+        summary,
+        attemptId,
+      ).catch(() => undefined);
     }
   }
 }

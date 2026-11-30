@@ -200,4 +200,156 @@ describe("loadDaemonTurnContext", () => {
     expect(ctx.skills[1]?.name).toBe("Interrogate");
     expect(ctx.skills[1]?.content.length).toBeGreaterThan(20);
   });
+
+  it("injects group member roster, incremental unseen group messages, and handoff attribution", async () => {
+    const prisma = {
+      run: {
+        findUnique: vi.fn().mockResolvedValue({
+          threadId: "thread-g1",
+          task: { prompt: "Please verify the build output." },
+          thread: { id: "thread-g1", groupId: "group-1" },
+          sourceMessage: {
+            id: "msg-5",
+            seq: 5,
+            role: "bot",
+            botId: "bot-chief",
+            blocks: [
+              {
+                kind: "handoff",
+                fromBotId: "bot-chief",
+                toBotId: "bot-cc",
+                text: "Please verify the build output.",
+                hop: 1,
+              },
+            ],
+          },
+        }),
+      },
+      bot: {
+        findFirst: vi.fn().mockResolvedValue({
+          name: "cc",
+          description: "Cloud sandbox engineer",
+          instructions: "Be concise.",
+        }),
+      },
+      chatGroup: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "group-1",
+          name: "Core Dev",
+          members: [
+            { bot: { id: "bot-chief", name: "Chief", description: "Tech lead" } },
+            { bot: { id: "bot-cc", name: "cc", description: "Cloud sandbox engineer" } },
+          ],
+        }),
+      },
+      user: {
+        findMany: vi.fn().mockResolvedValue([{ id: "user-1", name: "Alice" }]),
+      },
+      message: {
+        findMany: vi.fn().mockResolvedValue([
+          // Ordered seq desc; stops at msg-2 because bot-cc already saw up through its own msg-2
+          {
+            id: "msg-4",
+            seq: 4,
+            role: "bot",
+            botId: "bot-chief",
+            authorUserId: null,
+            blocks: [{ kind: "text", text: "Build passed with code ALPHA-42." }],
+          },
+          {
+            id: "msg-3",
+            seq: 3,
+            role: "user",
+            botId: null,
+            authorUserId: "user-1",
+            blocks: [{ kind: "text", text: "@Chief check build and pass to cc" }],
+          },
+          {
+            id: "msg-2",
+            seq: 2,
+            role: "bot",
+            botId: "bot-cc",
+            authorUserId: null,
+            blocks: [{ kind: "text", text: "My earlier turn that should be excluded." }],
+          },
+        ]),
+      },
+      botMcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+      mcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as PrismaClient;
+
+    const ctx = await loadDaemonTurnContext(
+      { prisma },
+      { runId: "run-g1", botId: "bot-cc", spaceId: "space-1", userId: "user-1" },
+    );
+
+    expect(ctx.system).toContain("Role: Cloud sandbox engineer");
+    expect(ctx.system).toContain('You are in the group chat "Core Dev".');
+    expect(ctx.system).toContain("Chief");
+    expect(ctx.system).toContain("handoff_to_bot");
+
+    expect(ctx.text).toContain("<group_chat_history>");
+    expect(ctx.text).toContain("[User Alice]: @Chief check build and pass to cc");
+    expect(ctx.text).toContain("[Chief]: Build passed with code ALPHA-42.");
+    expect(ctx.text).not.toContain("My earlier turn that should be excluded.");
+    expect(ctx.text).toContain("[Handoff from Chief (id: bot-chief) to you]:");
+    expect(ctx.text).toContain("Please verify the build output.");
+  });
+
+  it("wraps raw bot_message_received triggers with sender identity and lists bot groups in DM", async () => {
+    const prisma = {
+      run: {
+        findUnique: vi.fn().mockResolvedValue({
+          threadId: "thread-dm",
+          task: { prompt: "Summarize the deployment status." },
+          thread: { id: "thread-dm", groupId: null },
+          sourceMessage: {
+            id: "msg-dm-1",
+            seq: 1,
+            role: "bot",
+            botId: "bot-chief",
+            blocks: [
+              {
+                kind: "bot_message_received",
+                fromBotId: "bot-chief",
+                fromBotName: "Chief",
+                text: "Summarize the deployment status.",
+                intent: "request",
+              },
+            ],
+          },
+        }),
+      },
+      bot: {
+        findFirst: vi.fn().mockResolvedValue({
+          name: "cc",
+          description: "Ops bot",
+          instructions: "",
+        }),
+      },
+      chatGroup: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "group-1",
+            name: "Core Dev",
+            members: [
+              { bot: { id: "bot-chief", name: "Chief" } },
+              { bot: { id: "bot-cc", name: "cc" } },
+            ],
+          },
+        ]),
+      },
+      botMcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+      mcpServer: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as PrismaClient;
+
+    const ctx = await loadDaemonTurnContext(
+      { prisma },
+      { runId: "run-dm-1", botId: "bot-cc", spaceId: "space-1", userId: "user-1" },
+    );
+
+    expect(ctx.text).toContain("[bot] A message just arrived from another of your user's bots: Chief (id: bot-chief).");
+    expect(ctx.text).toContain("Summarize the deployment status.");
+    expect(ctx.system).toContain("Core Dev");
+  });
 });

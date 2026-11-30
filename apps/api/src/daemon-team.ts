@@ -66,6 +66,8 @@ export async function handleDaemonTeam(input: {
         botId: true,
         userId: true,
         sourceMessageId: true,
+        leaseOwner: true,
+        leaseFence: true,
         bot: { select: { name: true } },
         thread: { select: { groupId: true } },
       },
@@ -99,6 +101,8 @@ async function runTeamTool(
     botId: string;
     userId: string;
     sourceMessageId: string | null;
+    leaseOwner?: string | null;
+    leaseFence?: number | null;
     bot: { name: string };
     thread: { groupId: string | null } | null;
   },
@@ -120,6 +124,9 @@ async function runTeamTool(
     prisma: input.prisma,
     events: input.events as ThreadEvents,
     jobs: input.jobs,
+    ...(run.leaseOwner && typeof run.leaseFence === "number"
+      ? { runLease: { runId: run.id, owner: run.leaseOwner, fence: run.leaseFence } }
+      : {}),
   };
   const sender = { id: run.botId, name: run.bot.name };
   if (tool === "message_bot") {

@@ -240,6 +240,7 @@ export {
 export * from "./runs/assembly/current-time.prompt.js";
 export * from "./runs/assembly/run-runtime.js";
 export { createRunTrustLoaders } from "./runs/assembly/run-trust.js";
+export { isNoResponseReply, NO_RESPONSE, stripNoResponseReply } from "./runs/assembly/silent-reply.js";
 export * from "./runs/executor/executor.js";
 export * from "./runs/labs-env.js";
 export { notifyMemberMessage } from "./runs/lifecycle/run-notifications.js";
