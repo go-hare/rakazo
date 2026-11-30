@@ -81,7 +81,7 @@ export function startDaemonMachines(
       };
       turns.set(turnId, turn);
       if (frame.type === "ask" && typeof frame.summary === "string") {
-        await openDaemonAsk(prisma, events, frame);
+        await openDaemonAsk(prisma, events, frame, boardEvents);
         return;
       }
       if (frame.type === "done") {
@@ -166,12 +166,18 @@ export function startDaemonMachines(
         });
     },
     async (machineId, turnId) => {
-      await completeDaemonTurn(prisma, machineId, turnId, {
-        ok: false,
-        error: "Connection lost before the turn completed.",
-        text: turns.get(turnId)?.text ?? "",
-        blocks: turns.has(turnId) ? blocksOf(turns.get(turnId)!) : [],
-      });
+      await completeDaemonTurn(
+        prisma,
+        machineId,
+        turnId,
+        {
+          ok: false,
+          error: "Connection lost before the turn completed.",
+          text: turns.get(turnId)?.text ?? "",
+          blocks: turns.has(turnId) ? blocksOf(turns.get(turnId)!) : [],
+        },
+        boardEvents,
+      );
       turns.delete(turnId);
     },
   );
@@ -565,6 +571,7 @@ async function openDaemonAsk(
   prisma: PrismaClient,
   events: Pick<ThreadEvents, "append" | "notify">,
   frame: Record<string, unknown>,
+  boardEvents?: BoardEvents,
 ) {
   const machineId = typeof frame.machineId === "string" ? frame.machineId : "";
   const connectionId = typeof frame.connectionId === "string" ? frame.connectionId : "";
@@ -640,6 +647,14 @@ async function openDaemonAsk(
     await events.notify(threadId, created.seq).catch((error) => {
       getLogger().error("daemon ask realtime notification", error);
     });
+    if (boardEvents) {
+      const run = await prisma.run
+        .findUnique({ where: { id: runId }, select: { ticketId: true } })
+        .catch(() => null);
+      if (run?.ticketId) {
+        await boardEvents.notify(spaceId, { ticketId: run.ticketId }).catch(() => undefined);
+      }
+    }
   }
 }
 

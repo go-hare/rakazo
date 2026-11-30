@@ -606,4 +606,19 @@ func TestPromptSystemSync(t *testing.T) {
 	if !strings.Contains(got, "[Updated Bot Instructions") || !strings.Contains(got, "Always append [BOT_SYS_OK].") || !strings.HasSuffix(got, "Hello") {
 		t.Fatalf("unexpected resumed prompt composition: %q", got)
 	}
+
+	// On fresh-session retry (savedSessionID == ""), non-file CLIs (codex) must re-inject
+	// Bot instructions while claude drops any resumed prefix and uses --append-system-prompt-file.
+	codexResumed := buildTurnPrompt("Hello", "codex", "Follow rule X", "hash-a", "sess-2", "sess-2\nhash-a")
+	if codexResumed != "Hello" {
+		t.Fatalf("expected resumed codex with matching marker to keep base prompt, got %q", codexResumed)
+	}
+	codexRetry := buildTurnPrompt("Hello", "codex", "Follow rule X", "hash-a", "", "")
+	if !strings.Contains(codexRetry, "[Bot Instructions") || !strings.Contains(codexRetry, "Follow rule X") {
+		t.Fatalf("expected fresh codex retry to re-inject Bot instructions, got %q", codexRetry)
+	}
+	claudeRetry := buildTurnPrompt("Hello", "claude", "Follow rule X", "hash-a", "", "")
+	if claudeRetry != "Hello" {
+		t.Fatalf("expected fresh claude retry to omit inline prefix (uses --append-system-prompt-file), got %q", claudeRetry)
+	}
 }

@@ -211,7 +211,7 @@ export function boardsRoutes(ctx: RouterContext) {
         const board = await resolveSpaceBoard(deps.prisma, context.actor.spaceId, input.boardId);
         const normalized = normalizeBoardWorkflow(input.workflow);
 
-        // Verify referenced handler bots belong to this space and are active.
+        // Verify referenced handler bots belong to the acting user in this space and are active.
         const handlerBotIds = Array.from(
           new Set(
             normalized.steps.flatMap((step) =>
@@ -219,20 +219,8 @@ export function boardsRoutes(ctx: RouterContext) {
             ),
           ),
         );
-        if (handlerBotIds.length > 0) {
-          const bots = await deps.prisma.bot.findMany({
-            where: {
-              id: { in: handlerBotIds },
-              spaceId: context.actor.spaceId,
-              archivedAt: null,
-            },
-            select: { id: true },
-          });
-          const validIds = new Set(bots.map((b) => b.id));
-          const missing = handlerBotIds.find((id) => !validIds.has(id));
-          if (missing) {
-            throw new ORPCError("BAD_REQUEST", { message: "Unknown handler bot in workflow." });
-          }
+        for (const botId of handlerBotIds) {
+          await repos.getBot(context.actor, botId);
         }
 
         const stepKeySet = new Set(normalized.steps.map((s) => s.statusKey));
@@ -251,7 +239,7 @@ export function boardsRoutes(ctx: RouterContext) {
             const dest = mapping[item.status];
             if (!dest || !stepKeySet.has(dest)) {
               throw new ORPCError("BAD_REQUEST", {
-                message: `Status "${item.status}" still has ${item.status ? item._count._all : 0} ticket(s); provide statusMapping to migrate them.`,
+                message: `Status "${item.status}" still has ${item._count._all} ticket(s); provide statusMapping to migrate them.`,
               });
             }
           }
@@ -563,8 +551,8 @@ export function boardsRoutes(ctx: RouterContext) {
           const latestSnapshot = await deps.prisma.event.findFirst({
             where: {
               threadId: ticket.threadId,
-              type: "message.delta",
-              createdAt: { gte: activeRun.startedAt ?? activeRun.createdAt },
+              runId: activeRun.id,
+              type: "thread.progress",
             },
             orderBy: [{ seq: "desc" }],
           });

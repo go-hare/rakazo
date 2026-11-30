@@ -77,6 +77,17 @@ export function BoardPage() {
 
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_BOARD_FILTERS);
   const [prefs, setPrefs] = useState<BoardDisplayPrefs>(() => loadDisplayPrefs(params.get("view")));
+
+  // Prune stale status filters if the active workflow removed a custom column.
+  useEffect(() => {
+    const wf = boardQuery.data?.workflow;
+    if (!wf) return;
+    const valid = new Set(wf.steps.map((s) => s.statusKey));
+    setFilters((prev) => {
+      if (prev.statuses.length === 0 || prev.statuses.every((s) => valid.has(s))) return prev;
+      return { ...prev, statuses: prev.statuses.filter((s) => valid.has(s)) };
+    });
+  }, [boardQuery.data?.workflow]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const lastSelectedRef = useRef<string | null>(null);
   const [peekTicketId, setPeekTicketId] = useState<string | null>(null);

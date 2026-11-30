@@ -491,21 +491,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 	}
 
 	savedSessionID := r.sessions.Lookup(frame.BotID, frame.Agent, frame.ThreadID)
-	prompt := composePrompt(frame.Text, frame.Volatile)
-
-	systemHash := agent.HashWarmBrief(frame.System)
-	systemAppliedPath := filepath.Join(sessionDir, "system_applied.key")
-	if strings.TrimSpace(frame.System) != "" {
-		appliedRawBytes, _ := os.ReadFile(systemAppliedPath)
-		appliedRaw := strings.TrimSpace(string(appliedRawBytes))
-		expectedApplied := ""
-		if savedSessionID != "" && systemHash != "" {
-			expectedApplied = savedSessionID + "\n" + systemHash
-		}
-		if needsPromptSystemSync(frame.Agent, savedSessionID, appliedRaw, expectedApplied) {
-			prompt = composePromptWithSystemInstructions(prompt, frame.System, savedSessionID != "")
-		}
-	}
+	basePrompt := composePrompt(frame.Text, frame.Volatile)
 
 	addDirs := append([]string(nil), frame.AddDirs...)
 	if len(frame.Images) > 0 {
@@ -514,10 +500,16 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 			r.logger.Warn("failed to stage turn images", "turn_id", frame.TurnID, "error", err)
 		} else if len(imgPaths) > 0 {
 			addDirs = append(addDirs, imgDir)
-			prompt = composePromptWithImages(prompt, imgPaths)
+			basePrompt = composePromptWithImages(basePrompt, imgPaths)
 		}
 		pruneOldTurnAttachments(filepath.Join(sessionDir, "attachments"), time.Now().Add(-turnAttachmentsMaxAge))
 	}
+
+	systemHash := agent.HashWarmBrief(frame.System)
+	systemAppliedPath := filepath.Join(sessionDir, "system_applied.key")
+	appliedRawBytes, _ := os.ReadFile(systemAppliedPath)
+	appliedRaw := strings.TrimSpace(string(appliedRawBytes))
+	prompt := buildTurnPrompt(basePrompt, frame.Agent, frame.System, systemHash, savedSessionID, appliedRaw)
 
 	opts := agent.ExecOptions{
 		Cwd:                    frame.Cwd,
@@ -678,6 +670,7 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		opts.ResumeSessionID = ""
 		opts.ResumeExpected = false
 		savedSessionID = ""
+		prompt = buildTurnPrompt(basePrompt, frame.Agent, frame.System, systemHash, "", "")
 		res, ok, streamedText, sawToolUse, err = runOnce(opts)
 		if err != nil {
 			r.settleAndEmitDone(turn, emit, false, err.Error())
@@ -970,6 +963,20 @@ func composePrompt(text, volatile string) string {
 		return volatile
 	}
 	return text + "\n\n" + volatile
+}
+
+func buildTurnPrompt(basePrompt, agentKind, system, systemHash, savedSessionID, appliedRaw string) string {
+	if strings.TrimSpace(system) == "" {
+		return basePrompt
+	}
+	expectedApplied := ""
+	if savedSessionID != "" && systemHash != "" {
+		expectedApplied = savedSessionID + "\n" + systemHash
+	}
+	if needsPromptSystemSync(agentKind, savedSessionID, appliedRaw, expectedApplied) {
+		return composePromptWithSystemInstructions(basePrompt, system, savedSessionID != "")
+	}
+	return basePrompt
 }
 
 // needsPromptSystemSync reports whether Bot instructions must be synced into
