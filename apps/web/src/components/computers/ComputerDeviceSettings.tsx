@@ -1,42 +1,18 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot } from "@rakazo/contracts";
-import { Button, Field, FieldLabel, Input, OptionSelect } from "@rakazo/ui-web";
+import { Button } from "@rakazo/ui-web";
 import { queryOptions } from "@tanstack/react-query";
-import { RefreshCw, Terminal } from "lucide-react";
-import { useCallback, useEffect, useId, useState } from "react";
-import type {
-  DaemonMachine,
-  DaemonMachineAgent,
-  DaemonPermissionMode,
-  DaemonPin,
-} from "../../lib/daemon-machines";
+import { ArrowUpRight, RefreshCw, Terminal } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import type { DaemonMachine, DaemonPin } from "../../lib/daemon-machines";
 import {
-  DAEMON_PERMISSION_OPTIONS,
   listDaemonMachines,
-  pinDaemonMachine,
   probeDaemonMachine,
   refreshDaemonMachinesCache,
   revokeDaemonMachine,
 } from "../../lib/daemon-machines";
 import { rpc } from "../../lib/query/rpc";
 import { SettingsGroup, SettingsRow } from "../settings/SettingsRows";
-
-const FALLBACK_AGENTS = [
-  "claude",
-  "codex",
-  "grok",
-  "cursor",
-  "opencode",
-  "antigravity",
-  "copilot",
-  "hermes",
-  "pi",
-  "omp",
-  "qwen",
-  "kimi",
-  "kiro",
-  "devin",
-] as const;
 
 export function userDevicesQuery(userId: string | null) {
   return queryOptions({
@@ -56,48 +32,18 @@ export function useThisComputer() {
   };
 }
 
-function agentOptionsFor(
-  machine: DaemonMachine | undefined,
-  currentAgent: string | undefined,
-): Array<{ id: string; label: string }> {
-  const discovered: DaemonMachineAgent[] = machine?.agents ?? [];
-  const options: Array<{ id: string; label: string }> = [];
-  const seen = new Set<string>();
-  if (discovered.length > 0) {
-    for (const item of discovered) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      options.push({
-        id: item.id,
-        label: item.version ? `${item.id} (${item.version})` : item.id,
-      });
-    }
-  } else {
-    for (const id of FALLBACK_AGENTS) {
-      seen.add(id);
-      options.push({ id, label: id });
-    }
-  }
-  if (currentAgent && !seen.has(currentAgent)) {
-    options.unshift({ id: currentAgent, label: currentAgent });
-  }
-  return options;
-}
-
-export function ComputerDeviceSettings() {
+export function ComputerDeviceSettings({
+  onOpenBot,
+}: {
+  onOpenBot?: (botId: string) => void;
+} = {}) {
   const { t } = useLingui();
   const [machines, setMachines] = useState<DaemonMachine[]>([]);
   const [pins, setPins] = useState<Record<string, DaemonPin>>({});
-  const [selectedMachines, setSelectedMachines] = useState<Record<string, string>>({});
-  const [selectedAgents, setSelectedAgents] = useState<Record<string, string>>({});
-  const [selectedPermissions, setSelectedPermissions] = useState<
-    Record<string, DaemonPermissionMode>
-  >({});
   const [bots, setBots] = useState<Bot[]>([]);
   const [pending, setPending] = useState(false);
   const [probingMachineId, setProbingMachineId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const cwdId = useId();
 
   const load = useCallback(async () => {
     const [listed, listedBots] = await Promise.all([
@@ -115,39 +61,11 @@ export function ComputerDeviceSettings() {
     void load();
   }, [load]);
 
-  async function save(
-    botId: string,
-    machineId: string,
-    cwd: string,
-    agent: string,
-    permission?: DaemonPermissionMode,
-  ) {
-    const directory = cwd.trim();
-    if (machineId && !directory) return;
-    setPending(true);
-    setError(null);
-    try {
-      await pinDaemonMachine(botId, machineId, directory, agent, permission);
-      setSelectedMachines(({ [botId]: _, ...rest }) => rest);
-      setSelectedAgents(({ [botId]: _, ...rest }) => rest);
-      setSelectedPermissions(({ [botId]: _, ...rest }) => rest);
-      void refreshDaemonMachinesCache(true);
-    } catch {
-      setError(t`Could not change`);
-    } finally {
-      await load();
-      setPending(false);
-    }
-  }
-
   async function remove(machineId: string) {
     setPending(true);
     setError(null);
     try {
       await revokeDaemonMachine(machineId);
-      setSelectedMachines((prev) =>
-        Object.fromEntries(Object.entries(prev).filter(([, id]) => id !== machineId)),
-      );
       void refreshDaemonMachinesCache(true);
     } catch {
       setError(t`Could not change`);
@@ -172,8 +90,6 @@ export function ComputerDeviceSettings() {
     }
   }
 
-  const shownBots = machines.length > 0 ? bots : bots.filter((bot) => Boolean(pins[bot.id]));
-
   return (
     <SettingsGroup title={<Trans>Computers</Trans>} data-testid="computer-devices">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-3 text-body-sm text-muted-foreground">
@@ -185,7 +101,7 @@ export function ComputerDeviceSettings() {
         </code>
       </div>
       {machines.map((machine) => (
-        <div key={machine.id} className="border-b border-border/50 last:border-b-0">
+        <div key={machine.id} className="border-t border-border/50">
           <SettingsRow
             label={
               <div className="min-w-0">
@@ -264,14 +180,27 @@ export function ComputerDeviceSettings() {
                     ) : null}
                     <div className="flex flex-wrap items-center gap-1 pt-0.5">
                       {boundBots.length > 0 ? (
-                        boundBots.map((bot) => (
-                          <span
-                            key={bot.id}
-                            className="inline-flex items-center rounded-md border border-border/60 bg-muted/50 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground"
-                          >
-                            {bot.name}
-                          </span>
-                        ))
+                        boundBots.map((bot) =>
+                          onOpenBot ? (
+                            <button
+                              key={bot.id}
+                              type="button"
+                              title={`打开 ${bot.name} 配置`}
+                              onClick={() => onOpenBot(bot.id)}
+                              className="inline-flex cursor-pointer items-center gap-0.5 rounded-md border border-border/60 bg-muted/50 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-muted"
+                            >
+                              <span>{bot.name}</span>
+                              <ArrowUpRight className="size-2.5 text-muted-foreground" />
+                            </button>
+                          ) : (
+                            <span
+                              key={bot.id}
+                              className="inline-flex items-center rounded-md border border-border/60 bg-muted/50 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground"
+                            >
+                              {bot.name}
+                            </span>
+                          ),
+                        )
                       ) : (
                         <span className="text-[10.5px] text-muted-foreground/70">暂未绑定 Bot</span>
                       )}
@@ -283,109 +212,12 @@ export function ComputerDeviceSettings() {
           ) : null}
         </div>
       ))}
-      {shownBots.map((bot) => {
-        const pin = pins[bot.id];
-        const pinnedMachineExists = Boolean(
-          pin?.machineId && machines.some((m) => m.id === pin.machineId),
-        );
-        const defaultMachineId = pinnedMachineExists ? (pin?.machineId ?? "") : "";
-        const draftMachineId = selectedMachines[bot.id];
-        const activeMachineId =
-          draftMachineId !== undefined &&
-          (draftMachineId === "" || machines.some((m) => m.id === draftMachineId))
-            ? draftMachineId
-            : defaultMachineId;
-        const activeMachine = machines.find((m) => m.id === activeMachineId);
-        const agentOptions = agentOptionsFor(activeMachine, pin?.agent);
-        const defaultAgent =
-          pin?.agent ??
-          (agentOptions.some((o) => o.id === "claude")
-            ? "claude"
-            : (agentOptions[0]?.id ?? "claude"));
-        const draftAgent = selectedAgents[bot.id];
-        const activeAgent =
-          draftAgent !== undefined && agentOptions.some((o) => o.id === draftAgent)
-            ? draftAgent
-            : defaultAgent;
-        const activePermission: DaemonPermissionMode =
-          selectedPermissions[bot.id] ?? pin?.permission ?? "default";
-        const machineOptions = [
-          { value: "", label: t`Server` },
-          ...machines.map((machine) => ({ value: machine.id, label: machine.name })),
-        ];
-        const agentSelectOptions = agentOptions.map((option) => ({
-          value: option.id,
-          label: option.label,
-        }));
-        return (
-          <SettingsRow
-            key={bot.id}
-            label={<span className="truncate">{bot.name}</span>}
-            control={
-              <form
-                className="flex min-w-0 flex-wrap items-center gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const data = new FormData(event.currentTarget);
-                  void save(
-                    bot.id,
-                    activeMachineId,
-                    String(data.get("cwd") ?? ""),
-                    activeAgent,
-                    activePermission,
-                  );
-                }}
-              >
-                <OptionSelect
-                  className="w-fit min-w-28 max-w-full shrink-0"
-                  aria-label={t`${bot.name} runs on`}
-                  value={activeMachineId}
-                  options={machineOptions}
-                  onValueChange={(value) =>
-                    setSelectedMachines((prev) => ({ ...prev, [bot.id]: value }))
-                  }
-                  disabled={pending}
-                />
-                <OptionSelect
-                  className="w-fit min-w-24 max-w-full shrink-0"
-                  aria-label={t`${bot.name} agent`}
-                  value={activeAgent}
-                  options={agentSelectOptions}
-                  onValueChange={(value) =>
-                    setSelectedAgents((prev) => ({ ...prev, [bot.id]: value }))
-                  }
-                  disabled={pending}
-                />
-                <OptionSelect<DaemonPermissionMode>
-                  className="w-fit min-w-28 max-w-full shrink-0"
-                  aria-label={t`${bot.name} permission mode`}
-                  value={activePermission}
-                  options={DAEMON_PERMISSION_OPTIONS}
-                  onValueChange={(value) =>
-                    setSelectedPermissions((prev) => ({ ...prev, [bot.id]: value }))
-                  }
-                  disabled={pending}
-                />
-                <Field className="min-w-0 flex-1 basis-40">
-                  <FieldLabel htmlFor={`${cwdId}-${bot.id}`} className="sr-only">
-                    <Trans>Directory</Trans>
-                  </FieldLabel>
-                  <Input
-                    id={`${cwdId}-${bot.id}`}
-                    name="cwd"
-                    defaultValue={pin?.cwd ?? ""}
-                    placeholder={t`Directory`}
-                    disabled={pending}
-                  />
-                </Field>
-                <Button type="submit" size="sm" className="shrink-0" disabled={pending}>
-                  <Trans>Save</Trans>
-                </Button>
-              </form>
-            }
-          />
-        );
-      })}
+      {machines.length > 0 ? (
+        <p className="border-t border-border/50 px-4 py-2.5 text-caption text-muted-foreground">
+          在聊天页右侧 Bot 面板或「新建 Bot」中为各个 Bot 绑定运行时与工作目录；点击上方 Bot
+          标签可直接前往配置。
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="px-4 py-3 text-body-sm text-destructive">
           {error}

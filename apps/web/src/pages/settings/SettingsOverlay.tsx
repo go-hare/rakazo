@@ -83,6 +83,7 @@ export function SettingsOverlay({
   onClose,
   onVoiceStatusMaybeChanged,
   onLeftSpace,
+  onOpenBot,
   shellRpc,
 }: {
   /** The space the Space page edits; it need not be the selected space. */
@@ -122,6 +123,7 @@ export function SettingsOverlay({
   onVoiceStatusMaybeChanged?: () => void | Promise<void>;
   /** After leaving a space, with the space the server moved this person to. */
   onLeftSpace?: (spaceId: string, activeSpaceId: string) => void;
+  onOpenBot?: (botId: string) => void;
   /** Pinned to the space this window shows; billing acts on it. */
   shellRpc: RpcClient;
 }) {
@@ -486,7 +488,7 @@ export function SettingsOverlay({
                       <CloudComputerSizes
                         onUpgrade={billingEnabled ? () => onSectionChange("billing") : undefined}
                       />
-                      <ComputerDeviceSettings />
+                      <ComputerDeviceSettings onOpenBot={onOpenBot} />
                     </div>
                   ) : null}
                   {section === "labs" ? (

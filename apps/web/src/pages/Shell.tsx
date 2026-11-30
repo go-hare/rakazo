@@ -960,6 +960,7 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
           active={active}
           peerBot={view.resolveBot}
           openNewSpace={() => dialogs.setNewSpaceOpen(true)}
+          onOpenBot={(botId) => openChatSettings("bot", botId)}
         />
       </Suspense>
 

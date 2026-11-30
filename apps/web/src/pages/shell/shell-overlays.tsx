@@ -136,6 +136,7 @@ export function SettingsOverlays({
   active,
   peerBot,
   openNewSpace,
+  onOpenBot,
 }: {
   rpc: ReturnType<typeof createSpaceRpc>;
   queries: SpaceQueries;
@@ -160,6 +161,7 @@ export function SettingsOverlays({
   active: Bot | undefined;
   peerBot: (botId: string) => { color: string; avatarSet?: BotAvatarSet } | undefined;
   openNewSpace: () => void;
+  onOpenBot?: (botId: string) => void;
 }) {
   const voiceStatusKey = queries.voice.status.queryKey();
   return (
@@ -179,6 +181,14 @@ export function SettingsOverlays({
             void leftSpace(spaceId, activeSpaceId);
           }}
           onOpenSpace={(spaceId) => setOverlay({ ...overlay, section: "space", spaceId })}
+          onOpenBot={
+            onOpenBot
+              ? (botId) => {
+                  setOverlay(null);
+                  onOpenBot(botId);
+                }
+              : undefined
+          }
           onNewSpace={() => {
             setOverlay(null);
             openNewSpace();
