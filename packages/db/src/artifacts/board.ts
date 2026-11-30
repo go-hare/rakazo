@@ -120,6 +120,9 @@ export type TicketDtoExtras = {
   subIssueDoneCount?: number;
   commentCount?: number;
   activeRun?: Ticket["activeRun"];
+  latestRunStatus?: string | null;
+  latestRunError?: string | null;
+  awaitingInput?: boolean;
 };
 
 export function toTicketDto(
@@ -159,6 +162,9 @@ export function toTicketDto(
       : {}),
     ...(extras?.commentCount !== undefined ? { commentCount: extras.commentCount } : {}),
     ...(extras?.activeRun !== undefined ? { activeRun: extras.activeRun } : {}),
+    ...(extras?.latestRunStatus !== undefined ? { latestRunStatus: extras.latestRunStatus } : {}),
+    ...(extras?.latestRunError !== undefined ? { latestRunError: extras.latestRunError } : {}),
+    ...(extras?.awaitingInput !== undefined ? { awaitingInput: extras.awaitingInput } : {}),
   };
 }
 

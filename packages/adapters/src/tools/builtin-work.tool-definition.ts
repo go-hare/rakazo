@@ -260,6 +260,10 @@ export const workTools: ConnectorTool[] = [
             "Filter by workflow status key (e.g. backlog, todo, doing, review, blocked, done, closed, or any custom board column key).",
         },
         ownerBotId: { type: "string", description: "Filter by owner bot id." },
+        projectId: {
+          type: "string",
+          description: 'Filter by project id, or "none" for tickets without a project.',
+        },
         cursor: {
           type: "string",
           description: "nextCursor from the previous page. Omit for the first page.",
@@ -296,10 +300,27 @@ export const workTools: ConnectorTool[] = [
           maxLength: TICKET_DESCRIPTION_MAX_LENGTH,
           description: "Optional detail.",
         },
+        status: {
+          type: "string",
+          description: "Workflow status key. Defaults to todo.",
+        },
         priority: {
           type: "string",
           enum: TICKET_PRIORITIES,
           description: "Priority. Defaults to normal.",
+        },
+        labels: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of label names.",
+        },
+        projectId: {
+          type: "string",
+          description: "Optional board project id.",
+        },
+        customProperties: {
+          type: "object",
+          description: "Optional custom property key-value map (string, number, boolean, or null).",
         },
         ownerBotId: {
           type: "string",
@@ -311,7 +332,7 @@ export const workTools: ConnectorTool[] = [
   },
   {
     name: "ticket_update",
-    description: "Update a ticket, including status and owner.",
+    description: "Update a ticket, including status, project, customProperties, and owner.",
     inputSchema: {
       type: "object",
       properties: {
@@ -323,6 +344,18 @@ export const workTools: ConnectorTool[] = [
           type: "string",
           description:
             "Target workflow status key (e.g. backlog, todo, doing, review, blocked, done, closed, or any custom board column key).",
+        },
+        labels: {
+          type: "array",
+          items: { type: "string" },
+        },
+        projectId: {
+          type: ["string", "null"],
+          description: "Board project id, or null to move to no project.",
+        },
+        customProperties: {
+          type: "object",
+          description: "Custom property key-value map (string, number, boolean, or null).",
         },
         ownerBotId: { type: "string" },
       },

@@ -69,7 +69,7 @@ import {
   AssigneePicker,
   CompactSelect,
   DueDatePicker,
-  LabelChip,
+  LabelCatalogPicker,
   ParentTicketPicker,
   PermissionModePicker,
   PriorityPicker,
@@ -154,7 +154,9 @@ export function TicketDetailView({
 }) {
   const queries = useSpaceQueries();
   const queryClient = useQueryClient();
-  const [sidebarOpen, setSidebarOpen] = useState(mode === "page");
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => mode === "page" && (typeof window === "undefined" || window.innerWidth >= 1180),
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Editable title & description
@@ -167,9 +169,6 @@ export function TicketDetailView({
   const [addingSub, setAddingSub] = useState(false);
   const [subTitle, setSubTitle] = useState("");
   const [subSaving, setSubSaving] = useState(false);
-
-  // Labels inline add
-  const [newLabel, setNewLabel] = useState("");
 
   // Comment composer
   const [commentBody, setCommentBody] = useState("");
@@ -223,7 +222,7 @@ export function TicketDetailView({
     () => allTickets.filter((t) => t.parentTicketId === ticket.id),
     [allTickets, ticket.id],
   );
-  const { isCompleted, labelsCatalog, properties, quickActions, projects, handlerBotId, columnKeys } =
+  const { isCompleted, properties, quickActions, projects, handlerBotId, columnKeys } =
     useBoardWorkflow();
   const subDoneCount = subIssues.filter((t) => isCompleted(t.status)).length;
 
@@ -369,17 +368,6 @@ export function TicketDetailView({
     } finally {
       setSubSaving(false);
     }
-  };
-
-  const handleAddLabel = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newLabel.trim();
-    if (!clean) return;
-    const current = ticket.labels ?? [];
-    if (!current.some((l) => l.toLowerCase() === clean.toLowerCase())) {
-      onUpdateTicket({ id: ticket.id, labels: [...current, clean] });
-    }
-    setNewLabel("");
   };
 
   const handleAnswerAsk = async (
@@ -687,16 +675,16 @@ export function TicketDetailView({
 
               {/* Sub-issues Section */}
               <div className="rounded-lg border bg-muted/10">
-                <div className="flex items-center justify-between px-3 py-2">
+                <div className="flex items-center justify-between gap-2 px-3 py-2">
                   <button
                     type="button"
                     onClick={() => setSubsOpen((v) => !v)}
-                    className="flex items-center gap-2 text-[13px] font-semibold"
+                    className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[13px] font-semibold"
                   >
                     {subsOpen ? (
-                      <ChevronDown className="size-3.5 text-muted-foreground" />
+                      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                     ) : (
-                      <ChevronRight className="size-3.5 text-muted-foreground" />
+                      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
                     )}
                     <span>子工单</span>
                     {subIssues.length > 0 ? (
@@ -712,9 +700,9 @@ export function TicketDetailView({
                       setSubsOpen(true);
                       setAddingSub(true);
                     }}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground"
                   >
-                    <Plus className="size-3.5" />
+                    <Plus className="size-3.5 shrink-0" />
                     <span>添加子工单</span>
                   </button>
                 </div>
@@ -824,24 +812,24 @@ export function TicketDetailView({
                             style={{ boxShadow: "var(--mc-surface-shadow)" }}
                           >
                             <div className="mb-2 flex items-center justify-between gap-2 text-[12px]">
-                              <div className="flex items-center gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
                                 {cBot ? (
                                   <TicketBotAvatar bot={cBot} size={20} />
                                 ) : (
-                                  <span className="inline-flex size-5 items-center justify-center rounded-full bg-primary/15 text-[11px] font-semibold text-primary">
+                                  <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[11px] font-semibold text-primary">
                                     {(c.authorName ?? "U").slice(0, 1).toUpperCase()}
                                   </span>
                                 )}
-                                <span className="font-medium text-foreground">
+                                <span className="truncate font-medium text-foreground">
                                   {c.authorName ?? (cBot ? cBot.name : "成员")}
                                 </span>
                                 {cBot ? (
-                                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  <span className="shrink-0 whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                                     Bot 评论
                                   </span>
                                 ) : null}
                               </div>
-                              <span className="text-muted-foreground">
+                              <span className="shrink-0 whitespace-nowrap text-muted-foreground">
                                 {formatRelativeTime(c.createdAt)}
                               </span>
                             </div>
@@ -868,16 +856,16 @@ export function TicketDetailView({
                           }`}
                         >
                           <div className="mb-2 flex items-center justify-between gap-2 text-[12px]">
-                            <div className="flex items-center gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
                               <TicketBotAvatar bot={mBot} size={20} />
-                              <span className="font-medium text-foreground">
+                              <span className="truncate font-medium text-foreground">
                                 {m.authorName ?? mBot?.name ?? "Agent"}
                               </span>
-                              <span className="rounded-full bg-[var(--mc-brand)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--mc-brand)]">
+                              <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--mc-brand)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--mc-brand)]">
                                 {isLiveMsg ? "实时执行中" : "执行输出"}
                               </span>
                             </div>
-                            <span className="text-muted-foreground">
+                            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
                               {formatRelativeTime(m.createdAt)}
                             </span>
                           </div>
@@ -1169,67 +1157,16 @@ export function TicketDetailView({
                   ) : null}
                 </div>
 
-                {/* Labels editor */}
+                {/* Labels editor (Catalog multi-select dropdown + quick add) */}
                 <div className="space-y-1.5 pt-1">
                   <div className="text-[12px] text-muted-foreground">标签</div>
-                  <div className="flex flex-wrap gap-1">
-                    {(ticket.labels ?? []).map((label) => (
-                      <LabelChip
-                        key={label}
-                        label={label}
-                        onRemove={() =>
-                          onUpdateTicket({
-                            id: ticket.id,
-                            labels: (ticket.labels ?? []).filter((l) => l !== label),
-                          })
-                        }
-                      />
-                    ))}
-                  </div>
-                  <form onSubmit={handleAddLabel} className="flex gap-1">
-                    <Input
-                      value={newLabel}
-                      onChange={(e) => setNewLabel(e.target.value)}
-                      placeholder="+ 添加标签回车"
-                      className="h-7 text-[12px]"
-                    />
-                  </form>
-                  {labelsCatalog.some(
-                    (c) =>
-                      !(ticket.labels ?? []).some(
-                        (l) => l.trim().toLowerCase() === c.name.trim().toLowerCase(),
-                      ),
-                  ) ? (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {labelsCatalog
-                        .filter(
-                          (c) =>
-                            !(ticket.labels ?? []).some(
-                              (l) => l.trim().toLowerCase() === c.name.trim().toLowerCase(),
-                            ),
-                        )
-                        .slice(0, 8)
-                        .map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() =>
-                              onUpdateTicket({
-                                id: ticket.id,
-                                labels: [...(ticket.labels ?? []), c.name],
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded border border-dashed border-border/80 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                          >
-                            <span
-                              className="size-1.5 rounded-full"
-                              style={{ backgroundColor: c.color }}
-                            />
-                            <span>{c.name}</span>
-                          </button>
-                        ))}
-                    </div>
-                  ) : null}
+                  <LabelCatalogPicker
+                    value={ticket.labels ?? []}
+                    onChange={(nextLabels) =>
+                      onUpdateTicket({ id: ticket.id, labels: nextLabels })
+                    }
+                    placeholder="+ 选择或新建标签"
+                  />
                 </div>
 
                 {/* Custom Properties defined in Settings -> 任务与工作流 -> 属性 */}

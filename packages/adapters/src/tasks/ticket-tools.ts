@@ -51,6 +51,11 @@ function isValidWorkflowStatus(workflow: BoardWorkflow, value: string): boolean 
   );
 }
 
+function isValidProjectId(workflow: BoardWorkflow, projectId: string | null | undefined): boolean {
+  if (projectId === undefined || projectId === null) return true;
+  return (workflow.projects ?? []).some((p) => p.id === projectId);
+}
+
 function coerceInputStatus(value: string, workflow: BoardWorkflow): TicketStatus | undefined {
   const parsed = TicketStatusSchema.safeParse(value);
   if (!parsed.success) return undefined;
@@ -114,6 +119,7 @@ export async function listBoardTickets(
     spaceId: string;
     status?: string;
     assigneeBotId?: string;
+    projectId?: string;
     cursor?: string;
   },
 ) {
@@ -145,6 +151,9 @@ export async function listBoardTickets(
           ? { status: { not: closedStatuses[0] ?? "closed" } }
           : { status: { notIn: closedStatuses } }),
       ...(input.assigneeBotId ? { assigneeBotId: input.assigneeBotId } : {}),
+      ...(input.projectId !== undefined
+        ? { projectId: input.projectId === "__none__" || input.projectId === "none" ? null : input.projectId }
+        : {}),
       ...(pageCursor
         ? {
             OR: [
@@ -236,7 +245,11 @@ export async function createTicket(
     return { error: "Unknown bot." };
   }
   const board = await ensureBoard(deps.prisma, input.spaceId);
-  const workflow = resolveTicketWorkflow(workflowFromBoard(board), data.projectId);
+  const baseWorkflow = workflowFromBoard(board);
+  if (!isValidProjectId(baseWorkflow, data.projectId)) {
+    return { error: "Unknown project." };
+  }
+  const workflow = resolveTicketWorkflow(baseWorkflow, data.projectId);
   if (!isValidWorkflowStatus(workflow, data.status)) {
     return { error: workflowStatusError(workflow) };
   }
@@ -360,6 +373,9 @@ export async function updateTicket(
     return { error: "Unknown bot." };
   const board = await ensureBoard(deps.prisma, input.spaceId);
   const baseWorkflow = workflowFromBoard(board);
+  if (!isValidProjectId(baseWorkflow, data.projectId)) {
+    return { error: "Unknown project." };
+  }
   if (data.status !== undefined && !isValidWorkflowStatus(baseWorkflow, data.status)) {
     return { error: workflowStatusError(baseWorkflow) };
   }

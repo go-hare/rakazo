@@ -590,4 +590,50 @@ describe("ticket mutations", () => {
       }),
     );
   });
+
+  it("filters board tickets by projectId and rejects unknown projects on create/update", async () => {
+    const findMany = vi.fn(async () => [ticket({ number: 3, projectId: "prj-1" })]);
+    const listPrisma = { ...boardSpace(), ticket: { findMany } };
+
+    await listBoardTickets({ prisma: listPrisma } as never, {
+      spaceId: "ws",
+      projectId: "prj-1",
+    });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ projectId: "prj-1" }),
+      }),
+    );
+
+    await listBoardTickets({ prisma: listPrisma } as never, {
+      spaceId: "ws",
+      projectId: "none",
+    });
+    expect(findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ projectId: null }),
+      }),
+    );
+
+    const s = mutationDeps();
+    await expect(
+      createTicket(s.deps, {
+        spaceId: "ws",
+        userId: "user-1",
+        botId: "bot-1",
+        title: "Unknown project ticket",
+        projectId: "prj-missing",
+      }),
+    ).resolves.toEqual({ error: "Unknown project." });
+
+    await expect(
+      updateTicket(s.deps, {
+        spaceId: "ws",
+        userId: "user-1",
+        id: "t1",
+        projectId: "prj-missing",
+      }),
+    ).resolves.toEqual({ error: "Unknown project." });
+    expect(s.prisma.$transaction).not.toHaveBeenCalled();
+  });
 });

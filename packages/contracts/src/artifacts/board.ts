@@ -159,6 +159,8 @@ export const BoardSavedViewConfigSchema = z.object({
   priorities: z.array(z.enum(["low", "normal", "high", "urgent"])).default([]),
   assigneeIds: z.array(z.string()).default([]),
   labels: z.array(z.string()).default([]),
+  projectIds: z.array(z.string()).default([]),
+  customProperties: z.record(z.string(), z.string()).default({}),
   runningOnly: z.boolean().default(false),
 });
 export type BoardSavedViewConfig = z.infer<typeof BoardSavedViewConfigSchema>;
@@ -914,6 +916,9 @@ export const TicketSchema = z.object({
   subIssueDoneCount: z.number().int().nonnegative().optional(),
   commentCount: z.number().int().nonnegative().optional(),
   activeRun: TicketActiveRunSchema.nullable().optional(),
+  latestRunStatus: z.string().nullable().optional(),
+  latestRunError: z.string().nullable().optional(),
+  awaitingInput: z.boolean().optional(),
 });
 export type Ticket = z.infer<typeof TicketSchema>;
 
@@ -921,6 +926,7 @@ export const ListTicketsInput = z.object({
   boardId: Id.optional(),
   status: TicketStatusSchema.optional(),
   assigneeBotId: Id.optional(),
+  projectId: z.string().trim().min(1).max(64).nullable().optional(),
   parentTicketId: Id.nullable().optional(),
   q: z.string().trim().max(200).optional(),
 });
@@ -990,6 +996,7 @@ export const BatchUpdateTicketsInput = z.object({
   status: TicketStatusSchema.optional(),
   priority: TicketPrioritySchema.nullable().optional(),
   assigneeBotId: Id.nullable().optional(),
+  projectId: z.string().trim().min(1).max(64).nullable().optional(),
   dueDate: z.string().nullable().optional(),
   labels: z.array(TicketLabelSchema).max(20).optional(),
 });

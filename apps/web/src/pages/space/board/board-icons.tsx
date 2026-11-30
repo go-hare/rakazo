@@ -9,6 +9,7 @@ import type {
 import { DEFAULT_BOARD_STATUSES } from "@rakazo/contracts";
 import {
   BotAvatar,
+  Input,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -18,10 +19,14 @@ import {
   Check,
   ChevronDown,
   Eye,
+  Folder,
+  FolderKanban,
   GitBranch,
+  Plus,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Tag,
   UserRound,
   X,
   Zap,
@@ -326,6 +331,266 @@ export function LabelChip({
         </button>
       ) : null}
     </span>
+  );
+}
+
+/** Compact badge for a ticket's assigned board project. */
+export function ProjectChip({ projectId }: { projectId: string | null | undefined }) {
+  const { projects } = useBoardWorkflow();
+  if (!projectId) return null;
+  const project = projects.find((p) => p.id === projectId);
+  if (!project) return null;
+  return (
+    <span
+      className="inline-flex max-w-[120px] items-center gap-1 rounded-[4px] border border-border/60 bg-background/80 px-1.5 py-0.5 text-[11px] leading-tight font-medium text-foreground/85"
+      title={`项目：${project.name}`}
+    >
+      <FolderKanban className="size-3 shrink-0" style={{ color: project.color }} />
+      <span className="truncate">{project.name}</span>
+    </span>
+  );
+}
+
+/** Inline Popover picker for changing a ticket's project in list/table views. */
+export function ProjectPicker({
+  value,
+  onChange,
+  compact = false,
+  className = "",
+}: {
+  value: string | null | undefined;
+  onChange: (next: string | null) => void;
+  compact?: boolean;
+  className?: string;
+}) {
+  const { projects } = useBoardWorkflow();
+  const [open, setOpen] = useState(false);
+  if (projects.length === 0) return null;
+  const current = value ? projects.find((p) => p.id === value) : undefined;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            onClick={(e) => e.stopPropagation()}
+            className={`inline-flex max-w-[140px] items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] transition-colors hover:bg-muted/80 ${
+              current ? "font-medium text-foreground" : "text-muted-foreground"
+            } ${className}`}
+            title={current ? `项目：${current.name}` : "选择项目"}
+          />
+        }
+      >
+        {current ? (
+          <>
+            <FolderKanban className="size-3.5 shrink-0" style={{ color: current.color }} />
+            <span className="truncate">{current.name}</span>
+          </>
+        ) : (
+          <>
+            <Folder className="size-3.5 shrink-0 opacity-60" />
+            {!compact ? <span className="truncate">无项目</span> : null}
+          </>
+        )}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-48 p-1" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-muted-foreground hover:bg-muted ${
+            !current ? "bg-muted/70 font-medium text-foreground" : ""
+          }`}
+          onClick={() => {
+            onChange(null);
+            setOpen(false);
+          }}
+        >
+          <Folder className="size-3.5 shrink-0" />
+          <span className="flex-1 truncate text-left">无项目</span>
+          {!current ? <Check className="size-3.5 text-primary" /> : null}
+        </button>
+        {projects.map((p) => {
+          const active = current?.id === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12px] hover:bg-muted ${
+                active ? "bg-muted/70 font-medium" : ""
+              }`}
+              onClick={() => {
+                onChange(p.id);
+                setOpen(false);
+              }}
+            >
+              <FolderKanban className="size-3.5 shrink-0" style={{ color: p.color }} />
+              <span className="flex-1 truncate text-left">{p.name}</span>
+              {active ? <Check className="size-3.5 text-primary" /> : null}
+            </button>
+          );
+        })}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Multi-select label picker backed by the board's label catalog + quick custom creation. */
+export function LabelCatalogPicker({
+  value,
+  onChange,
+  compactTrigger = false,
+  placeholder = "+ 添加或选择标签",
+}: {
+  value: string[];
+  onChange: (next: string[]) => void;
+  compactTrigger?: boolean;
+  placeholder?: string;
+}) {
+  const { labelsCatalog } = useBoardWorkflow();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const hasLabel = (name: string) =>
+    value.some((l) => l.trim().toLowerCase() === name.trim().toLowerCase());
+
+  const toggleLabel = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    if (hasLabel(clean)) {
+      onChange(value.filter((l) => l.trim().toLowerCase() !== clean.toLowerCase()));
+    } else {
+      onChange([...value, clean]);
+    }
+  };
+
+  const q = query.trim();
+  const filteredCatalog = q
+    ? labelsCatalog.filter((item) => item.name.toLowerCase().includes(q.toLowerCase()))
+    : labelsCatalog;
+  const exactInCatalog =
+    q.length > 0 &&
+    labelsCatalog.some((item) => item.name.trim().toLowerCase() === q.toLowerCase());
+
+  const handleCreateCustom = () => {
+    if (!q) return;
+    if (!hasLabel(q)) onChange([...value, q]);
+    setQuery("");
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {value.length > 0 && !compactTrigger ? (
+        <div className="flex flex-wrap gap-1">
+          {value.map((label) => (
+            <LabelChip
+              key={label}
+              label={label}
+              onRemove={() => toggleLabel(label)}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              onClick={(e) => e.stopPropagation()}
+              className={
+                compactTrigger
+                  ? "inline-flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-muted/30 px-2 text-[12px] text-foreground hover:bg-muted transition-colors"
+                  : "flex h-7 w-full items-center justify-between rounded-md border border-input bg-background px-2.5 text-[12px] text-muted-foreground hover:bg-muted/40 hover:text-foreground transition-colors"
+              }
+            />
+          }
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+            <Tag className="size-3 shrink-0 opacity-70" />
+            {compactTrigger ? (
+              value.length > 0 ? (
+                <span className="truncate">标签 ({value.length})</span>
+              ) : (
+                <span>标签</span>
+              )
+            ) : (
+              <span className="truncate">{placeholder}</span>
+            )}
+          </span>
+          <ChevronDown className="size-3 shrink-0 opacity-60" />
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          className="w-60 space-y-1.5 p-2"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (q) handleCreateCustom();
+              }
+            }}
+            placeholder="搜索或输入新标签回车..."
+            className="h-7 text-[12px]"
+          />
+
+          <div className="rk-scroll max-h-48 space-y-0.5 overflow-y-auto">
+            {filteredCatalog.map((item) => {
+              const selected = hasLabel(item.name);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => toggleLabel(item.name)}
+                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12px] transition-colors hover:bg-muted ${
+                    selected ? "bg-muted/70 font-medium" : ""
+                  }`}
+                >
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: item.color }}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-left">{item.name}</span>
+                  {selected ? <Check className="size-3.5 shrink-0 text-primary" /> : null}
+                </button>
+              );
+            })}
+
+            {q && !exactInCatalog ? (
+              <button
+                type="button"
+                onClick={handleCreateCustom}
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-[12px] text-[var(--mc-brand)] hover:bg-muted"
+              >
+                <Plus className="size-3.5 shrink-0" />
+                <span className="truncate">添加标签「{q}」</span>
+              </button>
+            ) : null}
+
+            {filteredCatalog.length === 0 && !q ? (
+              <div className="px-2 py-2 text-center text-[11px] text-muted-foreground">
+                暂无预设标签，直接输入名称回车添加
+              </div>
+            ) : null}
+          </div>
+        </PopoverContent>
+      </Popover>
+
+      {value.length > 0 && compactTrigger ? (
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          {value.map((label) => (
+            <LabelChip
+              key={label}
+              label={label}
+              onRemove={() => toggleLabel(label)}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

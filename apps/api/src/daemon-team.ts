@@ -216,6 +216,7 @@ async function runTicketTool(
       spaceId: run.spaceId,
       status: stringOf(args.status),
       assigneeBotId: stringOf(args.ownerBotId),
+      projectId: stringOf(args.projectId),
       cursor: stringOf(args.cursor),
     });
     if ("error" in result) throw new Error(result.error);
@@ -235,6 +236,10 @@ async function runTicketTool(
     const labels = Array.isArray(args.labels)
       ? args.labels.filter((item): item is string => typeof item === "string")
       : undefined;
+    const customProperties =
+      args.customProperties && typeof args.customProperties === "object" && !Array.isArray(args.customProperties)
+        ? (args.customProperties as Record<string, string | number | boolean | null>)
+        : undefined;
     const result = await createTicket(deps, {
       spaceId: run.spaceId,
       botId: run.botId,
@@ -245,6 +250,8 @@ async function runTicketTool(
       priority: stringOf(args.priority),
       dueDate: args.dueDate !== undefined ? (args.dueDate === null ? null : String(args.dueDate)) : undefined,
       labels,
+      projectId: args.projectId === null ? null : stringOf(args.projectId),
+      customProperties,
       parentTicketId,
       ownerBotId: stringOf(args.ownerBotId),
     });
@@ -265,6 +272,10 @@ async function runTicketTool(
     const labels = Array.isArray(args.labels)
       ? args.labels.filter((item): item is string => typeof item === "string")
       : undefined;
+    const customProperties =
+      args.customProperties && typeof args.customProperties === "object" && !Array.isArray(args.customProperties)
+        ? (args.customProperties as Record<string, string | number | boolean | null>)
+        : undefined;
     const result = await updateTicket(deps, {
       spaceId: run.spaceId,
       botId: run.botId,
@@ -276,6 +287,8 @@ async function runTicketTool(
       status: stringOf(args.status),
       dueDate: args.dueDate !== undefined ? (args.dueDate === null ? null : String(args.dueDate)) : undefined,
       labels,
+      projectId: args.projectId === null ? null : stringOf(args.projectId),
+      customProperties,
       parentTicketId,
       ownerBotId: args.ownerBotId === null ? null : stringOf(args.ownerBotId),
     });

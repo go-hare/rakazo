@@ -227,7 +227,12 @@ describe("daemon team actions", () => {
         turnId: "turn",
         requestId: "req-t2",
         tool: "ticket_update",
-        input: { id: "RAK-1", status: "doing" },
+        input: {
+          id: "RAK-1",
+          status: "doing",
+          projectId: "prj-1",
+          customProperties: { module: "Web" },
+        },
       },
     });
     expect(updateTicket).toHaveBeenCalledWith(
@@ -238,6 +243,8 @@ describe("daemon team actions", () => {
         userId: "user",
         id: "tkt_1",
         status: "doing",
+        projectId: "prj-1",
+        customProperties: { module: "Web" },
       }),
     );
     expect(push.mock.calls[1]?.[1]).toMatchObject({ ok: true, requestId: "req-t2" });

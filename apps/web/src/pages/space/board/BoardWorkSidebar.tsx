@@ -6,6 +6,14 @@ import type {
 } from "@rakazo/contracts";
 import { normalizeBoardWorkflow } from "@rakazo/contracts";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   Button,
   Dialog,
   DialogContent,
@@ -21,6 +29,7 @@ import {
   Bookmark,
   Bot as BotIcon,
   Check,
+  CheckCheck,
   CircleDashed,
   ClipboardCheck,
   Clock,
@@ -29,6 +38,7 @@ import {
   PanelLeftClose,
   Pencil,
   Plus,
+  RotateCcw,
   SquarePen,
   Trash2,
   UserCircle,
@@ -55,6 +65,44 @@ const PROJECT_COLORS = [
   "#06b6d4",
   "#6b7280",
 ] as const;
+
+const INBOX_READ_STORAGE_KEY = "rakazo.board.inbox-read.v1";
+
+function loadReadInboxKeys(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(INBOX_READ_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((item): item is string => typeof item === "string"));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set();
+}
+
+function saveReadInboxKeys(keys: Set<string>) {
+  try {
+    // Cap persisted keys to most recent 200 entries to prevent unbounded growth.
+    const arr = Array.from(keys).slice(-200);
+    window.localStorage.setItem(INBOX_READ_STORAGE_KEY, JSON.stringify(arr));
+  } catch {
+    // ignore
+  }
+}
+
+function inboxEventKey(ticket: Ticket): string {
+  return `${ticket.id}:${ticket.updatedAt}:${ticket.latestRunStatus ?? ""}:${ticket.awaitingInput ? "1" : "0"}`;
+}
+
+type InboxEvent = {
+  ticket: Ticket;
+  eventKey: string;
+  label: string;
+  badgeClass: string;
+  priority: number;
+};
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -110,8 +158,28 @@ export function BoardWorkSidebar({
   const savedViews = workflow.savedViews ?? [];
   const workflows = workflow.workflows ?? [];
 
-  const [inboxTab, setInboxTab] = useState<"inbox" | "running" | "recent">("inbox");
+  const [inboxTab, setInboxTab] = useState<"inbox" | "running" | "archived">("inbox");
+  const [readKeys, setReadKeys] = useState<Set<string>>(() => loadReadInboxKeys());
   const [saving, setSaving] = useState(false);
+  const [deletingProject, setDeletingProject] = useState<BoardProjectConfig | null>(null);
+
+  const markRead = (key: string) => {
+    setReadKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      saveReadInboxKeys(next);
+      return next;
+    });
+  };
+
+  const restoreRead = (key: string) => {
+    setReadKeys((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      saveReadInboxKeys(next);
+      return next;
+    });
+  };
 
   // Project create/edit modal state
   const [projectEditor, setProjectEditor] = useState<{
@@ -142,16 +210,85 @@ export function BoardWorkSidebar({
   );
   const allActivePreview = useMemo(() => activeTickets.slice(0, 3), [activeTickets]);
 
-  const inboxItems = useMemo(() => {
-    if (inboxTab === "running") return runningTickets.slice(0, 4);
-    if (inboxTab === "recent") {
-      return [...tickets]
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-        .slice(0, 4);
+  const allInboxEvents = useMemo<InboxEvent[]>(() => {
+    const out: InboxEvent[] = [];
+    for (const t of tickets) {
+      const completed = isCompleted(t.status);
+      if (t.awaitingInput) {
+        out.push({
+          ticket: t,
+          eventKey: inboxEventKey(t),
+          label: "待审批",
+          badgeClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+          priority: 1,
+        });
+      } else if (t.latestRunStatus === "failed" && !completed) {
+        out.push({
+          ticket: t,
+          eventKey: inboxEventKey(t),
+          label: "执行失败",
+          badgeClass: "bg-destructive/15 text-destructive",
+          priority: 2,
+        });
+      } else if (t.activeRun) {
+        out.push({
+          ticket: t,
+          eventKey: inboxEventKey(t),
+          label: t.activeRun.status === "running" ? "运行中" : "排队中",
+          badgeClass:
+            "bg-[color-mix(in_oklab,var(--mc-brand)_14%,transparent)] text-[var(--mc-brand)]",
+          priority: 3,
+        });
+      } else if (t.status === "blocked") {
+        out.push({
+          ticket: t,
+          eventKey: inboxEventKey(t),
+          label: "已阻塞",
+          badgeClass: "bg-destructive/12 text-destructive",
+          priority: 4,
+        });
+      } else if (t.status === "review") {
+        out.push({
+          ticket: t,
+          eventKey: inboxEventKey(t),
+          label: "待审核",
+          badgeClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+          priority: 5,
+        });
+      } else if (!completed && (t.commentCount ?? 0) > 0) {
+        out.push({
+          ticket: t,
+          eventKey: inboxEventKey(t),
+          label: `${t.commentCount} 评论`,
+          badgeClass: "bg-muted text-muted-foreground",
+          priority: 6,
+        });
+      }
     }
-    // Default inbox: running tickets first, then in-progress/review tickets
-    return runningTickets.length > 0 ? runningTickets.slice(0, 4) : [];
-  }, [inboxTab, runningTickets, tickets]);
+    return out.sort(
+      (a, b) =>
+        a.priority - b.priority ||
+        new Date(b.ticket.updatedAt).getTime() - new Date(a.ticket.updatedAt).getTime(),
+    );
+  }, [tickets, isCompleted]);
+
+  const unreadInbox = useMemo(
+    () => allInboxEvents.filter((ev) => !readKeys.has(ev.eventKey)),
+    [allInboxEvents, readKeys],
+  );
+  const archivedInbox = useMemo(
+    () => allInboxEvents.filter((ev) => readKeys.has(ev.eventKey)),
+    [allInboxEvents, readKeys],
+  );
+
+  const markAllRead = () => {
+    setReadKeys((prev) => {
+      const next = new Set(prev);
+      for (const ev of unreadInbox) next.add(ev.eventKey);
+      saveReadInboxKeys(next);
+      return next;
+    });
+  };
 
   const workflowOptions = useMemo(
     () => [
@@ -225,6 +362,8 @@ export function BoardWorkSidebar({
       priorities: currentFilters.priorities,
       assigneeIds: currentFilters.assigneeIds,
       labels: currentFilters.labels,
+      projectIds: currentFilters.projectIds,
+      customProperties: currentFilters.customProperties,
       runningOnly: currentFilters.runningOnly,
     };
     setSaving(true);
@@ -334,60 +473,160 @@ export function BoardWorkSidebar({
       <div className="rk-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-2.5 pb-4">
         {/* Inbox / Activity Section */}
         <section className="space-y-1.5">
-          <div className="flex items-center gap-1 px-1">
-            <button
-              type="button"
-              onClick={() => setInboxTab("inbox")}
-              className={`rounded-md px-2 py-0.5 text-[12px] font-medium transition-colors ${
-                inboxTab === "inbox"
-                  ? "bg-sidebar-accent text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              收件箱
-            </button>
-            <button
-              type="button"
-              title="运行中任务"
-              onClick={() => setInboxTab("running")}
-              className={`inline-flex size-6 items-center justify-center rounded-md transition-colors ${
-                inboxTab === "running"
-                  ? "bg-sidebar-accent text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Clock className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              title="最近更新"
-              onClick={() => setInboxTab("recent")}
-              className={`inline-flex size-6 items-center justify-center rounded-md transition-colors ${
-                inboxTab === "recent"
-                  ? "bg-sidebar-accent text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Archive className="size-3.5" />
-            </button>
+          <div className="flex items-center justify-between gap-1 px-1">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setInboxTab("inbox")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium transition-colors ${
+                  inboxTab === "inbox"
+                    ? "bg-sidebar-accent text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span>收件箱</span>
+                {unreadInbox.length > 0 ? (
+                  <span className="rounded-full bg-[color-mix(in_oklab,var(--mc-brand)_14%,transparent)] px-1 text-[10px] font-semibold tabular-nums text-[var(--mc-brand)]">
+                    {unreadInbox.length}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                title="运行中任务"
+                aria-label="运行中任务"
+                onClick={() => setInboxTab("running")}
+                className={`inline-flex size-6 items-center justify-center rounded-md transition-colors ${
+                  inboxTab === "running"
+                    ? "bg-sidebar-accent text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Clock className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                title="已归档通知"
+                aria-label="已归档通知"
+                onClick={() => setInboxTab("archived")}
+                className={`inline-flex size-6 items-center justify-center rounded-md transition-colors ${
+                  inboxTab === "archived"
+                    ? "bg-sidebar-accent text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Archive className="size-3.5" />
+              </button>
+            </div>
+            {inboxTab === "inbox" && unreadInbox.length > 0 ? (
+              <button
+                type="button"
+                title="全部标为已读"
+                aria-label="全部标为已读"
+                onClick={markAllRead}
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+              >
+                <CheckCheck className="size-3.5" />
+              </button>
+            ) : null}
           </div>
-          {inboxItems.length === 0 ? (
+
+          {inboxTab === "running" ? (
+            runningTickets.length === 0 ? (
+              <div className="px-3 py-1.5 text-[12px] text-muted-foreground/75">暂无运行中任务</div>
+            ) : (
+              <div className="space-y-0.5">
+                {runningTickets.slice(0, 5).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => onOpenTicket(t)}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-sidebar-accent/60"
+                  >
+                    <StatusIcon status={t.status} className="size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                    <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--mc-brand)]" />
+                  </button>
+                ))}
+              </div>
+            )
+          ) : inboxTab === "archived" ? (
+            archivedInbox.length === 0 ? (
+              <div className="px-3 py-1.5 text-[12px] text-muted-foreground/75">暂无已归档通知</div>
+            ) : (
+              <div className="space-y-0.5">
+                {archivedInbox.slice(0, 5).map((ev) => (
+                  <div key={ev.eventKey} className="group flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => onOpenTicket(ev.ticket)}
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+                    >
+                      <StatusIcon status={ev.ticket.status} className="size-3 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">{ev.ticket.title}</span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        title="恢复到收件箱"
+                        aria-label={`恢复「${ev.ticket.title}」到收件箱`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          restoreRead(ev.eventKey);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.stopPropagation();
+                            restoreRead(ev.eventKey);
+                          }
+                        }}
+                        className="hidden size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground group-hover:inline-flex"
+                      >
+                        <RotateCcw className="size-3" />
+                      </span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : unreadInbox.length === 0 ? (
             <div className="px-3 py-1.5 text-[12px] text-muted-foreground/75">暂无通知</div>
           ) : (
             <div className="space-y-0.5">
-              {inboxItems.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onOpenTicket(t)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-sidebar-accent/60"
-                >
-                  <StatusIcon status={t.status} className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">{t.title}</span>
-                  {t.activeRun ? (
-                    <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--mc-brand)]" />
-                  ) : null}
-                </button>
+              {unreadInbox.slice(0, 5).map((ev) => (
+                <div key={ev.eventKey} className="group flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => onOpenTicket(ev.ticket)}
+                    className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] text-foreground/85 hover:bg-sidebar-accent/60"
+                  >
+                    <StatusIcon status={ev.ticket.status} className="size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{ev.ticket.title}</span>
+                    <span
+                      className={`shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-medium group-hover:hidden ${ev.badgeClass}`}
+                    >
+                      {ev.label}
+                    </span>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      title="标为已读并归档"
+                      aria-label={`标为已读「${ev.ticket.title}」`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        markRead(ev.eventKey);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.stopPropagation();
+                          markRead(ev.eventKey);
+                        }
+                      }}
+                      className="hidden size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground group-hover:inline-flex"
+                    >
+                      <Check className="size-3" />
+                    </span>
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -579,7 +818,7 @@ export function BoardWorkSidebar({
                           title={`删除「${project.name}」`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void deleteProject(project);
+                            setDeletingProject(project);
                           }}
                           className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         >
@@ -743,6 +982,44 @@ export function BoardWorkSidebar({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {/* Delete Project Confirmation Dialog */}
+      <AlertDialog
+        open={deletingProject !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingProject(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              确认删除项目「{deletingProject?.name ?? ""}」？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {(() => {
+                const count = deletingProject
+                  ? tickets.filter((t) => t.projectId === deletingProject.id).length
+                  : 0;
+                return count > 0
+                  ? `该项目下当前有 ${count} 张工单。删除项目后，这些工单会自动移回「无项目」，不会删除工单本身。`
+                  : "该项目下当前没有关联工单，删除后将从侧栏移除。";
+              })()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={saving}
+              onClick={() => {
+                const target = deletingProject;
+                setDeletingProject(null);
+                if (target) void deleteProject(target);
+              }}
+            >
+              确认删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </aside>
   );
 }

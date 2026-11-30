@@ -67,13 +67,14 @@ async function enrichTickets(
       : Promise.resolve([]),
     prisma.run?.findMany
       ? prisma.run.findMany({
-          where: { spaceId, ticketId: { in: ids }, status: { in: ["queued", "running"] } },
+          where: { spaceId, ticketId: { in: ids } },
           orderBy: [{ createdAt: "desc" }],
           select: {
             id: true,
             ticketId: true,
             botId: true,
             status: true,
+            error: true,
             startedAt: true,
             createdAt: true,
           },
@@ -98,24 +99,38 @@ async function enrichTickets(
   }
 
   const runByTicket = new Map<string, NonNullable<Ticket["activeRun"]>>();
+  const latestRunByTicket = new Map<string, { status: string; error: string | null }>();
+  const awaitingInputSet = new Set<string>();
   for (const run of activeRuns) {
-    if (!run.ticketId || runByTicket.has(run.ticketId)) continue;
-    runByTicket.set(run.ticketId, {
-      id: run.id,
-      botId: run.botId,
-      status: run.status,
-      startedAt: run.startedAt ? run.startedAt.toISOString() : null,
-      createdAt: run.createdAt.toISOString(),
-    });
+    if (!run.ticketId) continue;
+    if (!latestRunByTicket.has(run.ticketId)) {
+      latestRunByTicket.set(run.ticketId, { status: run.status, error: run.error ?? null });
+    }
+    if (run.status === "waiting_input") {
+      awaitingInputSet.add(run.ticketId);
+    }
+    if ((run.status === "queued" || run.status === "running") && !runByTicket.has(run.ticketId)) {
+      runByTicket.set(run.ticketId, {
+        id: run.id,
+        botId: run.botId,
+        status: run.status,
+        startedAt: run.startedAt ? run.startedAt.toISOString() : null,
+        createdAt: run.createdAt.toISOString(),
+      });
+    }
   }
 
   return rows.map((row) => {
     const subs = subCounts.get(row.id);
+    const latestRun = latestRunByTicket.get(row.id);
     return toTicketDto(row, ticketPrefix, {
       subIssueCount: subs?.total ?? 0,
       subIssueDoneCount: subs?.done ?? 0,
       commentCount: commentsByTicket.get(row.id) ?? 0,
       activeRun: runByTicket.get(row.id) ?? null,
+      latestRunStatus: latestRun?.status ?? null,
+      latestRunError: latestRun?.status === "failed" ? (latestRun.error ?? null) : null,
+      awaitingInput: awaitingInputSet.has(row.id),
     });
   });
 }
@@ -322,6 +337,7 @@ export function boardsRoutes(ctx: RouterContext) {
           boardId: board.id,
           ...(input.status ? { status: input.status } : {}),
           ...(input.assigneeBotId ? { assigneeBotId: input.assigneeBotId } : {}),
+          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
           ...(input.parentTicketId !== undefined ? { parentTicketId: input.parentTicketId } : {}),
           ...(q
             ? {
@@ -416,6 +432,7 @@ export function boardsRoutes(ctx: RouterContext) {
             userId: context.actor.userId,
             ...(input.status !== undefined ? { status: input.status } : {}),
             ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
             ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
             ...(input.labels !== undefined ? { labels: input.labels } : {}),
             ...(input.assigneeBotId !== undefined ? { ownerBotId: input.assigneeBotId } : {}),

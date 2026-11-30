@@ -73,6 +73,43 @@ function loadDisplayPrefs(urlView: string | null): BoardDisplayPrefs {
   return { ...DEFAULT_DISPLAY_PREFS, ...stored, viewMode };
 }
 
+function parseScopeFromParams(params: URLSearchParams): WorkNavScope {
+  const project = params.get("project");
+  if (project === "none" || project === "__none__") {
+    return { kind: "project", id: "__none__" };
+  }
+  if (project) {
+    return { kind: "project", id: project };
+  }
+  const scopeParam = params.get("scope");
+  if (
+    scopeParam === "all" ||
+    scopeParam === "active" ||
+    scopeParam === "running" ||
+    scopeParam === "backlog"
+  ) {
+    return { kind: "builtin", id: scopeParam };
+  }
+  if (scopeParam?.startsWith("saved:") && scopeParam.length > 6) {
+    return { kind: "saved", id: scopeParam.slice(6) };
+  }
+  return { kind: "builtin", id: "all" };
+}
+
+function applyScopeToParams(params: URLSearchParams, next: WorkNavScope): URLSearchParams {
+  const out = new URLSearchParams(params);
+  out.delete("project");
+  out.delete("scope");
+  if (next.kind === "project") {
+    out.set("project", next.id === "__none__" ? "none" : next.id);
+  } else if (next.kind === "saved") {
+    out.set("scope", `saved:${next.id}`);
+  } else if (next.id !== "all") {
+    out.set("scope", next.id);
+  }
+  return out;
+}
+
 export function BoardPage() {
   const { t } = useLingui();
   const rail = useAppRail();
@@ -93,7 +130,16 @@ export function BoardPage() {
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_BOARD_FILTERS);
   const [prefs, setPrefs] = useState<BoardDisplayPrefs>(() => loadDisplayPrefs(params.get("view")));
   const [workSidebarOpen, setWorkSidebarOpen] = useState<boolean>(() => loadSidebarOpen());
-  const [scope, setScope] = useState<WorkNavScope>({ kind: "builtin", id: "all" });
+  const [scope, setScopeState] = useState<WorkNavScope>(() => parseScopeFromParams(params));
+
+  // Keep scope in sync if URL search params change (e.g. browser back/forward on /app/board).
+  useEffect(() => {
+    if (ticketRef) return;
+    const fromUrl = parseScopeFromParams(params);
+    setScopeState((prev) =>
+      prev.kind === fromUrl.kind && prev.id === fromUrl.id ? prev : fromUrl,
+    );
+  }, [params, ticketRef]);
 
   const toggleWorkSidebar = useCallback((open: boolean) => {
     setWorkSidebarOpen(open);
@@ -143,12 +189,17 @@ export function BoardPage() {
       } catch {
         // ignore
       }
-      const nextParams = new URLSearchParams(params);
-      if (next.viewMode === "board") nextParams.delete("view");
-      else nextParams.set("view", next.viewMode);
-      setParams(nextParams, { replace: true });
+      setParams(
+        (prev) => {
+          const nextParams = new URLSearchParams(prev);
+          if (next.viewMode === "board") nextParams.delete("view");
+          else nextParams.set("view", next.viewMode);
+          return nextParams;
+        },
+        { replace: true },
+      );
     },
-    [params, setParams],
+    [setParams],
   );
 
   // Live SSE subscription for board + runs + comments + threadMessages
@@ -254,6 +305,8 @@ export function BoardPage() {
         priorities: saved.priorities,
         assigneeIds: saved.assigneeIds,
         labels: saved.labels,
+        projectIds: saved.projectIds ?? [],
+        customProperties: saved.customProperties ?? {},
         runningOnly: saved.runningOnly,
       },
       prefs,
@@ -405,6 +458,7 @@ export function BoardPage() {
       status?: TicketStatus;
       priority?: TicketPriority;
       assigneeBotId?: string | null;
+      projectId?: string | null;
     }) => {
       if (selectedIds.length === 0) return;
       setBusy(true);
@@ -505,20 +559,30 @@ export function BoardPage() {
 
   const activeProjectId = scope.kind === "project" && scope.id !== "__none__" ? scope.id : null;
 
+  const boardBackUrl = useMemo(() => {
+    const qs = applyScopeToParams(new URLSearchParams(), scope).toString();
+    return qs ? `/app/board?${qs}` : "/app/board";
+  }, [scope]);
+
   const sidebarNode = workSidebarOpen ? (
     <BoardWorkSidebar
       tickets={allTickets}
       activeTicketRef={ticketRef}
       scope={scope}
       onSelectScope={(next) => {
-        setScope(next);
+        setScopeState(next);
         if (next.kind === "builtin" && next.id === "backlog" && prefs.hiddenStatuses.includes("backlog")) {
           updatePrefs({
             ...prefs,
             hiddenStatuses: prefs.hiddenStatuses.filter((s) => s !== "backlog"),
           });
         }
-        if (ticketRef) navigate("/app/board");
+        if (ticketRef) {
+          const nextQs = applyScopeToParams(params, next).toString();
+          navigate(nextQs ? `/app/board?${nextQs}` : "/app/board");
+        } else {
+          setParams((prev) => applyScopeToParams(prev, next), { replace: true });
+        }
       }}
       onOpenTicket={(target) => navigate(`/app/board/${target.ref}`)}
       onNewTicket={() =>
@@ -590,7 +654,7 @@ export function BoardPage() {
               allTickets={allTickets}
               bots={bots}
               mode="page"
-              onBack={() => navigate("/app/board")}
+              onBack={() => navigate(boardBackUrl)}
               onOpenTicket={(next) => navigate(`/app/board/${next.ref}`)}
               onUpdateTicket={(patch) => void handleUpdateTicket(patch)}
               onDeleteTicket={(id) => void handleDeleteTicket(id)}

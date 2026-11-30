@@ -28,7 +28,9 @@ export type CardPropertyKey =
   | "description"
   | "assignee"
   | "dueDate"
+  | "project"
   | "labels"
+  | "customProperties"
   | "subIssues"
   | "comments";
 
@@ -37,7 +39,9 @@ export const ALL_CARD_PROPERTIES: CardPropertyKey[] = [
   "description",
   "assignee",
   "dueDate",
+  "project",
   "labels",
+  "customProperties",
   "subIssues",
   "comments",
 ];
@@ -46,6 +50,7 @@ export const DEFAULT_CARD_PROPERTIES: CardPropertyKey[] = [
   "priority",
   "assignee",
   "dueDate",
+  "project",
   "labels",
   "subIssues",
 ];
@@ -56,6 +61,8 @@ export interface BoardFilters {
   priorities: TicketPriority[];
   assigneeIds: string[]; // "__unassigned__" represents unassigned
   labels: string[];
+  projectIds: string[]; // "__none__" represents no project
+  customProperties: Record<string, string>; // key -> stringified expected value
   runningOnly: boolean;
 }
 
@@ -65,6 +72,8 @@ export const EMPTY_BOARD_FILTERS: BoardFilters = {
   priorities: [],
   assigneeIds: [],
   labels: [],
+  projectIds: [],
+  customProperties: {},
   runningOnly: false,
 };
 
@@ -108,6 +117,10 @@ export function countActiveFilters(filters: BoardFilters): number {
   if (filters.priorities.length > 0) n += 1;
   if (filters.assigneeIds.length > 0) n += 1;
   if (filters.labels.length > 0) n += 1;
+  if (filters.projectIds.length > 0) n += 1;
+  for (const val of Object.values(filters.customProperties)) {
+    if (val) n += 1;
+  }
   if (filters.runningOnly) n += 1;
   return n;
 }
@@ -149,6 +162,24 @@ export function filterAndSortTickets(
     if (filters.labels.length > 0) {
       const lowerLabels = (ticket.labels ?? []).map((l) => l.toLowerCase());
       if (!filters.labels.some((target) => lowerLabels.includes(target.toLowerCase()))) return false;
+    }
+    if (filters.projectIds.length > 0) {
+      const key = ticket.projectId ?? "__none__";
+      if (!filters.projectIds.includes(key)) return false;
+    }
+    const propEntries = Object.entries(filters.customProperties).filter(([, val]) => Boolean(val));
+    if (propEntries.length > 0) {
+      const props = ticket.customProperties ?? {};
+      for (const [key, expected] of propEntries) {
+        const raw = props[key];
+        if (expected === "true") {
+          if (raw !== true) return false;
+        } else if (expected === "false") {
+          if (Boolean(raw)) return false;
+        } else if (String(raw ?? "").toLowerCase() !== expected.toLowerCase()) {
+          return false;
+        }
+      }
     }
     if (q) {
       const hay = `${ticket.ref} ${ticket.title} ${ticket.description ?? ""} ${(ticket.labels ?? []).join(" ")}`.toLowerCase();

@@ -33,6 +33,8 @@ import {
   Check,
   Columns3,
   Filter,
+  Folder,
+  FolderKanban,
   Kanban,
   List,
   RotateCcw,
@@ -49,6 +51,7 @@ import {
   AssigneePicker,
   CompactSelect,
   DueDatePicker,
+  LabelCatalogPicker,
   ParentTicketPicker,
   PermissionModePicker,
   PriorityIcon,
@@ -78,7 +81,9 @@ const CARD_PROPERTY_LABELS: Record<CardPropertyKey, string> = {
   description: "描述摘要",
   assignee: "负责人",
   dueDate: "截止日期",
+  project: "所属项目",
   labels: "标签",
+  customProperties: "自定义属性",
   subIssues: "子工单",
   comments: "评论数",
 };
@@ -113,11 +118,12 @@ export function BoardHeader({
   onNewTicket: () => void;
   leftSlot?: React.ReactNode;
 }) {
-  const { columnKeys, statusLabel } = useBoardWorkflow();
+  const { columnKeys, statusLabel, projects, properties } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   const activeFilterCount = countActiveFilters(filters);
   const workingCount = tickets.filter((t) => Boolean(t.activeRun)).length;
   const availableLabels = allBoardLabels(tickets);
+  const filterableProps = properties.filter((p) => p.type === "select" || p.type === "checkbox");
 
   const toggleItem = <T,>(arr: T[], item: T): T[] =>
     arr.includes(item) ? arr.filter((x) => x !== item) : [...arr, item];
@@ -313,6 +319,116 @@ export function BoardHeader({
                     );
                   })}
                 </div>
+              </div>
+            ) : null}
+
+            {projects.length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  所属项目
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onFiltersChange({
+                        ...filters,
+                        projectIds: toggleItem(filters.projectIds, "__none__"),
+                      })
+                    }
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors ${
+                      filters.projectIds.includes("__none__")
+                        ? "border-[var(--mc-brand)]/40 bg-[var(--mc-brand)]/10 text-foreground"
+                        : "border-border/70 text-muted-foreground hover:bg-muted"
+                    }`}
+                  >
+                    <Folder className="size-3" />
+                    <span>无项目</span>
+                  </button>
+                  {projects.map((p) => {
+                    const active = filters.projectIds.includes(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() =>
+                          onFiltersChange({
+                            ...filters,
+                            projectIds: toggleItem(filters.projectIds, p.id),
+                          })
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors ${
+                          active
+                            ? "border-[var(--mc-brand)]/40 bg-[var(--mc-brand)]/10 text-foreground"
+                            : "border-border/70 text-muted-foreground hover:bg-muted"
+                        }`}
+                      >
+                        <FolderKanban className="size-3" style={{ color: p.color }} />
+                        <span>{p.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {filterableProps.length > 0 ? (
+              <div className="space-y-2 border-t pt-2.5">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  自定义属性
+                </div>
+                {filterableProps.map((prop) => {
+                  const selectedVal = filters.customProperties[prop.key] ?? "";
+                  const setPropFilter = (val: string) => {
+                    const nextProps = { ...filters.customProperties };
+                    if (!val || selectedVal === val) delete nextProps[prop.key];
+                    else nextProps[prop.key] = val;
+                    onFiltersChange({ ...filters, customProperties: nextProps });
+                  };
+                  return (
+                    <div key={prop.id} className="space-y-1">
+                      <div className="text-[11px] text-muted-foreground">{prop.name}</div>
+                      <div className="flex flex-wrap gap-1">
+                        {prop.type === "checkbox"
+                          ? [
+                              { value: "true", label: "是" },
+                              { value: "false", label: "否" },
+                            ].map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => setPropFilter(opt.value)}
+                                className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                                  selectedVal === opt.value
+                                    ? "border-[var(--mc-brand)]/40 bg-[var(--mc-brand)]/10 text-foreground"
+                                    : "border-border/70 text-muted-foreground hover:bg-muted"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))
+                          : prop.options.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setPropFilter(opt.label)}
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                                  selectedVal === opt.label
+                                    ? "border-[var(--mc-brand)]/40 bg-[var(--mc-brand)]/10 text-foreground"
+                                    : "border-border/70 text-muted-foreground hover:bg-muted"
+                                }`}
+                              >
+                                <span
+                                  className="size-1.5 rounded-full"
+                                  style={{ backgroundColor: opt.color }}
+                                />
+                                <span>{opt.label}</span>
+                              </button>
+                            ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </PopoverContent>
@@ -551,7 +667,7 @@ export function FilterChipsBar({
   bots: Bot[];
   onChange: (next: BoardFilters) => void;
 }) {
-  const { columnKeys, statusLabel } = useBoardWorkflow();
+  const { columnKeys, statusLabel, projects, properties } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   if (countActiveFilters(filters) === 0) return null;
 
@@ -655,6 +771,61 @@ export function FilterChipsBar({
           </button>
         </span>
       ))}
+      {filters.projectIds.map((pid) => {
+        const proj = projects.find((p) => p.id === pid);
+        return (
+          <span
+            key={pid}
+            className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5"
+          >
+            {proj ? (
+              <FolderKanban className="size-3" style={{ color: proj.color }} />
+            ) : (
+              <Folder className="size-3 text-muted-foreground" />
+            )}
+            <span>{pid === "__none__" ? "无项目" : (proj?.name ?? pid)}</span>
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  ...filters,
+                  projectIds: filters.projectIds.filter((x) => x !== pid),
+                })
+              }
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        );
+      })}
+      {Object.entries(filters.customProperties)
+        .filter(([, val]) => Boolean(val))
+        .map(([key, val]) => {
+          const prop = properties.find((p) => p.key === key);
+          const displayVal =
+            prop?.type === "checkbox" ? (val === "true" ? "是" : "否") : val;
+          return (
+            <span
+              key={key}
+              className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5"
+            >
+              <span className="text-muted-foreground">{prop?.name ?? key}:</span>
+              <span>{displayVal}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextProps = { ...filters.customProperties };
+                  delete nextProps[key];
+                  onChange({ ...filters, customProperties: nextProps });
+                }}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          );
+        })}
     </div>
   );
 }
@@ -675,11 +846,12 @@ export function BatchActionToolbar({
     status?: TicketStatus;
     priority?: TicketPriority;
     assigneeBotId?: string | null;
+    projectId?: string | null;
   }) => void;
   onBatchDelete: () => void;
   onClear: () => void;
 }) {
-  const { columnKeys, statusLabel } = useBoardWorkflow();
+  const { columnKeys, statusLabel, projects } = useBoardWorkflow();
   const priorityLabels = useTicketPriorityLabels();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -785,6 +957,44 @@ export function BatchActionToolbar({
           </PopoverContent>
         </Popover>
 
+        {/* Batch Project */}
+        {projects.length > 0 ? (
+          <Popover>
+            <PopoverTrigger
+              render={
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="rounded-md border px-2 py-1 hover:bg-muted"
+                />
+              }
+            >
+              移至项目
+            </PopoverTrigger>
+            <PopoverContent align="center" side="top" className="w-44 p-1">
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-muted-foreground hover:bg-muted"
+                onClick={() => onBatchUpdate({ projectId: null })}
+              >
+                <Folder className="size-3.5 shrink-0" />
+                <span>无项目</span>
+              </button>
+              {projects.map((proj) => (
+                <button
+                  key={proj.id}
+                  type="button"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12px] hover:bg-muted"
+                  onClick={() => onBatchUpdate({ projectId: proj.id })}
+                >
+                  <FolderKanban className="size-3.5 shrink-0" style={{ color: proj.color }} />
+                  <span className="truncate">{proj.name}</span>
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        ) : null}
+
         <button
           type="button"
           disabled={busy}
@@ -876,7 +1086,7 @@ export function CreateTicketModal({
   const stepHandlerId = handlerBotId(status);
   const stepHandlerBot = stepHandlerId ? bots.find((b) => b.id === stepHandlerId) : undefined;
   const [dueDate, setDueDate] = useState<string | null>(null);
-  const [labelText, setLabelText] = useState("");
+  const [labels, setLabels] = useState<string[]>([]);
   const [projectId, setProjectId] = useState<string | null>(defaults?.projectId ?? null);
   const [parentTicketId, setParentTicketId] = useState<string | null>(
     defaults?.parentTicketId ?? null,
@@ -886,10 +1096,6 @@ export function CreateTicketModal({
     e.preventDefault();
     const cleanTitle = title.trim();
     if (!cleanTitle) return;
-    const labels = labelText
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
     onSubmit({
       title: cleanTitle,
       description: description.trim() || undefined,
@@ -976,11 +1182,10 @@ export function CreateTicketModal({
             ) : null}
           </div>
 
-          <Input
-            value={labelText}
-            onChange={(e) => setLabelText(e.target.value)}
-            placeholder="标签（逗号分隔，例如：backend, bug）"
-            className="h-8 text-[12px]"
+          <LabelCatalogPicker
+            value={labels}
+            onChange={setLabels}
+            placeholder="选择预设标签或输入新标签回车..."
           />
 
           <div className="flex items-center justify-between border-t pt-3">

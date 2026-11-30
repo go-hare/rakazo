@@ -35,6 +35,8 @@ import {
   PriorityIcon,
   PriorityPicker,
   ProgressRing,
+  ProjectChip,
+  ProjectPicker,
   StatusIcon,
   StatusPicker,
   TicketBotAvatar,
@@ -101,11 +103,28 @@ function MulticaBoardCard({
   onDragEnd: () => void;
   onHover?: (hovering: boolean) => void;
 }) {
+  const { properties } = useBoardWorkflow();
   const show = (key: CardPropertyKey) => cardProperties.includes(key);
   const labels = ticket.labels ?? [];
   const subTotal = ticket.subIssueCount ?? 0;
   const subDone = ticket.subIssueDoneCount ?? 0;
   const commentCount = ticket.commentCount ?? 0;
+  const customPropBadges = show("customProperties")
+    ? properties
+        .map((prop) => {
+          const val = ticket.customProperties?.[prop.key];
+          if (val === undefined || val === null || val === "") return null;
+          if (prop.type === "checkbox") {
+            return { key: prop.key, name: prop.name, display: val ? "是" : "否", color: undefined };
+          }
+          const opt =
+            prop.type === "select"
+              ? prop.options.find((o) => o.label === String(val))
+              : undefined;
+          return { key: prop.key, name: prop.name, display: String(val), color: opt?.color };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    : [];
 
   return (
     <div
@@ -179,15 +198,37 @@ function MulticaBoardCard({
         </div>
       ) : null}
 
-      {/* Row 3: Labels */}
-      {show("labels") && labels.length > 0 ? (
+      {/* Row 3: Project + Labels + Custom Properties */}
+      {(show("project") && ticket.projectId) ||
+      (show("labels") && labels.length > 0) ||
+      customPropBadges.length > 0 ? (
         <div className="mt-2 flex flex-wrap items-center gap-1">
-          {labels.slice(0, 2).map((label) => (
-            <LabelChip key={label} label={label} />
-          ))}
-          {labels.length > 2 ? (
+          {show("project") && ticket.projectId ? (
+            <ProjectChip projectId={ticket.projectId} />
+          ) : null}
+          {show("labels")
+            ? labels.slice(0, 2).map((label) => <LabelChip key={label} label={label} />)
+            : null}
+          {show("labels") && labels.length > 2 ? (
             <span className="text-[11px] text-muted-foreground">+{labels.length - 2}</span>
           ) : null}
+          {customPropBadges.slice(0, 2).map((item) => (
+            <span
+              key={item.key}
+              className="inline-flex max-w-[130px] items-center gap-1 rounded-[4px] border border-border/60 bg-muted/40 px-1.5 py-0.5 text-[10.5px] leading-tight text-muted-foreground"
+              title={`${item.name}: ${item.display}`}
+            >
+              {item.color ? (
+                <span
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: item.color }}
+                />
+              ) : null}
+              <span className="truncate">
+                {item.name}: {item.display}
+              </span>
+            </span>
+          ))}
         </div>
       ) : null}
 
@@ -515,6 +556,11 @@ export function MulticaListView({
                       />
                       <span className="min-w-0 flex-1 truncate font-medium">{ticket.title}</span>
                       <AgentWorkingIndicator run={ticket.activeRun} bot={bot} />
+                      <ProjectPicker
+                        value={ticket.projectId}
+                        compact
+                        onChange={(projectId) => onUpdateTicket({ id: ticket.id, projectId })}
+                      />
                       {(ticket.labels ?? []).slice(0, 2).map((l) => (
                         <LabelChip key={l} label={l} />
                       ))}
@@ -565,7 +611,8 @@ export function MulticaTableView({
   onUpdateTicket,
   onQuickCreate,
 }: SharedViewProps) {
-  const { columnKeys, statusLabel } = useBoardWorkflow();
+  const { columnKeys, statusLabel, projects } = useBoardWorkflow();
+  const hasProjects = projects.length > 0;
   const statusLabels = Object.fromEntries(columnKeys.map((k) => [k, statusLabel(k)]));
   const priorityLabels = useTicketPriorityLabels();
   const [tableSearch, setTableSearch] = useState("");
@@ -713,6 +760,14 @@ export function MulticaTableView({
               onChange={(assigneeBotId) => onUpdateTicket({ id: ticket.id, assigneeBotId })}
             />
           </td>
+          {hasProjects ? (
+            <td className="w-36 px-3 py-2">
+              <ProjectPicker
+                value={ticket.projectId}
+                onChange={(projectId) => onUpdateTicket({ id: ticket.id, projectId })}
+              />
+            </td>
+          ) : null}
           <td className="w-28 px-3 py-2">
             <DueDatePicker
               value={ticket.dueDate}
@@ -782,6 +837,7 @@ export function MulticaTableView({
               <th className="px-3 py-2 font-medium">状态</th>
               <th className="px-3 py-2 font-medium">优先级</th>
               <th className="px-3 py-2 font-medium">负责人</th>
+              {hasProjects ? <th className="px-3 py-2 font-medium">项目</th> : null}
               <th className="px-3 py-2 font-medium">截止日期</th>
               <th className="px-3 py-2 font-medium">标签</th>
             </tr>
@@ -795,7 +851,7 @@ export function MulticaTableView({
                     <tr
                       className="border-b bg-muted/30 text-[12px] font-semibold"
                     >
-                      <td colSpan={7} className="px-3 py-1.5">
+                      <td colSpan={hasProjects ? 8 : 7} className="px-3 py-1.5">
                         <button
                           type="button"
                           onClick={() =>

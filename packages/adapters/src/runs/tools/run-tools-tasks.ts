@@ -152,6 +152,7 @@ export const taskTools: ToolHandlers = {
         spaceId: run.spaceId,
         status: args.status !== undefined ? String(args.status) : undefined,
         assigneeBotId: args.ownerBotId !== undefined ? String(args.ownerBotId) : undefined,
+        projectId: args.projectId !== undefined ? String(args.projectId) : undefined,
         cursor: args.cursor !== undefined ? String(args.cursor) : undefined,
       }),
     );
@@ -169,6 +170,13 @@ export const taskTools: ToolHandlers = {
   async ticket_create(ctx, call) {
     const { deps, run, bot } = ctx;
     const { args } = call;
+    const labels = Array.isArray(args.labels)
+      ? args.labels.filter((item): item is string => typeof item === "string")
+      : undefined;
+    const customProperties =
+      args.customProperties && typeof args.customProperties === "object" && !Array.isArray(args.customProperties)
+        ? (args.customProperties as Record<string, string | number | boolean | null>)
+        : undefined;
     return call.finish(
       await createTicket(deps, {
         spaceId: run.spaceId,
@@ -176,7 +184,16 @@ export const taskTools: ToolHandlers = {
         userId: run.userId,
         title: String(args.title ?? ""),
         description: args.description !== undefined ? String(args.description) : undefined,
+        status: args.status !== undefined ? String(args.status) : undefined,
         priority: args.priority !== undefined ? String(args.priority) : undefined,
+        labels,
+        projectId:
+          args.projectId === null
+            ? null
+            : args.projectId !== undefined
+              ? String(args.projectId)
+              : undefined,
+        customProperties,
         ownerBotId: args.ownerBotId !== undefined ? String(args.ownerBotId) : undefined,
       }),
     );
@@ -184,6 +201,13 @@ export const taskTools: ToolHandlers = {
   async ticket_update(ctx, call) {
     const { deps, run, bot } = ctx;
     const { args } = call;
+    const labels = Array.isArray(args.labels)
+      ? args.labels.filter((item): item is string => typeof item === "string")
+      : undefined;
+    const customProperties =
+      args.customProperties && typeof args.customProperties === "object" && !Array.isArray(args.customProperties)
+        ? (args.customProperties as Record<string, string | number | boolean | null>)
+        : undefined;
     return call.finish(
       await updateTicket(deps, {
         spaceId: run.spaceId,
@@ -194,6 +218,14 @@ export const taskTools: ToolHandlers = {
         description: args.description !== undefined ? String(args.description) : undefined,
         priority: args.priority !== undefined ? String(args.priority) : undefined,
         status: args.status !== undefined ? String(args.status) : undefined,
+        labels,
+        projectId:
+          args.projectId === null
+            ? null
+            : args.projectId !== undefined
+              ? String(args.projectId)
+              : undefined,
+        customProperties,
         ownerBotId: args.ownerBotId !== undefined ? String(args.ownerBotId) : undefined,
       }),
     );
