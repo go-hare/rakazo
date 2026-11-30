@@ -122,6 +122,8 @@ export interface MachineHub {
       name: string;
       kind: "local" | "cloud";
       sandboxProvider?: string | null;
+      guiEnabled?: boolean;
+      guiUrl?: string | null;
       status: "running" | "starting" | "sleeping" | "error";
       online: boolean;
       cwd: string;
@@ -545,6 +547,8 @@ const result = await response.json(); if (result.callback) location.href = resul
           name: machine.name,
           kind,
           sandboxProvider: machine.sandboxProvider ?? null,
+          guiEnabled: Boolean(machine.guiEnabled),
+          guiUrl: online ? (machine.guiUrl ?? null) : null,
           status,
           online,
           cwd:

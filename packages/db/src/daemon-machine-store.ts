@@ -144,6 +144,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
       sandboxImage: string;
       workspaceVolume: string;
       defaultCwd: string;
+      guiEnabled?: boolean;
       idleTimeoutSec?: number;
     }) {
       const token = randomBytes(32).toString("hex");
@@ -158,6 +159,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           sandboxImage: input.sandboxImage,
           workspaceVolume: input.workspaceVolume,
           defaultCwd: input.defaultCwd,
+          guiEnabled: input.guiEnabled ?? false,
           status: "starting",
           idleTimeoutSec: input.idleTimeoutSec ?? 1800,
           lastActiveAt: new Date(),
@@ -170,6 +172,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
       machineId: string,
       patch: {
         sandboxId?: string | null;
+        guiUrl?: string | null;
         status?: "running" | "starting" | "sleeping" | "error";
         lastActiveAt?: Date | null;
       },
@@ -178,6 +181,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         where: { id: machineId, revokedAt: null },
         data: {
           ...(patch.sandboxId !== undefined ? { sandboxId: patch.sandboxId } : {}),
+          ...(patch.guiUrl !== undefined ? { guiUrl: patch.guiUrl } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
           ...(patch.lastActiveAt !== undefined ? { lastActiveAt: patch.lastActiveAt } : {}),
         },
@@ -196,6 +200,8 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           sandboxImage: true,
           workspaceVolume: true,
           defaultCwd: true,
+          guiEnabled: true,
+          guiUrl: true,
           status: true,
           idleTimeoutSec: true,
           lastActiveAt: true,
@@ -252,6 +258,8 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           sandboxProvider: true,
           sandboxId: true,
           defaultCwd: true,
+          guiEnabled: true,
+          guiUrl: true,
           status: true,
           lastActiveAt: true,
           leaseExpiresAt: true,

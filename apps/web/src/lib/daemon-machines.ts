@@ -11,12 +11,27 @@ export interface DaemonMachineAgent {
 
 export type DaemonMachineKind = "local" | "cloud";
 export type DaemonMachineStatus = "running" | "starting" | "sleeping" | "error";
+export type CloudSandboxProviderId = "docker" | "kubernetes" | "e2b" | "daytona";
+
+export interface CloudSandboxProviderInfo {
+  id: CloudSandboxProviderId;
+  label: string;
+  description: string;
+  available: boolean;
+  reason?: string;
+  supportsGui: boolean;
+  guiAvailable: boolean;
+  guiReason?: string;
+  isDefault: boolean;
+}
 
 export interface DaemonMachine {
   id: string;
   name: string;
   kind?: DaemonMachineKind;
   sandboxProvider?: string | null;
+  guiEnabled?: boolean;
+  guiUrl?: string | null;
   status?: DaemonMachineStatus;
   online: boolean;
   cwd: string;
@@ -256,12 +271,41 @@ export async function setBotSkills(botId: string, skillIds: string[]): Promise<s
   return body.skillIds ?? skillIds;
 }
 
-export async function createCloudSandboxMachine(name?: string): Promise<DaemonMachine> {
+export async function listCloudSandboxProviders(): Promise<CloudSandboxProviderInfo[]> {
+  const response = await fetch("/api/machines/cloud/providers", {
+    credentials: "include",
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) return [];
+  const body = await readBoundedJsonResponse<{ providers?: CloudSandboxProviderInfo[] }>(
+    response,
+    32 * 1024,
+  ).catch(() => ({}) as { providers?: CloudSandboxProviderInfo[] });
+  return body.providers ?? [];
+}
+
+export async function createCloudSandboxMachine(
+  input?:
+    | string
+    | {
+        provider?: CloudSandboxProviderId;
+        gui?: boolean;
+        name?: string;
+      },
+): Promise<DaemonMachine> {
+  const payload =
+    typeof input === "string"
+      ? { name: input }
+      : {
+          ...(input?.provider ? { provider: input.provider } : {}),
+          ...(input?.gui !== undefined ? { gui: input.gui } : {}),
+          ...(input?.name ? { name: input.name } : {}),
+        };
   const response = await fetch("/api/machines/cloud", {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(name ? { name } : {}),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(45_000),
   });
   const body = await readBoundedJsonResponse<{ machine?: DaemonMachine; error?: string }>(

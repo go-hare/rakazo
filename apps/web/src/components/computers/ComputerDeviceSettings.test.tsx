@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createCloudSandboxMachine,
+  listCloudSandboxProviders,
   listDaemonMachines,
   probeDaemonMachine,
   revokeDaemonMachine,
@@ -23,9 +24,61 @@ vi.mock("@lingui/react/macro", () => ({
 }));
 vi.mock("@rakazo/ui-web", () => ({
   Button: (props: ComponentProps<"button">) => <button {...props} />,
+  Dialog: ({ children, open }: { children?: ReactNode; open?: boolean }) =>
+    open ? <div>{children}</div> : null,
+  DialogContent: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  DialogTitle: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+  OptionSelect: ({
+    value,
+    options,
+    disabled,
+    onValueChange,
+    "aria-label": ariaLabel,
+  }: {
+    value: string | null;
+    options: ReadonlyArray<{ value: string; label: string }>;
+    disabled?: boolean;
+    onValueChange: (value: string) => void;
+    "aria-label"?: string;
+  }) => (
+    <select
+      aria-label={ariaLabel}
+      disabled={disabled}
+      value={value ?? ""}
+      onChange={(event) => onValueChange(event.target.value)}
+    >
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
 }));
 vi.mock("../../lib/daemon-machines", () => ({
   createCloudSandboxMachine: vi.fn(),
+  listCloudSandboxProviders: vi.fn(async () => [
+    {
+      id: "docker",
+      label: "Docker（本机 / 自托管）",
+      description: "Docker Engine",
+      available: true,
+      supportsGui: true,
+      guiAvailable: true,
+      isDefault: true,
+    },
+    {
+      id: "e2b",
+      label: "E2B Serverless 云沙箱",
+      description: "E2B",
+      available: false,
+      reason: "未配置 E2B_API_KEY",
+      supportsGui: true,
+      guiAvailable: false,
+      isDefault: false,
+    },
+  ]),
   listDaemonMachines: vi.fn(),
   probeDaemonMachine: vi.fn(async () => undefined),
   refreshDaemonMachinesCache: vi.fn(async () => ({ machines: [], pins: {} })),
@@ -54,45 +107,63 @@ afterEach(async () => {
 
 const laptop = { id: "m1", name: "Laptop", kind: "local" as const, online: true, cwd: "" };
 
-it("lists a connected daemon and supports creating a cloud sandbox", async () => {
+it("lists providers and creates a GUI cloud computer via selected driver", async () => {
   vi.mocked(listDaemonMachines).mockResolvedValue({ machines: [laptop], pins: {} });
   vi.mocked(createCloudSandboxMachine).mockResolvedValue({
     id: "c1",
-    name: "Cloud Sandbox 1",
+    name: "Cloud Computer 1",
     kind: "cloud",
+    sandboxProvider: "docker",
+    guiEnabled: true,
+    guiUrl: "http://127.0.0.1:59001/vnc.html",
     online: true,
     cwd: "/workspace",
   });
   await act(async () => root.render(<ComputerDeviceSettings />));
+  expect(listCloudSandboxProviders).toHaveBeenCalled();
   expect(host.textContent).toContain("Laptop");
   expect(host.textContent).toContain("本机");
-  expect(host.textContent).toContain("Connected");
-  expect(host.textContent).toContain("rakazo-daemon login");
-  expect(host.querySelectorAll("form")).toHaveLength(0);
-  expect(host.querySelectorAll("select")).toHaveLength(0);
+
+  const guiToggle = host.querySelector<HTMLButtonElement>('[data-testid="cloud-gui-toggle"]');
+  expect(guiToggle).not.toBeNull();
+  await act(async () => {
+    guiToggle?.click();
+  });
 
   const createBtn = host.querySelector<HTMLButtonElement>('[data-testid="create-cloud-sandbox-btn"]');
-  expect(createBtn).not.toBeNull();
+  expect(createBtn?.textContent).toContain("创建云电脑");
   await act(async () => {
     createBtn?.click();
   });
-  expect(createCloudSandboxMachine).toHaveBeenCalledTimes(1);
+  expect(createCloudSandboxMachine).toHaveBeenCalledWith({ provider: "docker", gui: true });
 });
 
-it("displays discovered CLI runtime cards, clickable bound bot links, and cloud sleep/wake", async () => {
+it("displays runtime cards, GUI desktop viewer button, clickable bot links, and cloud sleep/wake", async () => {
   vi.mocked(listDaemonMachines).mockResolvedValue({
     machines: [
       {
         ...laptop,
         agents: [
           { id: "antigravity", version: "1.4.12", command: "agy" },
-          { id: "opencode", version: "1.2.20", command: "opencode" },
+          { id: "opencode", version: "1.19.6", command: "opencode" },
         ],
       },
       {
         id: "c1",
-        name: "Cloud Sandbox 1",
+        name: "Cloud Computer 1",
         kind: "cloud",
+        sandboxProvider: "docker",
+        guiEnabled: true,
+        guiUrl: "http://127.0.0.1:59001/vnc.html?autoconnect=true",
+        status: "running",
+        online: true,
+        cwd: "/workspace",
+      },
+      {
+        id: "c2",
+        name: "Cloud Sandbox 2",
+        kind: "cloud",
+        sandboxProvider: "e2b",
         status: "sleeping",
         online: false,
         cwd: "/workspace",
@@ -106,16 +177,16 @@ it("displays discovered CLI runtime cards, clickable bound bot links, and cloud 
   const onOpenBot = vi.fn();
   await act(async () => root.render(<ComputerDeviceSettings onOpenBot={onOpenBot} />));
 
-  const runtimesGrid = host.querySelector('[data-testid="machine-runtimes-m1"]');
-  expect(runtimesGrid).not.toBeNull();
-  expect(runtimesGrid?.textContent).toContain("antigravity");
-  expect(runtimesGrid?.textContent).toContain("opencode");
-  expect(host.textContent).toContain("云沙箱");
-  expect(host.textContent).toContain("休眠中");
+  const openGuiBtn = host.querySelector<HTMLButtonElement>('[data-testid="open-gui-c1"]');
+  expect(openGuiBtn).not.toBeNull();
+  await act(async () => {
+    openGuiBtn?.click();
+  });
+  expect(host.textContent).toContain("Cloud Computer 1 · 云电脑桌面");
 
-  const botButton = Array.from(runtimesGrid?.querySelectorAll("button") ?? []).find((button) =>
-    button.textContent?.includes("Scout"),
-  );
+  const botButton = Array.from(
+    host.querySelector('[data-testid="machine-runtimes-m1"]')?.querySelectorAll("button") ?? [],
+  ).find((button) => button.textContent?.includes("Scout"));
   await act(async () => {
     botButton?.click();
   });
@@ -127,7 +198,15 @@ it("displays discovered CLI runtime cards, clickable bound bot links, and cloud 
   await act(async () => {
     wakeButton?.click();
   });
-  expect(wakeDaemonMachine).toHaveBeenCalledWith("c1");
+  expect(wakeDaemonMachine).toHaveBeenCalledWith("c2");
+
+  const sleepButton = Array.from(host.querySelectorAll("button")).find((button) =>
+    button.textContent?.includes("休眠"),
+  );
+  await act(async () => {
+    sleepButton?.click();
+  });
+  expect(sleepDaemonMachine).toHaveBeenCalledWith("c1");
 
   const reprobeButton = Array.from(host.querySelectorAll("button")).find((button) =>
     button.textContent?.includes("重新探测"),
@@ -136,7 +215,6 @@ it("displays discovered CLI runtime cards, clickable bound bot links, and cloud 
     reprobeButton?.click();
   });
   expect(probeDaemonMachine).toHaveBeenCalledWith("m1");
-  expect(sleepDaemonMachine).not.toHaveBeenCalled();
 });
 
 it("removes a connected computer", async () => {

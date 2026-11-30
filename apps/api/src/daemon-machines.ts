@@ -24,7 +24,7 @@ import {
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 import type { CloudSandboxManager } from "./cloud-sandbox-machines.js";
-import { dockerReachableApiUrl } from "./cloud-sandbox-machines.js";
+import { dockerReachableApiUrl, isCloudSandboxProviderId } from "./cloud-sandbox-machines.js";
 import type { DaemonModelProxy } from "./daemon-model-proxy.js";
 import { createDaemonPresentation } from "./daemon-presentation.js";
 import { handleDaemonTeam } from "./daemon-team.js";
@@ -303,6 +303,13 @@ export function mountDaemonMachines(
     );
     return c.json(result);
   });
+  app.get("/api/machines/cloud/providers", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    if (!cloudSandboxes) return c.json({ providers: [] });
+    const providers = await cloudSandboxes.listProviders();
+    return c.json({ providers });
+  });
   app.post("/api/machines/cloud", async (c) => {
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
@@ -310,12 +317,19 @@ export function mountDaemonMachines(
       return c.json({ error: "当前服务端未启用云沙箱托管。" }, 501);
     }
     const body = (await c.req.json().catch(() => null)) as {
+      provider?: unknown;
+      gui?: unknown;
       name?: unknown;
       idleTimeoutSec?: unknown;
     } | null;
+    if (body?.provider !== undefined && !isCloudSandboxProviderId(body.provider)) {
+      return c.json({ error: "不支持的云沙箱驱动类型" }, 400);
+    }
     try {
       const created = await runAsSystem("create cloud sandbox daemon machine", () =>
         cloudSandboxes.createCloudSandbox(user.userId, {
+          provider: isCloudSandboxProviderId(body?.provider) ? body.provider : undefined,
+          gui: body?.gui === true,
           name: typeof body?.name === "string" ? body.name : undefined,
           idleTimeoutSec:
             typeof body?.idleTimeoutSec === "number" && body.idleTimeoutSec >= 60

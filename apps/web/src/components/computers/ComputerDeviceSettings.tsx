@@ -1,12 +1,28 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot } from "@rakazo/contracts";
-import { Button } from "@rakazo/ui-web";
+import { Button, OptionSelect } from "@rakazo/ui-web";
 import { queryOptions } from "@tanstack/react-query";
-import { ArrowUpRight, Cloud, Laptop, Moon, Play, Plus, RefreshCw, Terminal } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import type { DaemonMachine, DaemonPin } from "../../lib/daemon-machines";
+import {
+  ArrowUpRight,
+  Cloud,
+  Laptop,
+  Monitor,
+  Moon,
+  Play,
+  Plus,
+  RefreshCw,
+  Terminal,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type {
+  CloudSandboxProviderId,
+  CloudSandboxProviderInfo,
+  DaemonMachine,
+  DaemonPin,
+} from "../../lib/daemon-machines";
 import {
   createCloudSandboxMachine,
+  listCloudSandboxProviders,
   listDaemonMachines,
   probeDaemonMachine,
   refreshDaemonMachinesCache,
@@ -16,6 +32,7 @@ import {
 } from "../../lib/daemon-machines";
 import { rpc } from "../../lib/query/rpc";
 import { SettingsGroup, SettingsRow } from "../settings/SettingsRows";
+import { CloudScreenDialog } from "./CloudScreenDialog";
 
 export function userDevicesQuery(userId: string | null) {
   return queryOptions({
@@ -44,6 +61,10 @@ export function ComputerDeviceSettings({
   const [machines, setMachines] = useState<DaemonMachine[]>([]);
   const [pins, setPins] = useState<Record<string, DaemonPin>>({});
   const [bots, setBots] = useState<Bot[]>([]);
+  const [providers, setProviders] = useState<CloudSandboxProviderInfo[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState<CloudSandboxProviderId>("docker");
+  const [createGui, setCreateGui] = useState(false);
+  const [screenMachine, setScreenMachine] = useState<{ name: string; guiUrl: string } | null>(null);
   const [pending, setPending] = useState(false);
   const [creatingCloud, setCreatingCloud] = useState(false);
   const [busyMachineId, setBusyMachineId] = useState<string | null>(null);
@@ -51,26 +72,72 @@ export function ComputerDeviceSettings({
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [listed, listedBots] = await Promise.all([
+    const [listed, listedBots, listedProviders] = await Promise.all([
       listDaemonMachines().catch(() => null),
       rpc.bots.list().catch(() => null),
+      listCloudSandboxProviders().catch(() => null),
     ]);
     if (listed) {
       setMachines(listed.machines);
       setPins(listed.pins);
     }
     if (listedBots) setBots(listedBots);
+    if (listedProviders && listedProviders.length > 0) {
+      setProviders(listedProviders);
+      setSelectedProvider((current) => {
+        if (listedProviders.some((p) => p.id === current)) return current;
+        const preferred =
+          listedProviders.find((p) => p.isDefault && p.available) ??
+          listedProviders.find((p) => p.available) ??
+          listedProviders[0];
+        return preferred?.id ?? "docker";
+      });
+    }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  const activeProvider = useMemo(
+    () => providers.find((p) => p.id === selectedProvider),
+    [providers, selectedProvider],
+  );
+
+  const providerOptions = useMemo(() => {
+    if (providers.length === 0) {
+      return [{ value: "docker" as CloudSandboxProviderId, label: "Docker（本机 / 自托管）" }];
+    }
+    return providers.map((p) => ({
+      value: p.id,
+      label: `${p.label}${p.available ? "" : "（未配置）"}`,
+    }));
+  }, [providers]);
+
+  const createDisabled =
+    pending ||
+    creatingCloud ||
+    (activeProvider
+      ? createGui
+        ? !activeProvider.guiAvailable
+        : !activeProvider.available
+      : false);
+
+  const providerWarning = activeProvider
+    ? createGui
+      ? !activeProvider.guiAvailable
+        ? activeProvider.guiReason || activeProvider.reason
+        : undefined
+      : !activeProvider.available
+        ? activeProvider.reason
+        : undefined
+    : undefined;
+
   async function createCloud() {
     setCreatingCloud(true);
     setError(null);
     try {
-      await createCloudSandboxMachine();
+      await createCloudSandboxMachine({ provider: selectedProvider, gui: createGui });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建云沙箱失败");
@@ -136,29 +203,73 @@ export function ComputerDeviceSettings({
 
   return (
     <SettingsGroup title={<Trans>Computers</Trans>} data-testid="computer-devices">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-body-sm text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-          <span>
-            <Trans>On that computer, run</Trans>
-          </span>
-          <code className="select-all break-all rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-foreground">
-            rakazo-daemon login {location.origin}
-          </code>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={pending || creatingCloud}
-          onClick={() => void createCloud()}
-          data-testid="create-cloud-sandbox-btn"
-        >
-          <Plus className="mr-1 size-3.5" />
-          {creatingCloud ? "正在创建云沙箱..." : "创建云沙箱"}
-        </Button>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-3 text-body-sm text-muted-foreground">
+        <span>
+          <Trans>On that computer, run</Trans>
+        </span>
+        <code className="select-all break-all rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-foreground">
+          rakazo-daemon login {location.origin}
+        </code>
       </div>
+
+      {/* Pluggable Cloud Sandbox / Cloud Computer launcher */}
+      <div className="space-y-2 border-t border-border/50 bg-muted/20 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-[200px] flex-1">
+            <OptionSelect<CloudSandboxProviderId>
+              size="sm"
+              aria-label="云沙箱驱动"
+              value={selectedProvider}
+              options={providerOptions}
+              onValueChange={setSelectedProvider}
+              disabled={creatingCloud}
+            />
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={createGui}
+            aria-label="启用 GUI 云电脑桌面"
+            data-testid="cloud-gui-toggle"
+            disabled={creatingCloud}
+            onClick={() => setCreateGui((v) => !v)}
+            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors ${
+              createGui
+                ? "border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                : "border-border/70 bg-background text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Monitor className="size-3.5" />
+            <span>GUI 云电脑</span>
+          </button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={createDisabled}
+            onClick={() => void createCloud()}
+            data-testid="create-cloud-sandbox-btn"
+          >
+            <Plus className="mr-1 size-3.5" />
+            {creatingCloud
+              ? createGui
+                ? "正在创建云电脑..."
+                : "正在创建云沙箱..."
+              : createGui
+                ? "创建云电脑"
+                : "创建云沙箱"}
+          </Button>
+        </div>
+        {providerWarning ? (
+          <p className="text-[11.5px] text-amber-700 dark:text-amber-300">{providerWarning}</p>
+        ) : activeProvider?.description ? (
+          <p className="text-[11.5px] text-muted-foreground">{activeProvider.description}</p>
+        ) : null}
+      </div>
+
       {machines.map((machine) => {
         const isCloud = machine.kind === "cloud";
+        const isGui = Boolean(isCloud && machine.guiEnabled);
         const isBusy = pending || busyMachineId === machine.id;
         const statusLabel = machine.online
           ? t`Connected`
@@ -174,6 +285,9 @@ export function ComputerDeviceSettings({
           : isCloud && machine.status !== "error"
             ? "bg-amber-500"
             : "bg-muted-foreground/50";
+        const providerBadge = isCloud
+          ? `${isGui ? "云电脑" : "云沙箱"}${machine.sandboxProvider ? ` · ${machine.sandboxProvider}` : ""}`
+          : "本机";
         return (
           <div key={machine.id} className="border-t border-border/50">
             <SettingsRow
@@ -181,14 +295,16 @@ export function ComputerDeviceSettings({
                 <div className="min-w-0">
                   <p className="flex min-w-0 items-center gap-2">
                     <span className={`size-2 shrink-0 rounded-full ${dotClass}`} />
-                    {isCloud ? (
+                    {isGui ? (
+                      <Monitor className="size-3.5 shrink-0 text-sky-500" />
+                    ) : isCloud ? (
                       <Cloud className="size-3.5 shrink-0 text-sky-500" />
                     ) : (
                       <Laptop className="size-3.5 shrink-0 text-muted-foreground" />
                     )}
                     <span className="truncate font-medium">{machine.name}</span>
                     <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                      {isCloud ? "云沙箱" : "本机"}
+                      {providerBadge}
                     </span>
                     <span className="shrink-0 text-body-sm text-muted-foreground">
                       {statusLabel}
@@ -198,6 +314,21 @@ export function ComputerDeviceSettings({
               }
               control={
                 <div className="flex items-center gap-1">
+                  {isGui && machine.online && machine.guiUrl ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isBusy}
+                      data-testid={`open-gui-${machine.id}`}
+                      onClick={() =>
+                        setScreenMachine({ name: machine.name, guiUrl: machine.guiUrl! })
+                      }
+                    >
+                      <Monitor className="mr-1 size-3.5 text-sky-500" />
+                      打开桌面
+                    </Button>
+                  ) : null}
                   {isCloud && machine.online ? (
                     <Button
                       type="button"
@@ -318,14 +449,23 @@ export function ComputerDeviceSettings({
       })}
       {machines.length > 0 ? (
         <p className="border-t border-border/50 px-4 py-2.5 text-caption text-muted-foreground">
-          本机与云沙箱统一走 Daemon 运行时协议；在聊天页右侧 Bot 面板或「新建 Bot」中为每个 Bot
-          绑定运行环境与工作目录，点击上方 Bot 标签可直接前往配置。
+          本机、云沙箱与 GUI 云电脑统一走 Daemon 运行时协议；在聊天页右侧 Bot 面板或「新建 Bot」中绑定运行时与工作目录，点击上方 Bot 标签可直接前往配置。
         </p>
       ) : null}
       {error ? (
         <p role="alert" className="px-4 py-3 text-body-sm text-destructive">
           {error}
         </p>
+      ) : null}
+      {screenMachine ? (
+        <CloudScreenDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setScreenMachine(null);
+          }}
+          machineName={screenMachine.name}
+          guiUrl={screenMachine.guiUrl}
+        />
       ) : null}
     </SettingsGroup>
   );

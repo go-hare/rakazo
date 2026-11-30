@@ -20,12 +20,14 @@ import {
   Cpu,
   FolderOpen,
   KeyRound,
+  Monitor,
   Plus,
   RefreshCw,
   Sparkles,
   Terminal,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { CloudScreenDialog } from "../../../components/computers/CloudScreenDialog";
 import type {
   BotSkillItem,
   DaemonPermissionMode,
@@ -136,6 +138,7 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
   const [cwd, setCwd] = useState(pin?.cwd ?? "");
   const [permission, setPermission] = useState<DaemonPermissionMode>(pin?.permission ?? "default");
   const [useRakazoModel, setUseRakazoModel] = useState<boolean>(false);
+  const [screenOpen, setScreenOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
 
@@ -267,6 +270,18 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
       label="运行时"
       action={
         <div className="flex items-center gap-1">
+          {currentIsCloud && currentMachine?.guiEnabled && currentMachine.online && currentMachine.guiUrl ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-testid="bot-panel-open-gui"
+              onClick={() => setScreenOpen(true)}
+            >
+              <Monitor className="mr-1 size-3.5 text-sky-500" />
+              桌面
+            </Button>
+          ) : null}
           {machines.some((m) => m.online) ? (
             <Button
               type="button"
@@ -458,6 +473,14 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
           </div>
         ) : null}
       </div>
+      {screenOpen && currentMachine?.guiUrl ? (
+        <CloudScreenDialog
+          open
+          onOpenChange={setScreenOpen}
+          machineName={currentMachine.name}
+          guiUrl={currentMachine.guiUrl}
+        />
+      ) : null}
     </PanelSection>
   );
 }
