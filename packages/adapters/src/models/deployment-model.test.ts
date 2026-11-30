@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listPiCatalog } from "../runtime/pi/models/pi-models.js";
+import { listPiCatalog } from "./catalog/pi-models.js";
 import {
   adminDeploymentModel,
   deploymentModelProviders,

@@ -23,7 +23,7 @@ import {
   parseDotEnv,
   readAgentImportConfig,
 } from "@rakazo/core";
-import { isCatalogProviderBaseUrl, listPiCatalog } from "../runtime/pi/models/pi-models.js";
+import { isCatalogProviderBaseUrl, listPiCatalog } from "../models/catalog/pi-models.js";
 
 /**
  * Translates OpenClaw and Hermes settings (model, MCP servers, scheduled jobs, API keys)

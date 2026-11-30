@@ -3,10 +3,10 @@ import type { Actor } from "@rakazo/contracts";
 import { credentialForModel } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
-import { listAvailablePiCatalog } from "../runtime/pi/models/pi-catalog-availability.js";
-import type { CodexLiveCatalog } from "../runtime/pi/models/pi-codex-catalog.js";
-import { liveCatalogEntry, providerCatalogCache } from "../runtime/pi/models/pi-live-catalog.js";
-import { listPiCatalog } from "../runtime/pi/models/pi-models.js";
+import { listAvailablePiCatalog } from "./catalog/pi-catalog-availability.js";
+import type { CodexLiveCatalog } from "./catalog/pi-codex-catalog.js";
+import { liveCatalogEntry, providerCatalogCache } from "./catalog/pi-live-catalog.js";
+import { listPiCatalog } from "./catalog/pi-models.js";
 import { selectConfiguredModel } from "./model-roles.js";
 import { serializeModelSecret } from "./model-secret.js";
 import {

@@ -12,7 +12,7 @@ import {
   effectiveModelRole,
   ORGANIZATION_MODEL_CONNECTION_PREFIX,
 } from "../../models/model-roles.js";
-import { isRetiredModelCredentialError } from "../../runtime/pi/models/pi-oauth.js";
+import { isRetiredModelCredentialError } from "../../models/catalog/pi-oauth.js";
 import type { restoreComputerModels } from "../../runtime/pi/tools/pi-runtime-computer-mode.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import {

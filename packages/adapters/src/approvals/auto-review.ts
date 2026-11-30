@@ -17,8 +17,8 @@ import { z } from "zod";
 import { resolveDeploymentModel } from "../models/deployment-model.js";
 import { parseModelJson } from "../models/model-json.js";
 import { secretValuesToRedact } from "../models/model-secret.js";
-import { LOCAL_PROVIDER_ID } from "../runtime/pi/models/pi-local-provider.js";
-import { localModelIds } from "../runtime/pi/models/pi-local-provider-id.js";
+import { LOCAL_PROVIDER_ID } from "../models/catalog/pi-local-provider.js";
+import { localModelIds } from "../models/catalog/pi-local-provider-id.js";
 import {
   autoReviewInstructions,
   buildAutoReviewPrompt,

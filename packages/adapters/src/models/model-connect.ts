@@ -12,14 +12,14 @@ import {
   MAX_ENABLED_MODEL_IDS,
   modelOutputLeavesInputRoom,
 } from "@rakazo/contracts";
-import { modelCredentialAuthKind } from "../runtime/pi/models/pi-catalog-availability.js";
-import { CHATGPT_OAUTH_PROVIDER } from "../runtime/pi/models/pi-oauth.js";
+import { modelCredentialAuthKind } from "./catalog/pi-catalog-availability.js";
+import { CHATGPT_OAUTH_PROVIDER } from "./catalog/pi-oauth.js";
 import {
   OPENAI_COMPATIBLE_PROVIDER_ID,
   openAiCompatibleModel,
   openAiCompatibleVisionModelIds,
   prepareOpenAiCompatibleConnect,
-} from "../runtime/pi/models/pi-openai-compatible-provider.js";
+} from "./catalog/pi-openai-compatible-provider.js";
 import {
   cloudflareModelConfigMessage,
   cloudflareModelRouting,

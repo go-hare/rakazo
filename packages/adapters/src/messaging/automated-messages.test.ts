@@ -11,7 +11,7 @@ import {
 import {
   OPENAI_COMPATIBLE_PROVIDER_ID,
   registerOpenAiCompatibleRuntime,
-} from "../runtime/pi/models/pi-openai-compatible-provider.js";
+} from "../models/catalog/pi-openai-compatible-provider.js";
 import { reliableModelStream } from "../runtime/pi/stream/pi-runtime-stream.js";
 import { relabelToolImageMessages, withAutomatedLabels } from "./automated-messages.js";
 import {

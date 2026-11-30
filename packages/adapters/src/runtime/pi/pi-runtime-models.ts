@@ -13,20 +13,20 @@ import { canonicalPiProviderId, DEFAULT_THINKING_LEVEL, usableModelId } from "@r
 import { DEFAULT_OPENROUTER_MODEL_ID } from "../../models/deployment-model.js";
 import { withDataRetention } from "../../models/endpoints/data-retention.js";
 import { withVertexRouting } from "../../models/endpoints/google-vertex-routing.js";
-import { PiRuntimeCredentialStore, toOAuthCredential } from "./models/pi-credentials.js";
+import { PiRuntimeCredentialStore, toOAuthCredential } from "../../models/catalog/pi-credentials.js";
 import {
   liveModelSibling,
   withLiveImageInput,
   withModelCapabilities,
-} from "./models/pi-live-model.js";
-import { registerLocalProvider } from "./models/pi-local-provider.js";
-import { applyPiModelCompatibility } from "./models/pi-model-compat.js";
-import { CHATGPT_OAUTH_PROVIDER } from "./models/pi-oauth.js";
+} from "../../models/catalog/pi-live-model.js";
+import { registerLocalProvider } from "../../models/catalog/pi-local-provider.js";
+import { applyPiModelCompatibility } from "../../models/catalog/pi-model-compat.js";
+import { CHATGPT_OAUTH_PROVIDER } from "../../models/catalog/pi-oauth.js";
 import {
   OPENAI_COMPATIBLE_PROVIDER_ID,
   registerOpenAiCompatibleCatalog,
   registerOpenAiCompatibleRuntime,
-} from "./models/pi-openai-compatible-provider.js";
+} from "../../models/catalog/pi-openai-compatible-provider.js";
 import {
   operatorMaxTokens,
   REASONING_MODEL_MAX_TOKENS,

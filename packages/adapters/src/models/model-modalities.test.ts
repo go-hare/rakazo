@@ -1,13 +1,13 @@
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "@rakazo/contracts";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { LOCAL_VISION_MODELS_ENV, localProvider } from "../runtime/pi/models/pi-local-provider.js";
+import { LOCAL_VISION_MODELS_ENV, localProvider } from "./catalog/pi-local-provider.js";
 import {
   OPENAI_COMPATIBLE_CATALOG_MODEL_ID,
   OPENAI_COMPATIBLE_VISION_MODELS_ENV,
   openAiCompatibleCatalogProvider,
   registerOpenAiCompatibleRuntime,
-} from "../runtime/pi/models/pi-openai-compatible-provider.js";
+} from "./catalog/pi-openai-compatible-provider.js";
 import { declaredVisionModelIds } from "./model-modalities.js";
 import type * as ModelVision from "./model-vision.js";
 

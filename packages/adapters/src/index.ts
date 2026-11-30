@@ -251,20 +251,20 @@ export * from "./runs/wakeups/wake-run.js";
 export * from "./runs/wakeups/wakeup.js";
 export { estimateTextTokens } from "./runtime/context/context-selection.js";
 export * from "./runtime/context/scratchpad-context.js";
-export * from "./runtime/pi/models/pi-catalog-availability.js";
-export * from "./runtime/pi/models/pi-codex-catalog.js";
-export * from "./runtime/pi/models/pi-credentials.js";
-export { liveModelCatalogEnabled } from "./runtime/pi/models/pi-live-cache.js";
-export * from "./runtime/pi/models/pi-live-catalog.js";
-export * from "./runtime/pi/models/pi-live-model.js";
-export * from "./runtime/pi/models/pi-models.js";
-export * from "./runtime/pi/models/pi-oauth.js";
+export * from "./models/catalog/pi-catalog-availability.js";
+export * from "./models/catalog/pi-codex-catalog.js";
+export * from "./models/catalog/pi-credentials.js";
+export { liveModelCatalogEnabled } from "./models/catalog/pi-live-cache.js";
+export * from "./models/catalog/pi-live-catalog.js";
+export * from "./models/catalog/pi-live-model.js";
+export * from "./models/catalog/pi-models.js";
+export * from "./models/catalog/pi-oauth.js";
 export type {
   PiOAuthEnded,
   PiOAuthMeasure,
   PiOAuthPending,
-} from "./runtime/pi/models/pi-oauth-ended.js";
-export * from "./runtime/pi/models/pi-openai-compatible-provider.js";
+} from "./models/catalog/pi-oauth-ended.js";
+export * from "./models/catalog/pi-openai-compatible-provider.js";
 export * from "./runtime/pi/pi-runtime.js";
 export { TOOL_RESULT_TEXT_LIMIT } from "./runtime/pi/pi-runtime-limits.js";
 export * from "./runtime/pi/pi-session.js";

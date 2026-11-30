@@ -627,6 +627,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         apiBaseUrl: daemonApiBaseUrl,
         requireDaemon: env.nodeEnv !== "test" && process.env.RAKAZO_REQUIRE_DAEMON !== "0",
       }),
+      daemonOnly: env.nodeEnv !== "test" && process.env.RAKAZO_REQUIRE_DAEMON !== "0",
       realtime,
       web,
       browser,

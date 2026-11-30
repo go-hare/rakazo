@@ -10,8 +10,8 @@ import {
   normalizeRunError,
   parseModelFallbackFailure,
 } from "@rakazo/core";
-import { LOCAL_PROVIDER_ID } from "./models/pi-local-provider-id.js";
-import { terminalOAuthRefreshErrorMarker } from "./models/pi-oauth.js";
+import { LOCAL_PROVIDER_ID } from "../../models/catalog/pi-local-provider-id.js";
+import { terminalOAuthRefreshErrorMarker } from "../../models/catalog/pi-oauth.js";
 import { isOpenCodeProvider } from "./stream/pi-runtime-stream.js";
 
 export function assistantText(message: unknown): string {

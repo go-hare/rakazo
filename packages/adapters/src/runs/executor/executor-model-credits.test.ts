@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { listPiCatalog } from "../../runtime/pi/models/pi-models.js";
+import { listPiCatalog } from "../../models/catalog/pi-models.js";
 import { createRunExecutor } from "./executor.js";
 
 describe("funding selects credentials without deleting saved connections", () => {

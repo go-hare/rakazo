@@ -22,7 +22,7 @@ import {
   normalizeOpenAiCompatibleBaseUrl,
   openAiCompatAllowPublicHosts,
 } from "../../../models/endpoints/openai-compatible-url.js";
-import { createOpenAiCompatibleFetch } from "../../../runtime/pi/models/pi-openai-compatible-provider.js";
+import { createOpenAiCompatibleFetch } from "../../../models/catalog/pi-openai-compatible-provider.js";
 import {
   readVoiceAudio,
   readVoiceJson,

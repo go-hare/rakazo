@@ -1,6 +1,6 @@
 import { credentialModelSettings, modelSettingsFields, modelSettingsRequest } from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
-import { liveCatalogEntry } from "../runtime/pi/models/pi-live-catalog.js";
+import { liveCatalogEntry } from "./catalog/pi-live-catalog.js";
 import { resolveRuntimeModel } from "../runtime/pi/pi-runtime-models.js";
 import { buildModelConnectPlaintext, modelCredentialDto } from "./model-connect.js";
 import {

@@ -4,7 +4,7 @@ import type { AdapterContext, AgentRunRequest, AgentUsage } from "@rakazo/adapte
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
 import { getLogger } from "@rakazo/logging";
 import { isVerbatimMcpResult, toolCallIdentity } from "../../mcp/verbatim-mcp-result.js";
-import { promptCacheDeclaredOff } from "../pi/models/pi-local-provider-id.js";
+import { promptCacheDeclaredOff } from "../../models/catalog/pi-local-provider-id.js";
 import {
   effectiveOutputReserve,
   operatorMaxTokens,

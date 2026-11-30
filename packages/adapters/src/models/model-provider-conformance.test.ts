@@ -4,14 +4,14 @@ import { describe, expect, it } from "vitest";
 import { ANTIGRAVITY_CLI_PROVIDER_ID } from "../providers/agent-cli/antigravity/provider-id.js";
 import { OPENCODE_CLI_PROVIDER_ID } from "../providers/agent-cli/opencode/provider-id.js";
 import { CLAUDE_CODE_PROVIDER_ID } from "../providers/cli-model/claude-code/provider-id.js";
-import { LOCAL_PROVIDER_ID } from "../runtime/pi/models/pi-local-provider-id.js";
+import { LOCAL_PROVIDER_ID } from "./catalog/pi-local-provider-id.js";
 import {
   catalogModelServesAgents,
   isRecommendedCatalogModel,
   listPiCatalog,
   verifyCatalogProviderApiKey,
-} from "../runtime/pi/models/pi-models.js";
-import { loadProviderOAuth } from "../runtime/pi/models/pi-oauth.js";
+} from "./catalog/pi-models.js";
+import { loadProviderOAuth } from "./catalog/pi-oauth.js";
 import { resolveDeploymentModel } from "./deployment-model.js";
 import type { ModelProviderDefinition } from "./model-provider-registry.js";
 import { modelProviders } from "./model-provider-registry.js";

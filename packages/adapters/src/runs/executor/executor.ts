@@ -104,7 +104,7 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         hold.dispatchHandedOff = Boolean(onRunStarted);
         if (hold.setupFailure) throw hold.setupFailure.error;
         const backgroundHelper = run.trigger === BACKGROUND_HELPER_TRIGGER;
-        if (hold.deps.daemonRuns && !backgroundHelper) {
+        if (hold.deps.daemonRuns && (hold.deps.daemonOnly || !backgroundHelper)) {
           const controller = new AbortController();
           hold.abort.controller = controller;
           if (!hold.lease.valid) controller.abort();
@@ -140,7 +140,17 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
             return;
           }
           if (result === "handled") return;
-          // Detach the daemon shutdown listener before falling through to cloud assembly.
+          if (hold.deps.daemonOnly) {
+            await failRunBeforeTurn(
+              hold.deps,
+              run,
+              "",
+              { attemptId: hold.attempt.id, workerId, fence: hold.fence },
+              "当前 Bot 未绑定运行时。请在右侧 Bot 面板或「设置 → 电脑」中选择本机或云沙箱运行时。",
+            );
+            return;
+          }
+          // Detach the daemon shutdown listener before falling through to legacy assembly in tests.
           hold.detachShutdown?.();
           hold.detachShutdown = undefined;
           hold.abort.controller = null;

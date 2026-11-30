@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLAUDE_CODE_PROVIDER_ID } from "../providers/cli-model/claude-code/provider.js";
-import { listAvailablePiCatalog } from "../runtime/pi/models/pi-catalog-availability.js";
-import type { CodexCatalogSpaceAuth } from "../runtime/pi/models/pi-codex-catalog.js";
-import { applyCodexLiveCatalog, parseCodexCatalog } from "../runtime/pi/models/pi-codex-catalog.js";
-import { liveCatalogEntry } from "../runtime/pi/models/pi-live-catalog.js";
-import { CHATGPT_OAUTH_PROVIDER } from "../runtime/pi/models/pi-oauth.js";
+import { listAvailablePiCatalog } from "./catalog/pi-catalog-availability.js";
+import type { CodexCatalogSpaceAuth } from "./catalog/pi-codex-catalog.js";
+import { applyCodexLiveCatalog, parseCodexCatalog } from "./catalog/pi-codex-catalog.js";
+import { liveCatalogEntry } from "./catalog/pi-live-catalog.js";
+import { CHATGPT_OAUTH_PROVIDER } from "./catalog/pi-oauth.js";
 import { resolveRuntimeModel } from "../runtime/pi/pi-runtime-models.js";
 import { builtinAgentTools } from "../tools/builtin.tool-definition.js";
 import {

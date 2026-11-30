@@ -1,5 +1,5 @@
 import { reducedContextWindow } from "../../models/endpoints/groq-request-budget.js";
-import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../pi/models/pi-openai-compatible-provider.js";
+import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../../models/catalog/pi-openai-compatible-provider.js";
 
 const REPORTED_WINDOW = [
   // vLLM and OpenRouter

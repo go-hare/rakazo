@@ -2,7 +2,7 @@ import type { PrismaClient } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { serializeModelSecret } from "../../models/model-secret.js";
 import { modelCredentialAuthKindsForSpace } from "../../models/model-selection.js";
-import { OAUTH_RECONNECT_REQUIRED_ERROR } from "../../runtime/pi/models/pi-oauth.js";
+import { OAUTH_RECONNECT_REQUIRED_ERROR } from "../../models/catalog/pi-oauth.js";
 import { withSecretPersistence } from "../../secrets/secret-persistence.js";
 import { createRunExecutor } from "./executor.js";
 

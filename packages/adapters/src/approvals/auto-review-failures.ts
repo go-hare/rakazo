@@ -14,7 +14,7 @@ import {
   ModelConnectionGoneError,
   UnavailableModelForAuthError,
 } from "../models/model-selection.js";
-import { RetiredModelCredentialError } from "../runtime/pi/models/pi-oauth.js";
+import { RetiredModelCredentialError } from "../models/catalog/pi-oauth.js";
 import { isPermanentDecryptFailure } from "../secrets/secrets.js";
 
 /** The reviewer a member or backup chose has no connection and no credits to run on. */

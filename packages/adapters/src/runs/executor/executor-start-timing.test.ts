@@ -43,6 +43,7 @@ function fixture(
     heldBy?: string;
     checkpoint?: string;
     daemonRuns?: Parameters<typeof createRunExecutor>[0]["daemonRuns"];
+    daemonOnly?: boolean;
   } = {},
 ) {
   const run = {
@@ -100,6 +101,7 @@ function fixture(
     jobs: { enqueue },
     events: { finalizeRun },
     daemonRuns: options.daemonRuns,
+    daemonOnly: options.daemonOnly,
     stoppingSignal: options.stoppingSignal,
   } as unknown as Parameters<typeof createRunExecutor>[0]);
   return {
@@ -148,6 +150,21 @@ describe("execution start timing", () => {
     await expect(start()).rejects.toThrow();
     expect(run).toHaveBeenCalledTimes(1);
     expect(finalizeRun).not.toHaveBeenCalled();
+  });
+
+  it("fails immediately without falling through to legacy assembly when daemonOnly is true", async () => {
+    const run = vi.fn(async () => "unassigned" as const);
+    const { finalizeRun, enqueue, start } = fixture({ daemonRuns: { run }, daemonOnly: true });
+    await start();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(finalizeRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run-1",
+        outcome: "failed",
+        error: expect.stringContaining("未绑定运行时"),
+      }),
+    );
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it("fails an uncertain machine turn without retrying setup", async () => {

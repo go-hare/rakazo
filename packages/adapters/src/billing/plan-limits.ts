@@ -13,7 +13,7 @@ import {
   ANTHROPIC_OAUTH_PROVIDER,
   CHATGPT_OAUTH_PROVIDER,
   oauthCredentialAccountId,
-} from "../runtime/pi/models/pi-oauth.js";
+} from "../models/catalog/pi-oauth.js";
 
 const MAX_BYTES = 64 * 1024;
 const TIMEOUT_MS = 10_000;

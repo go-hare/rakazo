@@ -1,4 +1,4 @@
-import { LOCAL_PROVIDER_ID } from "../../runtime/pi/models/pi-local-provider-id.js";
+import { LOCAL_PROVIDER_ID } from "../catalog/pi-local-provider-id.js";
 
 /**
  * A client-side sliding-window pacer for a local model server that rejects input over a

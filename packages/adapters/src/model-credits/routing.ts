@@ -8,8 +8,8 @@ import { modelProviderDefinition } from "../models/model-provider-registry.js";
 import { parseModelSecret, secretValuesToRedact } from "../models/model-secret.js";
 import { connectionModelSettings } from "../models/model-settings.js";
 import { modelAcceptsImageInput } from "../models/model-vision.js";
-import type { CatalogReads } from "../runtime/pi/models/pi-live-catalog.js";
-import { liveCatalogEntry, readOnce } from "../runtime/pi/models/pi-live-catalog.js";
+import type { CatalogReads } from "../models/catalog/pi-live-catalog.js";
+import { liveCatalogEntry, readOnce } from "../models/catalog/pi-live-catalog.js";
 import type { ModelCreditOffering } from "./offerings.js";
 import { approvedModelCreditOffering, modelCreditOfferings } from "./offerings.js";
 

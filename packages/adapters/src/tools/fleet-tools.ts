@@ -51,7 +51,7 @@ import {
   toolEventsFromArg,
 } from "../routines/routine-triggers.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
-import { listPiCatalog, scriptedCatalogEntry } from "../runtime/pi/models/pi-models.js";
+import { listPiCatalog, scriptedCatalogEntry } from "../models/catalog/pi-models.js";
 import type { ScheduleToolDeps } from "./schedule-tools.js";
 import {
   compactScheduleInput,

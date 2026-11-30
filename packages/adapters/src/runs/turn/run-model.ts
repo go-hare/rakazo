@@ -70,12 +70,12 @@ import {
   validateModelAuthAvailability,
 } from "../../models/model-selection.js";
 import { connectionModelSettings } from "../../models/model-settings.js";
-import { codexLiveModel } from "../../runtime/pi/models/pi-codex-catalog.js";
-import { LOCAL_PROVIDER_ID } from "../../runtime/pi/models/pi-local-provider.js";
+import { codexLiveModel } from "../../models/catalog/pi-codex-catalog.js";
+import { LOCAL_PROVIDER_ID } from "../../models/catalog/pi-local-provider.js";
 import {
   CHATGPT_OAUTH_PROVIDER,
   isRetiredModelCredentialError,
-} from "../../runtime/pi/models/pi-oauth.js";
+} from "../../models/catalog/pi-oauth.js";
 import type { FleetPrepareDeps } from "../../tools/fleet-tools.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 

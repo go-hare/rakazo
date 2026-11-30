@@ -29,7 +29,7 @@ import type { UserDeviceGateway } from "../../computers/host/user-device-protoco
 import type { RemoteTransportDependencies } from "../../mcp/remote-mcp.js";
 import type { MemoryProviderResolver } from "../../memory/memory-provider-factory.js";
 import type { MessagingDelivery } from "../../messaging/messaging-delivery.js";
-import type { CodexLiveCatalog } from "../../runtime/pi/models/pi-codex-catalog.js";
+import type { CodexLiveCatalog } from "../../models/catalog/pi-codex-catalog.js";
 import type { TicketChangeNotifier } from "../../tasks/ticket-changes.js";
 
 export interface ExecutorDeps {
@@ -127,6 +127,8 @@ export interface ExecutorDeps {
       signal: AbortSignal;
     }): Promise<"unassigned" | "handled">;
   };
+  /** When true, every run executes exclusively through daemonRuns with zero legacy Pi fallback. */
+  daemonOnly?: boolean;
   /** Aborts when this process's runs must stop: each hands itself back to start elsewhere. */
   shutdownSignal?: AbortSignal;
   /**

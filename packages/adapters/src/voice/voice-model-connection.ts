@@ -11,7 +11,7 @@ import {
   modelProviderAllowed,
   modelProviderAllowlist,
 } from "../models/model-provider-allowlist.js";
-import { isRetiredModelCredentialError } from "../runtime/pi/models/pi-oauth.js";
+import { isRetiredModelCredentialError } from "../models/catalog/pi-oauth.js";
 import type { SecretCleanupDeps } from "../secrets/secret-cleanup.js";
 import { voiceCatalogEntry } from "./voice-factory.js";
 

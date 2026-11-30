@@ -7,14 +7,14 @@ import {
   claudeCodeModel,
 } from "../providers/cli-model/claude-code/provider.js";
 import type { AcpAgentDescriptor } from "../runtime/acp/acp-agent.js";
-import { liveModelSibling, withLiveImageInput } from "../runtime/pi/models/pi-live-model.js";
-import { registerLocalProvider } from "../runtime/pi/models/pi-local-provider.js";
-import { applyPiModelCompatibility } from "../runtime/pi/models/pi-model-compat.js";
-import { CHATGPT_OAUTH_PROVIDER } from "../runtime/pi/models/pi-oauth.js";
+import { liveModelSibling, withLiveImageInput } from "./catalog/pi-live-model.js";
+import { registerLocalProvider } from "./catalog/pi-local-provider.js";
+import { applyPiModelCompatibility } from "./catalog/pi-model-compat.js";
+import { CHATGPT_OAUTH_PROVIDER } from "./catalog/pi-oauth.js";
 import {
   OPENAI_COMPATIBLE_PROVIDER_ID,
   registerOpenAiCompatibleCatalog,
-} from "../runtime/pi/models/pi-openai-compatible-provider.js";
+} from "./catalog/pi-openai-compatible-provider.js";
 import { resolveRuntimeModel } from "../runtime/pi/pi-runtime-models.js";
 import { DEFAULT_OPENROUTER_MODEL_ID } from "./deployment-model.js";
 

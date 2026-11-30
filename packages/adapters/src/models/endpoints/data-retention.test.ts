@@ -1,7 +1,7 @@
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { resolvedModelRunFields } from "../../runs/turn/run-model.js";
-import { listPiCatalog } from "../../runtime/pi/models/pi-models.js";
+import { listPiCatalog } from "../catalog/pi-models.js";
 import { resolveRuntimeModel } from "../../runtime/pi/pi-runtime-models.js";
 import { buildModelConnectPlaintext, modelCredentialDto } from "../model-connect.js";
 import { parseModelSecret, serializeModelSecret } from "../model-secret.js";

@@ -26,7 +26,7 @@ import { runLeaseFor } from "../runs/assembly/run-messages.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { fleetPrepareDeps } from "../runs/turn/run-model.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
-import { listPiCatalog } from "../runtime/pi/models/pi-models.js";
+import { listPiCatalog } from "../models/catalog/pi-models.js";
 import {
   helperResultText,
   MAX_PARALLEL_SUBAGENTS,

@@ -67,7 +67,7 @@ import {
 } from "../../providers/integration/pipedream/pipedream-connector.js";
 import { deleteStrandedEndedRoutines } from "../../routines/routine-end.js";
 import { createStrategicInitiativeReconciler } from "../../routines/strategic-initiative.js";
-import { localModelsApiKey } from "../../runtime/pi/models/pi-local-provider-id.js";
+import { localModelsApiKey } from "../../models/catalog/pi-local-provider-id.js";
 import type { SecretCleanupDeps } from "../../secrets/secret-cleanup.js";
 import { webOriginFromEnv } from "../../server/server-foundation.js";
 import { workspaceSaveLimits } from "../../storage/workspace-save-policy.js";

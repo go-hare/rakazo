@@ -25,7 +25,7 @@ import {
 import { cliModelRuntime } from "../../../cli-models/runtime.js";
 import { hostCredentialSource, resolveDeploymentModel } from "../../../models/deployment-model.js";
 import { knownModelImageInput, modelAcceptsImageInput } from "../../../models/model-vision.js";
-import { listPiCatalog } from "../../../runtime/pi/models/pi-models.js";
+import { listPiCatalog } from "../../../models/catalog/pi-models.js";
 import { resolveRuntimeModel } from "../../../runtime/pi/pi-runtime-models.js";
 import { scopedRuntimeModels } from "../../../runtime/pi/pi-runtime-scope.js";
 import { normalizePiUsage } from "../../../runtime/pi/usage/pi-usage.js";

@@ -7,7 +7,7 @@ import { buildModelConnectPlaintext } from "../models/model-connect.js";
 import {
   openAiCompatibleModel,
   registerOpenAiCompatibleRuntime,
-} from "./pi/models/pi-openai-compatible-provider.js";
+} from "../models/catalog/pi-openai-compatible-provider.js";
 
 /** Fixtures connect as the deployment owner, who may use local model servers. */
 const connectAsOwner = (

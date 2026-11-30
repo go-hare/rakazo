@@ -11,7 +11,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { fetchPairedWithDispatcher } from "../../../network/undici-fetch.js";
-import { codexComputeResidency } from "../models/pi-oauth.js";
+import { codexComputeResidency } from "../../../models/catalog/pi-oauth.js";
 import {
   modelStreamIdleTimeoutMs,
   modelStreamMaxRetries,

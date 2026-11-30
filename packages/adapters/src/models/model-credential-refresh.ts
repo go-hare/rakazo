@@ -9,8 +9,8 @@ import { retireModelCredential } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { advisoryLock } from "../locks/advisory-lock.js";
 import { REFRESH_REQUEST_TIMEOUT_MS, withRefreshLock } from "../locks/refresh-lock.js";
-import { toOAuthCredential } from "../runtime/pi/models/pi-credentials.js";
-import type { ResolveModelOpts } from "../runtime/pi/models/pi-oauth.js";
+import { toOAuthCredential } from "./catalog/pi-credentials.js";
+import type { ResolveModelOpts } from "./catalog/pi-oauth.js";
 import {
   loadProviderOAuth,
   MIN_OAUTH_VALIDITY_MS,
@@ -19,7 +19,7 @@ import {
   OAUTH_RECONNECT_REQUIRED_ERROR,
   RetiredModelCredentialError,
   resolveModelAuth,
-} from "../runtime/pi/models/pi-oauth.js";
+} from "./catalog/pi-oauth.js";
 import type { SecretCleanupDeps } from "../secrets/secret-cleanup.js";
 import { persistPreparedSecret } from "../secrets/secret-persistence.js";
 import { holdSecretNotifications } from "../secrets/secret-store-factory.js";

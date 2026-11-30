@@ -26,7 +26,7 @@ import {
   modelAcceptsImageInput,
 } from "../../models/model-vision.js";
 import { selectCompactedHistory } from "../../runtime/context/history-compaction.js";
-import { RetiredModelCredentialError } from "../../runtime/pi/models/pi-oauth.js";
+import { RetiredModelCredentialError } from "../../models/catalog/pi-oauth.js";
 import {
   modelsForRequest,
   resolveRuntimeModel,

@@ -11,9 +11,9 @@
   "packages/adapters/src/notifications/expo-push.test.ts": 1,
   "packages/adapters/src/providers/integration/pipedream/pipedream-connector.test.ts": 1,
   "packages/adapters/src/runs/turn/run-turn-stop.test.ts": 1,
-  "packages/adapters/src/runtime/pi/models/pi-anthropic-oauth.test.ts": 1,
-  "packages/adapters/src/runtime/pi/models/pi-codex-catalog.test.ts": 1,
-  "packages/adapters/src/runtime/pi/models/pi-oauth.postgres.test.ts": 1,
+  "packages/adapters/src/models/catalog/pi-anthropic-oauth.test.ts": 1,
+  "packages/adapters/src/models/catalog/pi-codex-catalog.test.ts": 1,
+  "packages/adapters/src/models/catalog/pi-oauth.postgres.test.ts": 1,
   "packages/adapters/src/web/favicon.test.ts": 2,
   "packages/adapters/src/web/web-ssrf.test.ts": 4
 }

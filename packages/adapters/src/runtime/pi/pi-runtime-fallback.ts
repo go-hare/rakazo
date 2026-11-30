@@ -38,7 +38,7 @@ import {
   withoutThinkingBlocks,
   withoutThinkingFrom,
 } from "../thinking-signatures.js";
-import { OPENAI_COMPATIBLE_PROVIDER_ID } from "./models/pi-openai-compatible-provider.js";
+import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../../models/catalog/pi-openai-compatible-provider.js";
 import { estimatePiImageTokens } from "./pi-image-context.js";
 import { assistantText, messageHasToolCall, sanitizeProviderError } from "./pi-runtime-errors.js";
 import {

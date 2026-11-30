@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listPiCatalog } from "../../runtime/pi/models/pi-models.js";
+import { listPiCatalog } from "../catalog/pi-models.js";
 import { resolveRuntimeModel } from "../../runtime/pi/pi-runtime-models.js";
 import { buildModelConnectPlaintext } from "../model-connect.js";
 import { verifyModelServesAgents } from "../model-connect-check.js";

@@ -19,33 +19,33 @@ import {
 } from "@rakazo/db";
 import { approvedModelCreditOffering, modelCreditOfferings } from "../model-credits/offerings.js";
 import { availableModelCreditOfferings } from "../model-credits/routing.js";
-import type { ModelCredentialAuthKind } from "../runtime/pi/models/pi-catalog-availability.js";
+import type { ModelCredentialAuthKind } from "./catalog/pi-catalog-availability.js";
 import {
   catalogModelAvailableForAuth,
   listAvailablePiCatalog,
   modelCredentialAuthKindFromPlaintext,
   UNAVAILABLE_MODEL_FOR_AUTH_MESSAGE,
-} from "../runtime/pi/models/pi-catalog-availability.js";
+} from "./catalog/pi-catalog-availability.js";
 import type {
   CodexLiveCatalog,
   CodexLiveReadOptions,
-} from "../runtime/pi/models/pi-codex-catalog.js";
-import { codexLiveListsModel } from "../runtime/pi/models/pi-codex-catalog.js";
-import type { CatalogReads } from "../runtime/pi/models/pi-live-catalog.js";
+} from "./catalog/pi-codex-catalog.js";
+import { codexLiveListsModel } from "./catalog/pi-codex-catalog.js";
+import type { CatalogReads } from "./catalog/pi-live-catalog.js";
 import {
   liveCatalogEntry,
   providerLiveListsModel,
   readOnce,
-} from "../runtime/pi/models/pi-live-catalog.js";
-import type { PiCatalogEntry } from "../runtime/pi/models/pi-models.js";
+} from "./catalog/pi-live-catalog.js";
+import type { PiCatalogEntry } from "./catalog/pi-models.js";
 import {
   creditsCanPriceModel,
   listPiCatalog,
   offeredCatalog,
   scriptedCatalogEntry,
-} from "../runtime/pi/models/pi-models.js";
-import { CHATGPT_OAUTH_PROVIDER } from "../runtime/pi/models/pi-oauth.js";
-import { OPENAI_COMPATIBLE_PROVIDER_ID } from "../runtime/pi/models/pi-openai-compatible-provider.js";
+} from "./catalog/pi-models.js";
+import { CHATGPT_OAUTH_PROVIDER } from "./catalog/pi-oauth.js";
+import { OPENAI_COMPATIBLE_PROVIDER_ID } from "./catalog/pi-openai-compatible-provider.js";
 import { resolveDeploymentModel } from "./deployment-model.js";
 import {
   assertAllowedOpenAiCompatibleUrl,
