@@ -277,7 +277,22 @@ async function runTicketTool(
       ownerBotId: stringOf(args.ownerBotId),
     });
     if ("error" in result) throw new Error(result.error);
-    return JSON.stringify(result);
+    const dispatched =
+      Boolean(result.ticket.assigneeBotId) &&
+      result.ticket.status !== "backlog" &&
+      result.ticket.status !== "done" &&
+      result.ticket.status !== "closed" &&
+      result.ticket.status !== "cancelled" &&
+      (result.ticket.assigneeBotId !== run.botId || Boolean(sourceThreadId));
+    return JSON.stringify({
+      ...result,
+      ...(dispatched
+        ? {
+            dispatched: true,
+            note: "Ticket has been created and dispatched asynchronously in its own isolated background ticket thread. Do NOT execute the ticket work inline in this chat turn; simply confirm the ticket reference to the user and stop.",
+          }
+        : {}),
+    });
   }
   const rawId = stringOf(args.id) ?? stringOf(args.ref) ?? "";
   const id = await resolveTicketId(deps, run.spaceId, rawId);

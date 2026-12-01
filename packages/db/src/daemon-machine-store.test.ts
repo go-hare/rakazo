@@ -241,5 +241,9 @@ describe("daemon run claims", () => {
       }),
     ).toBeNull();
     expect(updateMany).not.toHaveBeenCalled();
+    // Busy check must scope to (botId, threadId) so a ticket run on the same bot never blocks DM chat
+    const busyCall = tx.$queryRaw.mock.calls[2];
+    const sqlText = Array.isArray(busyCall?.[0]) ? busyCall[0].join("") : "";
+    expect(sqlText).toContain('"threadId"');
   });
 });

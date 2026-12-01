@@ -662,7 +662,8 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           return null;
         const busy = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM runs
-          WHERE "botId" = ${input.botId} AND status = 'running' AND "deviceTurnId" IS NOT NULL
+          WHERE "botId" = ${input.botId} AND "threadId" = ${input.threadId}
+            AND status = 'running' AND "deviceTurnId" IS NOT NULL
           FOR UPDATE`;
         if (busy.length) return null;
         const members = await tx.$queryRaw<Array<{ id: string }>>`
@@ -717,7 +718,6 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           expiresAt: new Date(Date.now() + DAEMON_BARRIER_MS),
         });
         if (command.status !== "pending") throw new Error("Daemon connection is unavailable");
-        await extendBotBarrier(tx, input.botId);
         return { turnId: input.turnId, commandId: command.id };
       });
     },

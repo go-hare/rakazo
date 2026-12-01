@@ -412,6 +412,7 @@ export async function claimRun(
     id: string;
     spaceId: string;
     botId: string;
+    threadId?: string;
     trigger: string;
     clientNonce: string | null;
     status: string;
@@ -434,11 +435,18 @@ export async function claimRun(
       >`SELECT "daemonUncertainUntil" FROM bots WHERE id = ${run.botId} FOR UPDATE`;
       const until = bots[0]?.daemonUncertainUntil;
       if (until && until.getTime() > Date.now()) return { count: 0 };
-      const busy = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM runs
-        WHERE "botId" = ${run.botId} AND status = 'running' AND "deviceTurnId" IS NOT NULL
-          AND id <> ${run.id}
-        FOR UPDATE`;
+      const busy = run.threadId
+        ? await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM runs
+            WHERE "botId" = ${run.botId} AND "threadId" = ${run.threadId}
+              AND status = 'running' AND "deviceTurnId" IS NOT NULL
+              AND id <> ${run.id}
+            FOR UPDATE`
+        : await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM runs
+            WHERE "botId" = ${run.botId} AND status = 'running' AND "deviceTurnId" IS NOT NULL
+              AND id <> ${run.id}
+            FOR UPDATE`;
       if (busy.length) return { count: 0 };
     }
     return tx.run.updateMany({

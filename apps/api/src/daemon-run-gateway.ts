@@ -239,6 +239,8 @@ export function createDaemonRunGateway(
             botId: input.botId,
             spaceId: input.spaceId,
             userId: input.userId,
+            leaseOwner: input.leaseOwner,
+            leaseFence: input.leaseFence,
             signal: input.signal,
           },
         );

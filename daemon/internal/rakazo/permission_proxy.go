@@ -124,7 +124,7 @@ var permissionProxyTools = []map[string]any{
 	},
 	{
 		"name":        "ticket_create",
-		"description": "Create a new Kanban ticket (or sub-issue via parentTicketId). Owner defaults to you.",
+		"description": "Create a new Kanban ticket (or sub-issue via parentTicketId). Owner defaults to you (or call list_fleet to assign another bot). When created from a chat conversation, the ticket is automatically dispatched asynchronously in its own isolated background thread — do NOT execute the ticket work inline in the chat turn; simply reply with the created ticket reference.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{

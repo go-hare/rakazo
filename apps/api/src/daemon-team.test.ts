@@ -363,4 +363,37 @@ describe("daemon team actions", () => {
     });
     expect(onTicketToolCalled).toHaveBeenCalledWith("ticket_update");
   });
+
+  it("instructs the bot not to execute inline when ticket_create dispatches asynchronously", async () => {
+    vi.mocked(createTicket).mockResolvedValue({
+      ticket: {
+        id: "tkt_11",
+        ref: "RAK-11",
+        title: "Inspect desktop",
+        status: "todo",
+        assigneeBotId: "sender",
+      },
+    } as never);
+    const prisma = prismaFor(run);
+    await handleDaemonTeam({
+      prisma,
+      events,
+      jobs,
+      push,
+      frame: {
+        type: "team",
+        machineId: "machine",
+        threadId: "thread",
+        turnId: "turn",
+        requestId: "req-async",
+        tool: "ticket_create",
+        input: { title: "Inspect desktop" },
+      },
+    });
+    const reply = push.mock.calls[0]?.[1] as { ok: boolean; text: string };
+    expect(reply.ok).toBe(true);
+    const parsed = JSON.parse(reply.text) as { dispatched?: boolean; note?: string };
+    expect(parsed.dispatched).toBe(true);
+    expect(parsed.note).toContain("Do NOT execute the ticket work inline");
+  });
 });

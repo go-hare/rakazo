@@ -15,9 +15,10 @@ import {
   BOT_MESSAGE_WAKE_CUE,
   buildBotMessageWakePrompt,
   escapePromptData,
+  STEERING_CONTINUATION_PROMPT,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import { personalOrOrganizationItemIn, serverSecretIn } from "@rakazo/db";
+import { claimSteering, personalOrOrganizationItemIn, serverSecretIn } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
 export interface DaemonTurnImage {
@@ -570,6 +571,8 @@ export async function loadDaemonTurnContext(
     botId: string;
     spaceId: string;
     userId: string;
+    leaseOwner?: string;
+    leaseFence?: number;
     signal?: AbortSignal;
   },
 ): Promise<DaemonTurnContext> {
@@ -645,6 +648,39 @@ export async function loadDaemonTurnContext(
   const extractedSource = extractBlockText(blocks, botNameMap);
   const prompt = run?.task?.prompt?.trim() ?? "";
   let triggerText = prompt || extractedSource.text;
+
+  // Claim any pending steering messages attached to this run (e.g. `follow_up` runs created
+  // when the user sent messages while a previous daemon turn was still running). Marking them
+  // claimed ensures `finalizeRun` deletes them on completion instead of re-spawning follow-ups.
+  if (
+    threadId &&
+    input.leaseOwner &&
+    typeof input.leaseFence === "number" &&
+    typeof deps.prisma.$transaction === "function" &&
+    typeof deps.prisma.steeringMessage?.findMany === "function"
+  ) {
+    const claimedSteering = await claimSteering(deps.prisma, {
+      runId: input.runId,
+      threadId,
+      botId: input.botId,
+      leaseOwner: input.leaseOwner,
+      leaseFence: input.leaseFence,
+      seenIds: [],
+    }).catch(() => []);
+    if (claimedSteering.length > 0) {
+      const steeringText = claimedSteering
+        .map((item) => item.text.trim())
+        .filter(Boolean)
+        .join("\n\n");
+      if (steeringText) {
+        if (!triggerText || triggerText === STEERING_CONTINUATION_PROMPT) {
+          triggerText = steeringText;
+        } else {
+          triggerText = `${triggerText}\n\n${steeringText}`;
+        }
+      }
+    }
+  }
 
   if (extractedSource.handoffFromBotId && triggerText) {
     const fromName =

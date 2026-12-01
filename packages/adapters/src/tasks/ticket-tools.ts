@@ -332,9 +332,13 @@ export async function createTicket(
       },
     });
   });
+  // Tickets created from a DM/Group chat (`sourceThreadId` set) always wake into their own
+  // isolated background ticket thread—even when assigned to the same bot—so the bot does not
+  // execute the work inline or block the user's chat conversation.
+  const createdFromChat = Boolean(row.sourceThreadId);
   const shouldWake =
     Boolean(row.assigneeBotId) &&
-    row.assigneeBotId !== input.botId &&
+    (row.assigneeBotId !== input.botId || createdFromChat) &&
     data.status !== "backlog" &&
     !isTicketCompletedStatus(data.status, workflow);
   const useHandoffPrompt =
