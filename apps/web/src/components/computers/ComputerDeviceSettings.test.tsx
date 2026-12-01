@@ -290,3 +290,34 @@ it("toggles space sharing for an owned machine", async () => {
   expect(host.querySelector('[data-testid="shared-badge-m1"]')?.textContent).toContain("空间共享");
   expect(host.querySelector('[data-testid="share-m1"]')?.textContent).toContain("取消共享");
 });
+
+it("hides owner-only controls for a teammate viewing a space-shared cloud computer while keeping logs and desktop access", async () => {
+  vi.mocked(listDaemonMachines).mockResolvedValue({
+    machines: [
+      {
+        id: "c-shared",
+        name: "Team GUI Box",
+        kind: "cloud",
+        sandboxProvider: "docker",
+        guiEnabled: true,
+        guiUrl: "/api/machines/c-shared/gui/vnc.html",
+        status: "running",
+        online: true,
+        cwd: "/workspace",
+        spaceId: "space-1",
+        shared: true,
+        isOwner: false,
+      },
+    ],
+    pins: {},
+  });
+
+  await act(async () => root.render(<ComputerDeviceSettings spaceId="space-1" />));
+  expect(host.querySelector('[data-testid="shared-badge-c-shared"]')?.textContent).toContain("空间共享");
+  expect(host.querySelector('[data-testid="open-gui-c-shared"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="logs-c-shared"]')).not.toBeNull();
+  // Owner-only destructive / sharing actions must be hidden for teammates
+  expect(host.querySelector('[data-testid="share-c-shared"]')).toBeNull();
+  expect(host.querySelector('[data-testid="recreate-c-shared"]')).toBeNull();
+  expect(host.querySelector('button[aria-label="Remove Team GUI Box"]')).toBeNull();
+});

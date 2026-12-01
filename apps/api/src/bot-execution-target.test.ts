@@ -10,6 +10,7 @@ const actor = { userId: "owner", spaceId: "space" } as Actor;
 const assignment = () => ({
   machine: {
     userId: actor.userId,
+    spaceId: null as string | null,
     revokedAt: null as Date | null,
     connectionId: "connection",
     leaseExpiresAt: new Date(Date.now() + 60_000),
@@ -164,5 +165,27 @@ describe("authoritative bot execution target", () => {
     await expect(
       botExecutionTarget(prisma as unknown as PrismaClient, actor, offline),
     ).resolves.toBe("unavailable");
+  });
+
+  it("allows a teammate in the same space to dispatch on a space-shared machine and blocks outsiders", async () => {
+    const sharedPin = assignment();
+    sharedPin.machine.userId = "owner-user";
+    sharedPin.machine.spaceId = "space-team";
+    const { prisma } = fixture(sharedPin);
+    const teammate = { userId: "teammate-user", spaceId: "space-team" } as Actor;
+    const outsider = { userId: "outsider-user", spaceId: "space-other" } as Actor;
+    await expect(
+      botExecutionTarget(prisma as unknown as PrismaClient, teammate, sharedPin),
+    ).resolves.toBe("daemon");
+    await expect(
+      botExecutionTarget(prisma as unknown as PrismaClient, outsider, sharedPin),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    const personalPin = assignment();
+    personalPin.machine.userId = "owner-user";
+    personalPin.machine.spaceId = null;
+    await expect(
+      botExecutionTarget(prisma as unknown as PrismaClient, teammate, personalPin),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });

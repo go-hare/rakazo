@@ -36,7 +36,6 @@ vi.mock("@rakazo/ui-web", () => ({
 }));
 
 vi.mock("./AccountSettingsOverlay", () => ({
-  ComputerSettingsPanel: () => null,
   GeneralSettingsPanels: () => null,
   UpdatesSettingsPanel: () => null,
 }));
@@ -129,21 +128,10 @@ vi.mock("./OrganizationSettingsPanel", () => ({
     </div>
   ),
 }));
-const { cloudComputerCount } = vi.hoisted(() => ({ cloudComputerCount: { current: 0 } }));
-vi.mock("../../components/computers/CloudComputerSizes", () => ({
-  CloudComputerSizes: () => <div data-testid="cloud-computers" />,
-  useCloudComputers: () => ({
-    data: { computers: Array.from({ length: cloudComputerCount.current }) },
-    isError: false,
-  }),
-}));
 vi.mock("../../components/computers/ComputerDeviceSettings", () => ({
   ComputerDeviceSettings: () => <div data-testid="computer-devices" />,
   useThisComputer: () => ({ thisComputer: null, plainHttp: false }),
   userDevicesQuery: () => ({ queryKey: ["user:", "userDevices"], queryFn: async () => [] }),
-}));
-vi.mock("../../components/computers/ComputersUnavailableHint", () => ({
-  computersAreUnavailable: () => false,
 }));
 
 import { SettingsOverlay } from "./SettingsOverlay";
@@ -405,27 +393,16 @@ it("says what a page is for only where its name does not", async () => {
   }
 });
 
-it("always offers Computers so local daemons can be paired alongside cloud computers", async () => {
-  const none = await render({ section: "computer" });
+it("always offers Computers with the unified daemon settings panel", async () => {
+  const view = await render({ section: "computer" });
   try {
-    expect(none.container.querySelector('[data-testid="settings-nav-computer"]')?.textContent).toBe(
+    expect(view.container.querySelector('[data-testid="settings-nav-computer"]')?.textContent).toBe(
       "Computers",
     );
-    expect(none.container.querySelector('[data-testid="computer-devices"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="computer-devices"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="cloud-computers"]')).toBeNull();
   } finally {
-    await none.cleanup();
-  }
-  cloudComputerCount.current = 1;
-  const some = await render({ section: "computer" });
-  try {
-    expect(some.container.querySelector('[data-testid="settings-nav-computer"]')?.textContent).toBe(
-      "Computers",
-    );
-    expect(some.container.querySelector('[data-testid="cloud-computers"]')).not.toBeNull();
-    expect(some.container.querySelector('[data-testid="computer-devices"]')).not.toBeNull();
-  } finally {
-    cloudComputerCount.current = 0;
-    await some.cleanup();
+    await view.cleanup();
   }
 });
 

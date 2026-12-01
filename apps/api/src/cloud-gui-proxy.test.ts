@@ -75,6 +75,45 @@ describe("cloud-gui-proxy", () => {
     expect(await ok.text()).toContain("noVNC");
   });
 
+  it("grants GUI HTTP proxy access to same-space teammates when machine is space-shared and denies outsiders", async () => {
+    let activeUser: { userId: string } | null = null;
+    const sharedMachine = {
+      id: "m-shared-gui",
+      userId: "u-owner",
+      spaceId: "space-team",
+      name: "Shared Cloud Computer",
+      kind: "cloud",
+      guiEnabled: true,
+      guiUrl: "http://127.0.0.1:59002/vnc.html?autoconnect=true",
+    };
+    const store = {
+      canAccessMachine: vi.fn(async (userId: string, id: string) => {
+        if (id !== "m-shared-gui") return null;
+        return userId === "u-owner" || userId === "u-teammate" ? sharedMachine : null;
+      }),
+    };
+
+    const app = new Hono();
+    mountCloudGuiProxyRoutes(app, {
+      machines: { store } as never,
+      session: async () => activeUser,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<html>shared-novnc</html>", { status: 200 })),
+    );
+
+    activeUser = { userId: "u-teammate" };
+    const teammateRes = await app.request("http://127.0.0.1/api/machines/m-shared-gui/gui/vnc.html");
+    expect(teammateRes.status).toBe(200);
+    expect(await teammateRes.text()).toContain("shared-novnc");
+
+    activeUser = { userId: "u-outsider" };
+    const outsiderRes = await app.request("http://127.0.0.1/api/machines/m-shared-gui/gui/vnc.html");
+    expect(outsiderRes.status).toBe(404);
+  });
+
   it("rejects cross-site and missing Origin headers on GUI WebSocket upgrades (CSWSH guard)", () => {
     expect(isAllowedGuiWsOrigin("http://127.0.0.1:5173", "127.0.0.1:3100", ["http://127.0.0.1:5173"])).toBe(true);
     expect(isAllowedGuiWsOrigin("https://app.rakazo.dev", "app.rakazo.dev", [])).toBe(true);

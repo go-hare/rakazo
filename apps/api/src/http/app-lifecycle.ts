@@ -1,10 +1,11 @@
-import type { UserDeviceHub } from "@rakazo/adapters";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 
 export interface AppLifecycle {
   awaitIdle?: () => Promise<void>;
   backgroundFailures?: () => Array<{ name: string; count: number }>;
-  /** Node `upgrade` listener for desktop device sockets; absent when the feature is off. */
-  handleUpgrade?: UserDeviceHub["handleUpgrade"];
+  /** Node `upgrade` listener for daemon & cloud-GUI sockets. */
+  handleUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
   /**
    * Stops this process. With `letRunsFinish`, the runs it is executing first end their turn, for
    * up to RUN_DRAIN_MS, while it claims nothing new; otherwise, or when a later stop arrives

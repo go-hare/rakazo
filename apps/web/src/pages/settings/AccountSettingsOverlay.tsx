@@ -30,11 +30,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import { AccountAccess, LinkSsoRow } from "../../components/account/AccountAccess";
 import { PasskeySettings } from "../../components/account/PasskeySettings";
 import { SuccessPop } from "../../components/ai/primitives";
-import { ComputerProviderSettings } from "../../components/computers/ComputerProviderSettings";
-import {
-  ComputersUnavailableHint,
-  computersAreUnavailable,
-} from "../../components/computers/ComputersUnavailableHint";
 import { DesktopUpdateSection } from "../../components/DesktopUpdates";
 import { AccountDataSettings } from "../../components/settings/AccountDataSettings";
 import { ApiKeysSettings } from "../../components/settings/ApiKeysSettings";
@@ -577,47 +572,6 @@ export function GeneralSettingsPanels({
         <AccountDataSettings onImported={onAccountImported} onImportAgent={onImportAgent} />
         <AccountAccess onSecurity={setAccountSecurity} />
       </SettingsGroup>
-    </div>
-  );
-}
-
-export function ComputerSettingsPanel({
-  sandboxProvider,
-  onSandboxProviderChange,
-  onRecoveryDismissed,
-  canConfigureComputers = false,
-  computerSettingsEnabled = false,
-}: {
-  sandboxProvider?: string | null;
-  onSandboxProviderChange?: (sandboxProvider: string) => void;
-  onRecoveryDismissed?: () => void;
-  canConfigureComputers?: boolean;
-  computerSettingsEnabled?: boolean;
-}) {
-  // Once shown, the hint stays mounted so a successful check can show its confirmation.
-  const unavailable = computersAreUnavailable(sandboxProvider);
-  const [hintShown, setHintShown] = useState(unavailable);
-  if (unavailable && !hintShown) setHintShown(true);
-  return (
-    <div
-      data-testid="computers-setup-settings"
-      className="rounded-xl border border-border px-4 py-4 [&>form:first-child]:mt-0"
-    >
-      {hintShown ? (
-        <ComputersUnavailableHint
-          className="text-body-sm leading-relaxed text-muted-foreground"
-          sandboxProvider={sandboxProvider}
-          onRecovered={onSandboxProviderChange}
-          onRecoveryDismissed={onRecoveryDismissed}
-        />
-      ) : null}
-      {/* The server decides what an account may change, including removing keys it saved. */}
-      {computerSettingsEnabled && (canConfigureComputers || sandboxProvider) ? (
-        <ComputerProviderSettings
-          scope={canConfigureComputers ? "deployment" : "account"}
-          onProviderChange={onSandboxProviderChange}
-        />
-      ) : null}
     </div>
   );
 }
