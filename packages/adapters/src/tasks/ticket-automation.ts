@@ -246,6 +246,7 @@ export async function handleTicketRunCompleted(
       title: true,
       status: true,
       projectId: true,
+      sourceThreadId: true,
       customProperties: true,
     },
   });
@@ -338,7 +339,8 @@ export async function handleTicketRunCompleted(
   // called `ticket_update(status: "done")` on a ticket with `_sourceThreadId`, `updateTicket`
   // already dispatched the cross-thread completion notification, so skip duplicating it here.
   const hasExplicitSourceThread =
-    typeof props._sourceThreadId === "string" && props._sourceThreadId.trim().length > 0;
+    (typeof ticket.sourceThreadId === "string" && ticket.sourceThreadId.trim().length > 0) ||
+    (typeof props._sourceThreadId === "string" && props._sourceThreadId.trim().length > 0);
   const finalStatus = advancedTo ?? ticket.status;
   if (
     isTicketCompletedStatus(finalStatus, workflow) &&
@@ -379,7 +381,6 @@ export async function recordTicketWorktreeMetadata(
       select: {
         id: true,
         boardId: true,
-        customProperties: true,
         worktreeBranch: true,
         worktreePath: true,
         worktreeMachineId: true,
@@ -389,26 +390,12 @@ export async function recordTicketWorktreeMetadata(
     })
     .catch(() => null);
   if (!ticket) return;
-  const props = readProps(ticket.customProperties);
   const changedFiles =
     typeof input.changedFiles === "number" && Number.isFinite(input.changedFiles)
       ? Math.max(0, Math.floor(input.changedFiles))
       : undefined;
   const summary = input.summary !== undefined ? input.summary.slice(0, 400) : undefined;
-  const nextProps: Record<string, string | number | boolean | null> = {
-    ...props,
-    _worktreeBranch: input.branch,
-    ...(input.worktreePath ? { _worktreePath: input.worktreePath } : {}),
-    ...(input.machineId ? { _worktreeMachineId: input.machineId } : {}),
-    ...(changedFiles !== undefined ? { _worktreeChangedFiles: changedFiles } : {}),
-    ...(summary !== undefined ? { _worktreeSummary: summary } : {}),
-  };
   const unchanged =
-    props._worktreeBranch === nextProps._worktreeBranch &&
-    props._worktreePath === nextProps._worktreePath &&
-    props._worktreeMachineId === nextProps._worktreeMachineId &&
-    props._worktreeChangedFiles === nextProps._worktreeChangedFiles &&
-    props._worktreeSummary === nextProps._worktreeSummary &&
     ticket.worktreeBranch === input.branch &&
     (!input.worktreePath || ticket.worktreePath === input.worktreePath) &&
     (!input.machineId || ticket.worktreeMachineId === input.machineId) &&
@@ -421,7 +408,6 @@ export async function recordTicketWorktreeMetadata(
     .update({
       where: { id: ticket.id },
       data: {
-        customProperties: nextProps,
         worktreeBranch: input.branch,
         ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
         ...(input.machineId ? { worktreeMachineId: input.machineId } : {}),
@@ -436,7 +422,7 @@ export async function recordTicketWorktreeMetadata(
 }
 
 /**
- * Clears `_worktree*` metadata fields and first-class columns from a ticket after cleanup.
+ * Clears first-class worktree columns (and strips any legacy `_worktree*` JSON keys) on cleanup.
  */
 export async function clearTicketWorktreeMetadata(
   deps: { prisma: PrismaClient; boardEvents?: BoardEvents },
@@ -459,7 +445,7 @@ export async function clearTicketWorktreeMetadata(
   if (!ticket) return false;
   const props = readProps(ticket.customProperties);
   const nextProps: Record<string, string | number | boolean | null> = {};
-  let removed = Boolean(ticket.worktreeBranch || ticket.worktreePath || ticket.worktreeMachineId);
+  let hadLegacyJsonKeys = false;
   for (const [k, v] of Object.entries(props)) {
     if (
       k === "_worktreeBranch" ||
@@ -468,17 +454,18 @@ export async function clearTicketWorktreeMetadata(
       k === "_worktreeChangedFiles" ||
       k === "_worktreeSummary"
     ) {
-      removed = true;
+      hadLegacyJsonKeys = true;
       continue;
     }
     nextProps[k] = v;
   }
-  if (!removed) return false;
+  const hasColumns = Boolean(ticket.worktreeBranch || ticket.worktreePath || ticket.worktreeMachineId);
+  if (!hasColumns && !hadLegacyJsonKeys) return false;
   await deps.prisma.ticket
     .update({
       where: { id: ticket.id },
       data: {
-        customProperties: nextProps,
+        ...(hadLegacyJsonKeys ? { customProperties: nextProps } : {}),
         worktreeBranch: null,
         worktreePath: null,
         worktreeMachineId: null,

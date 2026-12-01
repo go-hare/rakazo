@@ -103,6 +103,7 @@ export function createCloudSandboxManager(deps: {
       gui?: boolean;
       name?: string;
       repoUrl?: string;
+      spaceId?: string | null;
       idleTimeoutSec?: number;
     } = {},
   ) {
@@ -141,6 +142,7 @@ export function createCloudSandboxManager(deps: {
 
     const issued = await deps.machines.store.issueCloud({
       userId,
+      spaceId: input.spaceId ?? null,
       name,
       sandboxProvider: providerId,
       sandboxImage: driver.defaultImage(gui),

@@ -37,6 +37,17 @@ export function isSafeGuiAssetPath(restPath: string): boolean {
   return true;
 }
 
+async function authorizeCloudGuiMachine(machines: MachinesHub, userId: string, machineId: string) {
+  const store = machines.store as MachinesHub["store"] & {
+    canAccessMachine?: (u: string, m: string) => ReturnType<MachinesHub["store"]["getMachine"]>;
+  };
+  if (typeof store.canAccessMachine === "function") {
+    return store.canAccessMachine(userId, machineId);
+  }
+  const machine = await store.getMachine(machineId);
+  return machine && machine.userId === userId ? machine : null;
+}
+
 export function mountCloudGuiProxyRoutes(
   app: Hono,
   deps: {
@@ -50,11 +61,10 @@ export function mountCloudGuiProxyRoutes(
 
     const machineId = c.req.param("machineId");
     const machine = await runAsSystem("authorize cloud gui http proxy", () =>
-      deps.machines.store.getMachine(machineId),
+      authorizeCloudGuiMachine(deps.machines, user.userId, machineId),
     );
     if (
       !machine ||
-      machine.userId !== user.userId ||
       machine.kind !== "cloud" ||
       !machine.guiEnabled ||
       !machine.guiUrl
@@ -188,11 +198,10 @@ export function acceptCloudGuiUpgrade(
       }
 
       const machine = await runAsSystem("authorize cloud gui ws upgrade", () =>
-        deps.machines.store.getMachine(machineId),
+        authorizeCloudGuiMachine(deps.machines, user.userId, machineId),
       );
       if (
         !machine ||
-        machine.userId !== user.userId ||
         machine.kind !== "cloud" ||
         !machine.guiEnabled ||
         !machine.guiUrl

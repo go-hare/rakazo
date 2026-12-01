@@ -258,11 +258,8 @@ async function runTicketTool(
         ? (args.customProperties as Record<string, string | number | boolean | null>)
         : undefined;
     // Automatically link chat-created tickets back to their originating DM/Group thread
-    // so completion/waiting notifications post back with a direct link.
-    const customProperties =
-      !run.ticketId && run.threadId && !rawCustomProperties?._sourceThreadId
-        ? { ...(rawCustomProperties ?? {}), _sourceThreadId: run.threadId }
-        : rawCustomProperties;
+    // via first-class `sourceThreadId` so completion/waiting notifications post back cleanly.
+    const sourceThreadId = !run.ticketId && run.threadId ? run.threadId : undefined;
     const result = await createTicket(deps, {
       spaceId: run.spaceId,
       botId: run.botId,
@@ -274,8 +271,9 @@ async function runTicketTool(
       dueDate: args.dueDate !== undefined ? (args.dueDate === null ? null : String(args.dueDate)) : undefined,
       labels,
       projectId: args.projectId === null ? null : stringOf(args.projectId),
-      customProperties,
+      customProperties: rawCustomProperties,
       parentTicketId,
+      sourceThreadId,
       ownerBotId: stringOf(args.ownerBotId),
     });
     if ("error" in result) throw new Error(result.error);

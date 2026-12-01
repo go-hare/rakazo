@@ -57,7 +57,7 @@ export function accountDeletionHooks(
 
 /** What the auth library calls as accounts and sessions end. */
 export function accountLifecycleHooks(
-  deps: AccountDeletionDeps & { deviceSessions: DeviceStore },
+  deps: AccountDeletionDeps & { deviceSessions?: DeviceStore },
 ): Pick<
   AuthEnv,
   "beforeDeleteUser" | "afterDeleteUser" | "afterDeleteSession" | "afterReplaceSession"
@@ -72,7 +72,9 @@ export function accountLifecycleHooks(
         "live status card removal failed",
         workActivities?.endSession(session.userId, session.id),
       );
-      await logged("user device revocation failed", endUserDeviceSession(deviceSessions, session));
+      if (deviceSessions) {
+        await logged("user device revocation failed", endUserDeviceSession(deviceSessions, session));
+      }
     },
     afterReplaceSession: async (previous, session) => {
       await logged(
@@ -83,10 +85,12 @@ export function accountLifecycleHooks(
         "live status card session update failed",
         workActivities?.endSession(session.userId, previous.id, session.id),
       );
-      await logged(
-        "user device session update failed",
-        endUserDeviceSession(deviceSessions, previous, session),
-      );
+      if (deviceSessions) {
+        await logged(
+          "user device session update failed",
+          endUserDeviceSession(deviceSessions, previous, session),
+        );
+      }
     },
   };
 }

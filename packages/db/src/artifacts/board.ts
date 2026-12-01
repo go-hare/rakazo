@@ -130,6 +130,25 @@ export function toTicketDto(
   ticketPrefix: string,
   extras?: TicketDtoExtras,
 ): Ticket {
+  const rawProps = coerceTicketCustomProperties(
+    (row as { customProperties?: unknown }).customProperties,
+  );
+  const readLegacyStr = (key: string): string | null => {
+    const val = rawProps[key];
+    return typeof val === "string" && val.trim() ? val.trim() : null;
+  };
+  const readLegacyNum = (key: string): number | null => {
+    const val = rawProps[key];
+    return typeof val === "number" && Number.isFinite(val) ? Math.max(0, Math.floor(val)) : null;
+  };
+  const r = row as TicketRow & {
+    sourceThreadId?: string | null;
+    worktreeBranch?: string | null;
+    worktreePath?: string | null;
+    worktreeMachineId?: string | null;
+    worktreeChangedFiles?: number | null;
+    worktreeSummary?: string | null;
+  };
   return {
     id: row.id,
     boardId: row.boardId,
@@ -144,12 +163,16 @@ export function toTicketDto(
     position: row.position ?? 0,
     dueDate: row.dueDate ? row.dueDate.toISOString() : null,
     labels: Array.isArray(row.labels) ? row.labels : [],
-    customProperties: coerceTicketCustomProperties(
-      (row as { customProperties?: unknown }).customProperties,
-    ),
+    customProperties: rawProps,
     projectId: (row as { projectId?: string | null }).projectId ?? null,
     parentTicketId: row.parentTicketId ?? null,
     threadId: row.threadId ?? null,
+    sourceThreadId: r.sourceThreadId ?? readLegacyStr("_sourceThreadId"),
+    worktreeBranch: r.worktreeBranch ?? readLegacyStr("_worktreeBranch"),
+    worktreePath: r.worktreePath ?? readLegacyStr("_worktreePath"),
+    worktreeMachineId: r.worktreeMachineId ?? readLegacyStr("_worktreeMachineId"),
+    worktreeChangedFiles: r.worktreeChangedFiles ?? readLegacyNum("_worktreeChangedFiles"),
+    worktreeSummary: r.worktreeSummary ?? readLegacyStr("_worktreeSummary"),
     assigneeBotId: row.assigneeBotId,
     createdByBotId: row.createdByBotId,
     createdByUserId: row.createdByUserId,

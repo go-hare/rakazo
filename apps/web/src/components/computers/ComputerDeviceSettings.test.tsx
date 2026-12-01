@@ -11,6 +11,7 @@ import {
   probeDaemonMachine,
   recreateDaemonMachine,
   revokeDaemonMachine,
+  setDaemonMachineSharing,
   sleepDaemonMachine,
   wakeDaemonMachine,
 } from "../../lib/daemon-machines";
@@ -88,11 +89,16 @@ vi.mock("../../lib/daemon-machines", () => ({
   recreateDaemonMachine: vi.fn(async () => ({ ok: true, online: true })),
   refreshDaemonMachinesCache: vi.fn(async () => ({ machines: [], pins: {} })),
   revokeDaemonMachine: vi.fn(),
+  setDaemonMachineSharing: vi.fn(async (_id: string, spaceId: string | null) => ({
+    ok: true,
+    spaceId,
+  })),
   sleepDaemonMachine: vi.fn(async () => undefined),
   wakeDaemonMachine: vi.fn(async () => ({ online: true })),
 }));
 vi.mock("../../lib/query/rpc", () => ({
   rpc: { bots: { list: vi.fn(async () => []), update: vi.fn() } },
+  selectedSpaceId: vi.fn(() => "space-1"),
 }));
 
 let host: HTMLDivElement;
@@ -259,4 +265,28 @@ it("removes a connected computer", async () => {
   });
   expect(revokeDaemonMachine).toHaveBeenCalledWith("m1");
   expect(host.textContent).not.toContain("Laptop");
+});
+
+it("toggles space sharing for an owned machine", async () => {
+  vi.mocked(listDaemonMachines)
+    .mockResolvedValueOnce({
+      machines: [{ ...laptop, isOwner: true, shared: false, spaceId: null }],
+      pins: {},
+    })
+    .mockResolvedValueOnce({
+      machines: [{ ...laptop, isOwner: true, shared: true, spaceId: "space-1" }],
+      pins: {},
+    });
+
+  await act(async () => root.render(<ComputerDeviceSettings spaceId="space-1" />));
+  const shareButton = host.querySelector<HTMLButtonElement>('[data-testid="share-m1"]');
+  expect(shareButton?.textContent).toContain("共享给空间");
+  expect(host.querySelector('[data-testid="shared-badge-m1"]')).toBeNull();
+
+  await act(async () => {
+    shareButton?.click();
+  });
+  expect(setDaemonMachineSharing).toHaveBeenCalledWith("m1", "space-1");
+  expect(host.querySelector('[data-testid="shared-badge-m1"]')?.textContent).toContain("空间共享");
+  expect(host.querySelector('[data-testid="share-m1"]')?.textContent).toContain("取消共享");
 });

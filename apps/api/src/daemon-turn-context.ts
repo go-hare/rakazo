@@ -297,7 +297,12 @@ async function loadActiveTicketContext(
     !Array.isArray(ticket.customProperties)
       ? (ticket.customProperties as Record<string, unknown>)
       : {};
-  const branch = typeof props._worktreeBranch === "string" ? props._worktreeBranch : undefined;
+  const branch =
+    (typeof (ticket as { worktreeBranch?: string | null }).worktreeBranch === "string" &&
+    (ticket as { worktreeBranch?: string | null }).worktreeBranch?.trim()
+      ? (ticket as { worktreeBranch?: string | null }).worktreeBranch!.trim()
+      : undefined) ??
+    (typeof props._worktreeBranch === "string" ? props._worktreeBranch : undefined);
 
   const lines: string[] = [
     "<active_ticket_context>",

@@ -82,16 +82,30 @@ describe("authoritative bot execution target", () => {
     );
   });
 
-  it("rejects another user's bound machine even when a main model exists", async () => {
-    const pin = assignment();
-    pin.machine.userId = "other-user";
-    const { deps } = fixture(pin);
+  it("rejects another user's private machine, while allowing a space-shared daemon machine", async () => {
+    const privatePin = assignment();
+    privatePin.machine.userId = "other-user";
+    const { deps } = fixture(privatePin);
     await expect(botsCanRun(deps, actor, ["local-bot"], true)).rejects.toMatchObject({
       code: "FORBIDDEN",
     });
     await expect(botsCanRun(deps, actor, ["local-bot"], true, "skip")).rejects.toMatchObject({
       code: "FORBIDDEN",
     });
+
+    // When shared into the actor's space, teammates can execute bots bound to it.
+    const sharedPin = {
+      machine: {
+        ...assignment().machine,
+        userId: "other-user",
+        spaceId: actor.spaceId,
+        kind: "cloud",
+        connectionId: null,
+        leaseExpiresAt: null,
+      },
+    };
+    const sharedFixture = fixture(sharedPin as never);
+    await expect(botsCanRun(sharedFixture.deps, actor, ["local-bot"], false)).resolves.toBe(true);
   });
 
   it("rejects bots outside the caller's membership", async () => {
@@ -136,7 +150,12 @@ describe("authoritative bot execution target", () => {
       expect.objectContaining({
         where: expect.objectContaining({
           spaceId: actor.spaceId,
-          daemonAssignment: { machine: { userId: actor.userId, revokedAt: null } },
+          daemonAssignment: {
+            machine: {
+              revokedAt: null,
+              OR: [{ userId: actor.userId }, { spaceId: actor.spaceId }],
+            },
+          },
         }),
       }),
     );

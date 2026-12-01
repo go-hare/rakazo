@@ -21,17 +21,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
   Input,
-  OptionSelect,
   Popover,
   PopoverContent,
   PopoverTrigger,
   Spinner,
-  Switch,
   Textarea,
   toast,
 } from "@rakazo/ui-web";
@@ -39,15 +33,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   AtSign,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
-  FileDiff,
   FileText,
-  GitBranch,
-  GitMerge,
   Link2,
   Maximize2,
   MessageSquare,
@@ -63,7 +52,6 @@ import {
   Square,
   Trash2,
   X,
-  XCircle,
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -95,6 +83,8 @@ import {
   TicketBotAvatar,
 } from "./board-icons";
 import type { TicketPatch } from "./BoardViews";
+import { TicketPropertiesSidebar } from "./TicketPropertiesSidebar";
+import { TicketWorktreeControls } from "./TicketWorktreeControls";
 import { useBoardWorkflow } from "./workflow-context";
 
 function formatElapsed(isoStart: string | null | undefined, nowMs: number): string {
@@ -104,39 +94,6 @@ function formatElapsed(isoStart: string | null | undefined, nowMs: number): stri
   if (secs < 60) return `${secs}s`;
   const mins = Math.floor(secs / 60);
   return `${mins}m ${secs % 60}s`;
-}
-
-function RunStatusBadge({ status }: { status: string }) {
-  if (status === "running") {
-    return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--mc-brand)]">
-        <span className="size-1.5 animate-pulse rounded-full bg-[var(--mc-brand)]" />
-        运行中
-      </span>
-    );
-  }
-  if (status === "queued") {
-    return (
-      <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-        <Clock className="size-3" />
-        排队中
-      </span>
-    );
-  }
-  if (status === "completed") {
-    return (
-      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
-        <CheckCircle2 className="size-3" />
-        已完成
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 text-[11px] text-destructive">
-      <XCircle className="size-3" />
-      {status === "cancelled" ? "已停止" : "失败"}
-    </span>
-  );
 }
 
 type TimelineItem =
@@ -215,14 +172,6 @@ export function TicketDetailView({
   const [triggerMode, setTriggerMode] = useState<TicketCommentTriggerMode>("auto");
   const [commenting, setCommenting] = useState(false);
   const [runningAction, setRunningAction] = useState(false);
-  const [cleaningWorktree, setCleaningWorktree] = useState(false);
-  const [confirmCleanupWorktree, setConfirmCleanupWorktree] = useState(false);
-  const [mergingWorktree, setMergingWorktree] = useState(false);
-  const [diffOpen, setDiffOpen] = useState(false);
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [diffStatus, setDiffStatus] = useState("");
-  const [diffText, setDiffText] = useState("");
-  const [diffError, setDiffError] = useState<string | null>(null);
 
   // Elapsed clock for active runs
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -445,96 +394,6 @@ export function TicketDetailView({
     toast.success(`已复制${label}`);
   };
 
-  const worktreeChangedFiles =
-    typeof ticket.customProperties?._worktreeChangedFiles === "number"
-      ? ticket.customProperties._worktreeChangedFiles
-      : 0;
-
-  const handleOpenWorktreeDiff = async () => {
-    setDiffOpen(true);
-    setDiffLoading(true);
-    setDiffError(null);
-    try {
-      const response = await fetch(`/api/tickets/${encodeURIComponent(ticket.id)}/worktree/diff`, {
-        credentials: "include",
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        status?: string;
-        diff?: string;
-        error?: string;
-      };
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error || "获取 Worktree Diff 失败");
-      }
-      setDiffStatus(data.status ?? "");
-      setDiffText(data.diff ?? "");
-    } catch (err) {
-      setDiffError(errorText(err));
-    } finally {
-      setDiffLoading(false);
-    }
-  };
-
-  const handleMergeWorktree = async () => {
-    setMergingWorktree(true);
-    try {
-      const response = await fetch(`/api/tickets/${encodeURIComponent(ticket.id)}/worktree/merge`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ cleanupAfterMerge: true }),
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        targetBranch?: string;
-        commitSha?: string;
-        cleanedUp?: boolean;
-        error?: string;
-      };
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error || "合并 Worktree 分支失败");
-      }
-      toast.success(
-        `已合并到 ${data.targetBranch || "主分支"}${data.commitSha ? ` (${data.commitSha})` : ""}${data.cleanedUp ? " 并清理 Worktree" : ""}`,
-      );
-      setDiffOpen(false);
-      refreshDetail();
-    } catch (err) {
-      toast.error(errorText(err));
-    } finally {
-      setMergingWorktree(false);
-    }
-  };
-
-  const handleCleanupWorktree = async () => {
-    setCleaningWorktree(true);
-    try {
-      const response = await fetch(`/api/tickets/${encodeURIComponent(ticket.id)}/worktree/cleanup`, {
-        method: "POST",
-        credentials: "include",
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        dispatched?: boolean;
-        error?: string;
-      };
-      if (!response.ok) {
-        throw new Error(data.error || "清理 Worktree 失败");
-      }
-      toast.success(
-        data.dispatched
-          ? "已通知 Daemon 清理隔离 Worktree 与分支"
-          : "已清除工单 Worktree 记录（Daemon 离线时需手动清理本地目录）",
-      );
-      refreshDetail();
-    } catch (err) {
-      toast.error(errorText(err));
-    } finally {
-      setCleaningWorktree(false);
-    }
-  };
-
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
       {/* Top Breadcrumb Header (Multica style h-12) */}
@@ -573,75 +432,12 @@ export function TicketDetailView({
           ) : null}
           <span className="text-muted-foreground/50">/</span>
           <span className="font-medium text-foreground">{ticket.ref}</span>
-          {typeof ticket.customProperties?._worktreeBranch === "string" &&
-          ticket.customProperties._worktreeBranch ? (
-            <div className="ml-1 inline-flex items-center gap-1">
-              <button
-                type="button"
-                data-testid="ticket-worktree-branch"
-                onClick={() =>
-                  copyText(String(ticket.customProperties?._worktreeBranch ?? ""), "Git 分支名")
-                }
-                title={
-                  typeof ticket.customProperties?._worktreePath === "string"
-                    ? `Worktree: ${ticket.customProperties._worktreePath}（点击复制分支名）`
-                    : "点击复制 Issue 隔离分支名"
-                }
-                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-              >
-                <GitBranch className="size-3" />
-                <span>{ticket.customProperties._worktreeBranch}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="ticket-worktree-diff"
-                disabled={isActive}
-                onClick={() => void handleOpenWorktreeDiff()}
-                title={
-                  typeof ticket.customProperties?._worktreeSummary === "string" &&
-                  ticket.customProperties._worktreeSummary
-                    ? `${ticket.customProperties._worktreeSummary}\n（点击查看完整 Diff）`
-                    : "查看此 Worktree 的 Git 状态与 Diff"
-                }
-                className={
-                  worktreeChangedFiles > 0
-                    ? "inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
-                    : "inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                }
-              >
-                <FileDiff className="size-3" />
-                <span>{worktreeChangedFiles > 0 ? `${worktreeChangedFiles} 变更` : "Diff"}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="ticket-worktree-merge"
-                disabled={isActive || mergingWorktree || cleaningWorktree}
-                onClick={() => void handleMergeWorktree()}
-                title="自动提交 Worktree 改动并合并回主分支，完成后清理分支"
-                className="inline-flex items-center gap-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
-              >
-                <GitMerge className="size-3" />
-                <span>{mergingWorktree ? "合并中..." : "合并"}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="ticket-worktree-cleanup"
-                disabled={isActive || cleaningWorktree || mergingWorktree}
-                onClick={() => {
-                  if (worktreeChangedFiles > 0) {
-                    setConfirmCleanupWorktree(true);
-                  } else {
-                    void handleCleanupWorktree();
-                  }
-                }}
-                title="清理此工单的隔离 Git Worktree 目录与本地分支"
-                className="inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
-              >
-                <Trash2 className="size-3" />
-                <span>{cleaningWorktree ? "清理中..." : "清理"}</span>
-              </button>
-            </div>
-          ) : null}
+          <TicketWorktreeControls
+            ticket={ticket}
+            isActive={isActive}
+            onCopyText={copyText}
+            onRefresh={refreshDetail}
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -1311,273 +1107,14 @@ export function TicketDetailView({
 
         {/* Right Collapsible Sidebar (320px, Multica full-page mode) */}
         {mode === "page" && sidebarOpen ? (
-          <aside className="rk-scroll relative w-[320px] shrink-0 overflow-y-auto border-l bg-muted/10 p-4 text-[13px]">
-            <div className="space-y-5">
-              {/* Properties Section */}
-              <div className="space-y-2.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  属性
-                </div>
-
-                <div className="grid grid-cols-[84px_1fr] items-center gap-y-2">
-                  <span className="text-[12px] text-muted-foreground">状态</span>
-                  <StatusPicker
-                    value={ticket.status}
-                    bots={bots}
-                    onChange={(status) => onUpdateTicket({ id: ticket.id, status })}
-                  />
-
-                  <span className="text-[12px] text-muted-foreground">负责人</span>
-                  <AssigneePicker
-                    value={ticket.assigneeBotId}
-                    bots={bots}
-                    onChange={(assigneeBotId) =>
-                      onUpdateTicket({ id: ticket.id, assigneeBotId })
-                    }
-                  />
-
-                  <span className="text-[12px] text-muted-foreground">优先级</span>
-                  <PriorityPicker
-                    value={ticket.priority}
-                    showLabel
-                    onChange={(priority) => onUpdateTicket({ id: ticket.id, priority })}
-                  />
-
-                  <span className="text-[12px] text-muted-foreground">执行权限</span>
-                  <PermissionModePicker
-                    value={ticket.permissionMode}
-                    align="end"
-                    onChange={(permissionMode) =>
-                      onUpdateTicket({ id: ticket.id, permissionMode })
-                    }
-                    className="border-0 bg-transparent px-1.5"
-                  />
-
-                  <span className="text-[12px] text-muted-foreground">截止日期</span>
-                  <DueDatePicker
-                    value={ticket.dueDate}
-                    status={ticket.status}
-                    onChange={(dueDate) => onUpdateTicket({ id: ticket.id, dueDate })}
-                  />
-
-                  <span className="text-[12px] text-muted-foreground">父工单</span>
-                  <ParentTicketPicker
-                    value={ticket.parentTicketId}
-                    tickets={allTickets.filter(
-                      (t) => t.id !== ticket.id && t.parentTicketId !== ticket.id,
-                    )}
-                    onChange={(parentTicketId) =>
-                      onUpdateTicket({ id: ticket.id, parentTicketId })
-                    }
-                  />
-
-                  {projects.length > 0 ? (
-                    <>
-                      <span className="text-[12px] text-muted-foreground">项目</span>
-                      <OptionSelect
-                        size="sm"
-                        aria-label="所属项目"
-                        value={
-                          ticket.projectId && projects.some((p) => p.id === ticket.projectId)
-                            ? ticket.projectId
-                            : "__none__"
-                        }
-                        options={[
-                          { value: "__none__", label: "无项目" },
-                          ...projects.map((p) => ({ value: p.id, label: p.name })),
-                        ]}
-                        onValueChange={(v) =>
-                          onUpdateTicket({ id: ticket.id, projectId: v === "__none__" ? null : v })
-                        }
-                      />
-                    </>
-                  ) : null}
-                </div>
-
-                {/* Labels editor (Catalog multi-select dropdown + quick add) */}
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-[12px] text-muted-foreground">标签</div>
-                  <LabelCatalogPicker
-                    value={ticket.labels ?? []}
-                    onChange={(nextLabels) =>
-                      onUpdateTicket({ id: ticket.id, labels: nextLabels })
-                    }
-                    placeholder="+ 选择或新建标签"
-                  />
-                </div>
-
-                {/* Custom Properties defined in Settings -> 任务与工作流 -> 属性 */}
-                {properties.length > 0 ? (
-                  <div className="space-y-2 border-t pt-3">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      自定义属性
-                    </div>
-                    <div className="space-y-2">
-                      {properties.map((prop) => {
-                        const rawVal = ticket.customProperties?.[prop.key] ?? null;
-                        const updateProp = (nextVal: string | number | boolean | null) =>
-                          onUpdateTicket({
-                            id: ticket.id,
-                            customProperties: {
-                              ...(ticket.customProperties ?? {}),
-                              [prop.key]: nextVal,
-                            },
-                          });
-                        return (
-                          <div
-                            key={prop.id}
-                            className="grid grid-cols-[84px_1fr] items-center gap-2"
-                          >
-                            <span
-                              className="truncate text-[12px] text-muted-foreground"
-                              title={prop.description || prop.name}
-                            >
-                              {prop.name}
-                            </span>
-                            {prop.type === "checkbox" ? (
-                              <div className="flex items-center">
-                                <Switch
-                                  checked={Boolean(rawVal)}
-                                  onCheckedChange={(checked) => updateProp(checked)}
-                                  aria-label={prop.name}
-                                />
-                              </div>
-                            ) : prop.type === "select" ? (
-                              <OptionSelect
-                                size="sm"
-                                aria-label={prop.name}
-                                value={typeof rawVal === "string" && rawVal ? rawVal : "__empty__"}
-                                options={[
-                                  { value: "__empty__", label: "未设置" },
-                                  ...prop.options.map((opt) => ({
-                                    value: opt.label,
-                                    label: opt.label,
-                                  })),
-                                ]}
-                                onValueChange={(v) => updateProp(v === "__empty__" ? null : v)}
-                              />
-                            ) : prop.type === "date" ? (
-                              <Input
-                                type="date"
-                                value={typeof rawVal === "string" ? rawVal : ""}
-                                onChange={(e) => updateProp(e.target.value || null)}
-                                className="h-7 text-[12px]"
-                              />
-                            ) : prop.type === "number" ? (
-                              <Input
-                                type="number"
-                                defaultValue={
-                                  typeof rawVal === "number"
-                                    ? String(rawVal)
-                                    : typeof rawVal === "string"
-                                      ? rawVal
-                                      : ""
-                                }
-                                key={`${ticket.id}-${prop.key}-${String(rawVal ?? "")}`}
-                                onBlur={(e) => {
-                                  const v = e.target.value.trim();
-                                  if (v === "") {
-                                    if (rawVal !== null) updateProp(null);
-                                    return;
-                                  }
-                                  const num = Number(v);
-                                  if (!Number.isFinite(num)) return;
-                                  if (num !== rawVal) updateProp(num);
-                                }}
-                                placeholder="输入数字..."
-                                className="h-7 text-[12px]"
-                              />
-                            ) : (
-                              <Input
-                                type={prop.type === "url" ? "url" : "text"}
-                                defaultValue={typeof rawVal === "string" ? rawVal : ""}
-                                key={`${ticket.id}-${prop.key}-${String(rawVal ?? "")}`}
-                                onBlur={(e) => {
-                                  const next = e.target.value.trim() || null;
-                                  if (next !== rawVal) updateProp(next);
-                                }}
-                                placeholder={prop.type === "url" ? "https://..." : "未设置"}
-                                className="h-7 text-[12px]"
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Execution Log Section (Multica ExecutionLogSection) */}
-              <div className="space-y-2 border-t pt-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    执行记录 ({runs.length})
-                  </span>
-                </div>
-                {runs.length === 0 ? (
-                  <p className="text-[12px] text-muted-foreground">暂无 Agent 执行记录</p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {runs.slice(0, 6).map((run: TicketRun) => {
-                      const rBot = bots.find((b) => b.id === run.botId);
-                      return (
-                        <div
-                          key={run.id}
-                          className="rounded-md border bg-background p-2 text-[12px]"
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <TicketBotAvatar bot={rBot} size={16} />
-                              <span className="truncate font-medium">
-                                {run.botName ?? rBot?.name ?? "Agent"}
-                              </span>
-                            </div>
-                            <RunStatusBadge status={run.status} />
-                          </div>
-                          <div className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground">
-                            <span>{formatRelativeTime(run.createdAt)}</span>
-                            {run.status === "failed" || run.status === "cancelled" ? (
-                              <button
-                                type="button"
-                                onClick={handleRunTicket}
-                                className="text-[var(--mc-brand)] hover:underline"
-                              >
-                                重试
-                              </button>
-                            ) : null}
-                          </div>
-                          {run.error ? (
-                            <div className="mt-1 line-clamp-2 text-[11px] text-destructive">
-                              {run.error}
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Metadata Footer */}
-              <div className="space-y-1.5 border-t pt-4 text-[12px] text-muted-foreground">
-                <div className="flex justify-between">
-                  <span>创建于</span>
-                  <span>{formatRelativeTime(ticket.createdAt)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>更新于</span>
-                  <span>{formatRelativeTime(ticket.updatedAt)}</span>
-                </div>
-                {ticket.completedAt ? (
-                  <div className="flex justify-between">
-                    <span>完成于</span>
-                    <span>{formatRelativeTime(ticket.completedAt)}</span>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </aside>
+          <TicketPropertiesSidebar
+            ticket={ticket}
+            allTickets={allTickets}
+            bots={bots}
+            runs={runs}
+            onUpdateTicket={onUpdateTicket}
+            onRunTicket={() => void handleRunTicket()}
+          />
         ) : null}
       </div>
 
@@ -1603,115 +1140,6 @@ export function TicketDetailView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      {/* Dirty Worktree Cleanup Confirm Dialog */}
-      <AlertDialog open={confirmCleanupWorktree} onOpenChange={setConfirmCleanupWorktree}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>确认丢弃未提交变更并清理 Worktree？</AlertDialogTitle>
-            <AlertDialogDescription>
-              分支{" "}
-              <code className="font-mono">{String(ticket.customProperties?._worktreeBranch ?? "")}</code>{" "}
-              当前仍有 {worktreeChangedFiles} 处未提交变更。直接清理会永久删除本地 Worktree 目录与分支；如需保留改动，请先点击「合并」。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setConfirmCleanupWorktree(false);
-                void handleCleanupWorktree();
-              }}
-            >
-              确认强制清理
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* Worktree Diff Preview Dialog */}
-      <Dialog open={diffOpen} onOpenChange={setDiffOpen}>
-        <DialogContent className="max-w-3xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center justify-between gap-2 pr-6">
-              <span className="flex items-center gap-2 font-mono text-sm">
-                <FileDiff className="size-4 text-emerald-500" />
-                {String(ticket.customProperties?._worktreeBranch ?? ticket.ref)} Diff
-              </span>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 gap-1 px-2 text-xs"
-                  disabled={diffLoading}
-                  onClick={() => void handleOpenWorktreeDiff()}
-                >
-                  <RefreshCw className={`size-3 ${diffLoading ? "animate-spin" : ""}`} />
-                  刷新
-                </Button>
-                <Button
-                  size="sm"
-                  className="h-7 gap-1 px-2.5 text-xs"
-                  disabled={isActive || mergingWorktree}
-                  onClick={() => void handleMergeWorktree()}
-                >
-                  <GitMerge className="size-3" />
-                  {mergingWorktree ? "合并中..." : "合并到主分支"}
-                </Button>
-              </div>
-            </DialogTitle>
-          </DialogHeader>
-          {diffLoading ? (
-            <div className="flex items-center justify-center py-10">
-              <Spinner />
-            </div>
-          ) : diffError ? (
-            <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {diffError}
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {diffStatus ? (
-                <div>
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">变更文件</p>
-                  <pre className="max-h-32 overflow-auto rounded-lg bg-muted/60 p-2.5 font-mono text-[11.5px] leading-relaxed">
-                    {diffStatus}
-                  </pre>
-                </div>
-              ) : null}
-              <div>
-                <p className="mb-1 text-[11px] font-medium text-muted-foreground">代码 Diff</p>
-                {diffText ? (
-                  <pre className="max-h-[420px] overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11.5px] leading-relaxed text-zinc-100">
-                    {diffText.split("\n").map((line, idx) => (
-                      <div
-                        key={idx}
-                        className={
-                          line.startsWith("+") && !line.startsWith("+++")
-                            ? "text-emerald-400"
-                            : line.startsWith("-") && !line.startsWith("---")
-                              ? "text-rose-400"
-                              : line.startsWith("@@")
-                                ? "text-sky-400"
-                                : undefined
-                        }
-                      >
-                        {line || " "}
-                      </div>
-                    ))}
-                  </pre>
-                ) : (
-                  <p className="rounded-lg bg-muted/40 px-3 py-6 text-center text-xs text-muted-foreground">
-                    {diffStatus
-                      ? "仅包含新增未追踪文件（点击「合并到主分支」将自动纳入提交并合并）。"
-                      : "当前 Worktree 暂无未提交的代码变更。"}
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
 
       {assigneeGuiMachine ? (
         <CloudScreenDialog

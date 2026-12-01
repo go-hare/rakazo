@@ -205,7 +205,7 @@ export async function botsCanRun(
           message: "Reconnect this bot's computer and try again.",
         });
       }
-      if (target === "local" || mainAvailable) return true;
+      if (target === "daemon" || mainAvailable) return true;
       const overrideCredential = bot.modelProvider
         ? await findConnectedModelCredential(
             deps.prisma,

@@ -33,7 +33,6 @@ import {
   contentKeyProviderFromEnv,
   createAgentHomeStore,
   createArtifactStore,
-  createCloudAgentConnection,
   createConnectorRuntime,
   createDubPartnerProgram,
   createLifecycleEmailSender,
@@ -67,12 +66,7 @@ import {
   StripeBillingProvider,
   startServerFoundation,
   stripeBillingConfigFromEnv,
-  UserDeviceHub,
-  UserDevices,
-  userDeviceForwardSecret,
-  userDeviceInternalAddress,
   verifyModelServesAgents,
-  withHostComputerScreen,
   withRunWorker,
 } from "@rakazo/adapters";
 import { createAuth, emailCopyAvailable, isBlockedAuthPath } from "@rakazo/auth";
@@ -119,14 +113,13 @@ import { requestSessions } from "./auth/request-session.js";
 import { createAuthResponseAudit } from "./auth/security-audit.js";
 import { accountLifecycleHooks } from "./auth/session-hooks.js";
 import { isTrustedOrigin, mobileAuthOrigins } from "./auth/trusted-origins.js";
-import { mountUserDeviceRoutes } from "./auth/user-devices.js";
 import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
 import { mountBotAccess } from "./bot-access/public-api-routes.js";
 import { createSpeechSummarizer } from "./calls/speech-summary.js";
 import { mountVoiceHttpRoutes } from "./calls/voice.js";
 import { homeRetentionSweep } from "./computers/home-retention.js";
-import { localSignupAdmitter, mountLocalComputerHost } from "./computers/local-settings.js";
+import { localSignupAdmitter } from "./computers/local-settings.js";
 import { mountScreenTarget } from "./computers/screen-proxy.js";
 import { storeInboundAttachment } from "./content/artifacts.js";
 import { mountPageAppRoutes } from "./content/page-app-routes.js";
@@ -471,17 +464,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     meetings,
     meetingCalendar,
   };
-  const userDeviceSecret = userDeviceForwardSecret(env.encryptionKey);
-  const userDeviceHub = env.userDevicesEnabled
-    ? new UserDeviceHub({ prisma, address: userDeviceInternalAddress(env.apiHost, env.port) })
-    : undefined;
-  const userDevices = userDeviceHub
-    ? new UserDevices({ prisma, forwardSecret: userDeviceSecret, hub: userDeviceHub })
-    : undefined;
-  const deviceSessions = {
-    prisma,
-    devices: userDevices ?? new UserDevices({ prisma, forwardSecret: userDeviceSecret }),
-  };
+  // Legacy UserDeviceHub / LocalComputerHost / CloudAgent execution planes have been retired
+  // in favor of the unified Go Daemon (local + cloud sandbox + GUI cloud computer).
   const directory = await scimDirectory(prisma, env);
   const auth = createAuth(prisma, {
     directoryProvisioning: Boolean(directory),
@@ -523,7 +507,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       billing,
       pushTokens,
       workActivities,
-      deviceSessions,
     }),
   });
   const oauthTokenUpgrade = auth
@@ -536,12 +519,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     .catch((error) => {
       if (!shutdown.signal.aborted) getLogger().error("mcp server arguments move failed", error);
     });
-  // One provider instance so emulator launches and polls share the same Map.
-  const cloudAgent = createCloudAgentConnection({
-    CLOUD_AGENT_PROVIDER: env.cloudAgentProvider,
-    CURSOR_API_KEY: env.cursorApiKey,
-    CLOUD_AGENT_SPACE_ID: env.cloudAgentSpaceId,
-  });
   const paymentWallet = await createPaymentWalletProvider({
     PAYMENT_WALLET_PROVIDER: env.paymentWalletProvider,
     PAYMENT_WALLET_CLIENT_ID: env.paymentWalletClientId,
@@ -549,15 +526,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   // One cache serves models.list, selection validation, and run-time model
   // resolution alike, so a list call warms the run path in this process.
   const codexCatalog = new CodexCatalogCache();
-  // The computers bots may reach: paired desktops, and this server's own screen when it has one.
-  const botUserDevices =
-    userDevicesOverride ??
-    withHostComputerScreen(userDevices, {
-      prisma,
-      sandboxKind: env.sandboxProvider,
-      url: env.sandboxOptions.hostComputerUrl,
-      token: env.sandboxOptions.hostComputerToken,
-    });
+  const botUserDevices = userDevicesOverride;
+  const cloudAgent = null;
   const daemonMachines = startDaemonMachines(
     env.dataDir,
     prisma,
@@ -732,9 +702,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
 
   const routerDeps: RouterDeps = {
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
-    // Only computers people paired: nothing clears a routine's "Use my computer" when this
-    // server's own screen is turned off and on again.
-    userDevices: userDevicesOverride ?? userDevices,
+    userDevices: userDevicesOverride,
     pageRevisions,
     meetings,
     meetingCalendar,
@@ -880,7 +848,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   directory?.mount(app, {
     prisma,
     pushTokens,
-    devices: deviceSessions,
     events,
     meetingCalendar,
     afterDeparture: (actor, departure) =>
@@ -902,11 +869,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     await auditAuthResponse(path, ip, response);
     return response;
   });
-  mountLocalComputerHost(app, {
-    token: env.desktopStackToken,
-    sandboxProvider: env.sandboxProvider,
-    prisma,
-  });
   const daemonSessionReader = async (request: Request) => {
     const found = await readSession(request);
     return found ? { userId: found.user.id, sessionId: found.session.id } : null;
@@ -914,22 +876,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   mountDaemonModelProxyRoutes(app, daemonModelProxy, { prisma });
   mountCloudGuiProxyRoutes(app, { machines: daemonMachines, session: daemonSessionReader });
   mountDaemonMachines(app, daemonMachines, daemonSessionReader, prisma, cloudSandboxes, boardEvents);
-  if (userDeviceHub && userDevices) {
-    mountUserDeviceRoutes(app, {
-      prisma,
-      hub: userDeviceHub,
-      devices: userDevices,
-      forwardSecret: userDeviceSecret,
-      pairingSecret: createHmac("sha256", env.encryptionKey)
-        .update("rakazo:user-device-pair:v1")
-        .digest("hex"),
-      session: async (request) => {
-        const found = await readSession(request);
-        return found ? { userId: found.user.id, sessionId: found.session.id } : null;
-      },
-      trustedOrigin: (origin) => isTrustedOrigin(origin, env),
-    });
-  }
   if (messagingInstallations) {
     // Slack's registered redirect; the signed-in app finishes it so only the installer can.
     app.get("/api/v1/messaging/install/slack/callback", (c) => {
@@ -1045,7 +991,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       ) {
         return;
       }
-      userDeviceHub?.handleUpgrade(request, socket, head);
+      socket.destroy();
     },
     stop: (options = {}) => {
       if (!options.letRunsFinish) runDrain.end();
@@ -1063,7 +1009,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         // Handlers still running would otherwise query the pool after it ends.
         const requestsSettled = settleWithTimeout(inFlight.settled(), REQUEST_DRAIN_MS);
         auth.disposeOidcDiscovery();
-        await userDeviceHub?.close();
         await oauthLogins.abortAll();
         await stopReferralEmails?.();
         await stopHomeRetention?.();

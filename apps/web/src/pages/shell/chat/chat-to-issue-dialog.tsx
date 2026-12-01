@@ -82,9 +82,7 @@ export function ChatToIssueDialog({
         description: description.trim() || undefined,
         status,
         assigneeBotId: assignee === NONE_BOT ? null : assignee,
-        ...(draft.sourceThreadId
-          ? { customProperties: { _sourceThreadId: draft.sourceThreadId } }
-          : {}),
+        ...(draft.sourceThreadId ? { sourceThreadId: draft.sourceThreadId } : {}),
       });
       onClose();
       toast.success(`已创建工单 ${created.ref}`, {

@@ -1,5 +1,4 @@
 import { useLingui } from "@lingui/react/macro";
-import { useTimeout } from "@rakazo/chat-ui/hooks";
 import type { BotAvatarSet, LabFeature, SpaceMemoryConfig } from "@rakazo/contracts";
 import {
   Button,
@@ -12,13 +11,10 @@ import {
 import { ChevronLeft, ChevronRight, XIcon } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { PlanUsage } from "../../components/billing/PlanUsage";
-import { CloudComputerSizes } from "../../components/computers/CloudComputerSizes";
 import { ComputerDeviceSettings } from "../../components/computers/ComputerDeviceSettings";
-import { computersAreUnavailable } from "../../components/computers/ComputersUnavailableHint";
 import { ApprovalRulesSettings } from "../../components/settings/ApprovalRulesSettings";
 import { SETTINGS_CONTENT_WIDTH } from "../../components/settings/SettingsRows";
 import { VaultSettings } from "../../components/vault/VaultSettings";
-import { canChooseOwnComputer } from "../../lib/computers/computer-sandbox";
 import { desktopBridge } from "../../lib/platform/desktop";
 import type { RpcClient } from "../../lib/query/rpc";
 import { SpaceRpcProvider } from "../../lib/query/space-rpc";
@@ -26,11 +22,7 @@ import { useEventListener } from "../../lib/use-event-listener";
 import { ModelSettingsOverlay } from "../model-settings/ModelSettingsOverlay";
 import type { SettingsSpace } from "../shell/create-delete-dialogs";
 import type { SettingsSection } from "../shell/shell-overlay-url";
-import {
-  ComputerSettingsPanel,
-  GeneralSettingsPanels,
-  UpdatesSettingsPanel,
-} from "./AccountSettingsOverlay";
+import { GeneralSettingsPanels, UpdatesSettingsPanel } from "./AccountSettingsOverlay";
 import { BillingSettingsPanel } from "./BillingSettingsPanel";
 import { LabsSettingsPanel } from "./LabsSettingsPanel";
 import { MemorySettingsOverlay } from "./MemorySettingsOverlay";
@@ -136,17 +128,7 @@ export function SettingsOverlay({
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [organizationPage, setOrganizationPage] = useState<OrganizationPage>("main");
-  // A new object holds the hint for another four seconds; null lets it go.
-  const [recoveryHold, setRecoveryHold] = useState<object | null>(null);
-  const keepComputerRecovery = recoveryHold !== null;
-  const showComputerSetup =
-    computerSettingsEnabled &&
-    (canConfigureComputers ||
-      canChooseOwnComputer(sandboxProvider) ||
-      keepComputerRecovery ||
-      computersAreUnavailable(sandboxProvider));
-  // Local Go daemon pairing lives under Settings -> Computers, so keep the section reachable
-  // even before the first machine connects or when cloud sandboxes are disabled.
+  // Unified Go daemon pairing & cloud sandboxes live under Settings -> Computers.
   const showComputer = true;
   const showUpdates = Boolean(desktopBridge()?.update);
   // A section that isn't available yet (billing before its flag loads) shows General until it is.
@@ -163,13 +145,6 @@ export function SettingsOverlay({
   // Only a space's own page binds to it; every other section, memory included, acts on the
   // space the app is showing.
   const spaceId = section === "space" ? (space?.id ?? null) : undefined;
-  const releaseComputerRecovery = useCallback(() => setRecoveryHold(null), []);
-  const holdComputerRecovery = useCallback(() => setRecoveryHold({}), []);
-  useTimeout(releaseComputerRecovery, recoveryHold ? 4000 : null, recoveryHold);
-
-  useEffect(() => {
-    if (section !== "computer") releaseComputerRecovery();
-  }, [section, releaseComputerRecovery]);
 
   useEffect(() => {
     if (section !== "organization") setOrganizationPage("main");
@@ -472,23 +447,8 @@ export function SettingsOverlay({
                     </>
                   ) : null}
                   {section === "computer" && showComputer ? (
-                    <div className="space-y-8">
-                      {showComputerSetup ? (
-                        <ComputerSettingsPanel
-                          sandboxProvider={sandboxProvider}
-                          onSandboxProviderChange={(next) => {
-                            onSandboxProviderChange?.(next);
-                            holdComputerRecovery();
-                          }}
-                          onRecoveryDismissed={releaseComputerRecovery}
-                          canConfigureComputers={canConfigureComputers}
-                          computerSettingsEnabled={computerSettingsEnabled}
-                        />
-                      ) : null}
-                      <CloudComputerSizes
-                        onUpgrade={billingEnabled ? () => onSectionChange("billing") : undefined}
-                      />
-                      <ComputerDeviceSettings onOpenBot={onOpenBot} />
+                    <div className="space-y-6">
+                      <ComputerDeviceSettings onOpenBot={onOpenBot} spaceId={space?.id} />
                     </div>
                   ) : null}
                   {section === "labs" ? (

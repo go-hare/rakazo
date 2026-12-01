@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Terminal,
+  Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
@@ -39,10 +40,11 @@ import {
   recreateDaemonMachine,
   refreshDaemonMachinesCache,
   revokeDaemonMachine,
+  setDaemonMachineSharing,
   sleepDaemonMachine,
   wakeDaemonMachine,
 } from "../../lib/daemon-machines";
-import { rpc } from "../../lib/query/rpc";
+import { rpc, selectedSpaceId } from "../../lib/query/rpc";
 import { SettingsGroup, SettingsRow } from "../settings/SettingsRows";
 import { CloudScreenDialog } from "./CloudScreenDialog";
 
@@ -66,10 +68,13 @@ export function useThisComputer() {
 
 export function ComputerDeviceSettings({
   onOpenBot,
+  spaceId,
 }: {
   onOpenBot?: (botId: string) => void;
+  spaceId?: string | null;
 } = {}) {
   const { t } = useLingui();
+  const activeSpaceId = spaceId ?? selectedSpaceId?.() ?? null;
   const [machines, setMachines] = useState<DaemonMachine[]>([]);
   const [pins, setPins] = useState<Record<string, DaemonPin>>({});
   const [bots, setBots] = useState<Bot[]>([]);
@@ -222,6 +227,21 @@ export function ComputerDeviceSettings({
     }
   }
 
+  async function toggleSharing(machine: DaemonMachine) {
+    const nextSpaceId = machine.shared || machine.spaceId ? null : activeSpaceId;
+    if (!nextSpaceId && !machine.shared && !machine.spaceId) return;
+    setBusyMachineId(machine.id);
+    setError(null);
+    try {
+      await setDaemonMachineSharing(machine.id, nextSpaceId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "更新空间共享失败");
+    } finally {
+      setBusyMachineId(null);
+    }
+  }
+
   async function remove(machineId: string) {
     setPending(true);
     setError(null);
@@ -329,6 +349,8 @@ export function ComputerDeviceSettings({
       {machines.map((machine) => {
         const isCloud = machine.kind === "cloud";
         const isGui = Boolean(isCloud && machine.guiEnabled);
+        const isShared = Boolean(machine.shared || machine.spaceId);
+        const isOwner = machine.isOwner !== false;
         const isBusy = pending || busyMachineId === machine.id;
         const statusLabel = machine.online
           ? t`Connected`
@@ -365,6 +387,14 @@ export function ComputerDeviceSettings({
                     <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
                       {providerBadge}
                     </span>
+                    {isShared ? (
+                      <span
+                        data-testid={`shared-badge-${machine.id}`}
+                        className="shrink-0 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300"
+                      >
+                        空间共享
+                      </span>
+                    ) : null}
                     <span className="shrink-0 text-body-sm text-muted-foreground">
                       {statusLabel}
                     </span>
@@ -372,7 +402,7 @@ export function ComputerDeviceSettings({
                 </div>
               }
               control={
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center justify-end gap-1">
                   {isGui && machine.online && machine.guiUrl ? (
                     <Button
                       type="button"
@@ -388,6 +418,26 @@ export function ComputerDeviceSettings({
                       打开桌面
                     </Button>
                   ) : null}
+                  {isOwner && (activeSpaceId || isShared) ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isBusy}
+                      data-testid={`share-${machine.id}`}
+                      title={
+                        isShared
+                          ? "当前已共享给所在空间，点击切回仅自己可用"
+                          : "共享给当前空间成员共同调度与访问"
+                      }
+                      onClick={() => void toggleSharing(machine)}
+                    >
+                      <Users
+                        className={`mr-1 size-3.5 ${isShared ? "text-emerald-600 dark:text-emerald-400" : ""}`}
+                      />
+                      {isShared ? "取消共享" : "共享给空间"}
+                    </Button>
+                  ) : null}
                   {isCloud ? (
                     <Button
                       type="button"
@@ -401,7 +451,7 @@ export function ComputerDeviceSettings({
                       日志
                     </Button>
                   ) : null}
-                  {isCloud ? (
+                  {isCloud && isOwner ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -455,16 +505,18 @@ export function ComputerDeviceSettings({
                       重新探测
                     </Button>
                   ) : null}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={isBusy}
-                    aria-label={t`Remove ${machine.name}`}
-                    onClick={() => void remove(machine.id)}
-                  >
-                    <Trans>Remove</Trans>
-                  </Button>
+                  {isOwner ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isBusy}
+                      aria-label={t`Remove ${machine.name}`}
+                      onClick={() => void remove(machine.id)}
+                    >
+                      <Trans>Remove</Trans>
+                    </Button>
+                  ) : null}
                 </div>
               }
             />

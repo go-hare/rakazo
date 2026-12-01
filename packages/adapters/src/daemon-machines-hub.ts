@@ -134,6 +134,9 @@ export interface MachineHub {
       id: string;
       name: string;
       kind: "local" | "cloud";
+      spaceId?: string | null;
+      shared?: boolean;
+      isOwner?: boolean;
       sandboxProvider?: string | null;
       guiEnabled?: boolean;
       guiUrl?: string | null;
@@ -604,10 +607,17 @@ const result = await response.json(); if (result.callback) location.href = resul
           online && machine.guiEnabled && machine.guiUrl
             ? `/api/machines/${encodeURIComponent(machine.id)}/gui/vnc.html?autoconnect=true&resize=scale&path=api/machines/${encodeURIComponent(machine.id)}/gui/websockify`
             : null;
+        const machineSpaceId =
+          "spaceId" in machine && typeof machine.spaceId === "string" ? machine.spaceId : null;
+        const ownerId =
+          "userId" in machine && typeof machine.userId === "string" ? machine.userId : userId;
         return {
           id: machine.id,
           name: machine.name,
           kind,
+          spaceId: machineSpaceId,
+          shared: Boolean(machineSpaceId),
+          isOwner: ownerId === userId,
           sandboxProvider: machine.sandboxProvider ?? null,
           guiEnabled: Boolean(machine.guiEnabled),
           guiUrl: proxiedGuiUrl,

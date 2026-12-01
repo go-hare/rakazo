@@ -36,6 +36,9 @@ export interface DaemonMachine {
   status?: DaemonMachineStatus;
   online: boolean;
   cwd: string;
+  spaceId?: string | null;
+  shared?: boolean;
+  isOwner?: boolean;
   agents?: DaemonMachineAgent[];
 }
 
@@ -297,6 +300,7 @@ export async function createCloudSandboxMachine(
         gui?: boolean;
         name?: string;
         repoUrl?: string;
+        spaceId?: string | null;
       },
 ): Promise<DaemonMachine> {
   const payload =
@@ -307,6 +311,7 @@ export async function createCloudSandboxMachine(
           ...(input?.gui !== undefined ? { gui: input.gui } : {}),
           ...(input?.name ? { name: input.name } : {}),
           ...(input?.repoUrl?.trim() ? { repoUrl: input.repoUrl.trim() } : {}),
+          ...(input?.spaceId ? { spaceId: input.spaceId } : {}),
         };
   const response = await fetch("/api/machines/cloud", {
     method: "POST",
@@ -411,6 +416,29 @@ export async function pinDaemonMachine(
     signal: AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new Error(t`Could not change`);
+}
+
+export async function setDaemonMachineSharing(
+  machineId: string,
+  spaceId: string | null,
+): Promise<{ ok: boolean; spaceId: string | null }> {
+  const response = await fetch(`/api/machines/${encodeURIComponent(machineId)}/sharing`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ spaceId }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  const body = await readBoundedJsonResponse<{
+    ok?: boolean;
+    spaceId?: string | null;
+    error?: string;
+  }>(response, 8 * 1024).catch(() => ({}) as { ok?: boolean; spaceId?: string | null; error?: string });
+  if (!response.ok) {
+    throw new Error(body.error || "更新空间共享失败");
+  }
+  void refreshDaemonMachinesCache(true);
+  return { ok: Boolean(body.ok ?? true), spaceId: body.spaceId ?? spaceId };
 }
 
 export async function revokeDaemonMachine(machineId: string): Promise<void> {

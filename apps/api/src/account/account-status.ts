@@ -13,7 +13,7 @@ import { revokeUserDevices } from "../auth/user-devices.js";
 export interface AccountStatusDeps {
   prisma: PrismaClient;
   pushTokens: Pick<PushTokenStore, "remove">;
-  devices: DeviceStore;
+  devices?: DeviceStore;
   events: Pick<ThreadEvents, "notify">;
   meetingCalendar?: Pick<MeetingCalendarService, "disconnectUser">;
   /** What follows leaving a Space (as after `afterSpaceDeparture`); never throws. */
@@ -118,7 +118,7 @@ export async function endDeactivatedAccess(deps: AccountStatusDeps, userId: stri
   const { prisma } = deps;
   const steps: Array<() => Promise<unknown>> = [
     () => prisma.session.deleteMany({ where: { userId } }),
-    () => revokeUserDevices(deps.devices, userId),
+    () => (deps.devices ? revokeUserDevices(deps.devices, userId) : Promise.resolve()),
     () => deps.pushTokens.remove(userId),
     async () => deps.meetingCalendar?.disconnectUser(userId),
     () => prisma.callPushDevice.deleteMany({ where: { userId } }),

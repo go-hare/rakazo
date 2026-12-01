@@ -434,14 +434,6 @@ describe("ticket-automation", () => {
     expect(update).toHaveBeenCalledWith({
       where: { id: "t-wt" },
       data: {
-        customProperties: {
-          _sourceThreadId: "th-1",
-          _worktreeBranch: "issue/rak-8",
-          _worktreePath: "/tmp/.rakazo-worktrees/repo/rak-8",
-          _worktreeMachineId: "m-1",
-          _worktreeChangedFiles: 2,
-          _worktreeSummary: "2 files changed",
-        },
         worktreeBranch: "issue/rak-8",
         worktreePath: "/tmp/.rakazo-worktrees/repo/rak-8",
         worktreeMachineId: "m-1",

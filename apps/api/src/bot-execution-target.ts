@@ -7,6 +7,7 @@ export const daemonAssignmentSelection = {
     machine: {
       select: {
         userId: true,
+        spaceId: true,
         kind: true,
         revokedAt: true,
         connectionId: true,
@@ -20,6 +21,7 @@ export const daemonAssignmentSelection = {
 type Assignment = {
   machine: {
     userId: string;
+    spaceId?: string | null;
     kind?: string | null;
     revokedAt: Date | null;
     connectionId: string | null;
@@ -28,7 +30,16 @@ type Assignment = {
   };
 };
 
-export type BotExecutionTarget = "server" | "local" | "unavailable";
+export type BotExecutionTarget = "server" | "daemon" | "unavailable";
+
+export function actorCanUseDaemonMachine(
+  actor: Pick<Actor, "userId" | "spaceId">,
+  machine: Pick<Assignment["machine"], "userId" | "spaceId">,
+): boolean {
+  if (machine.userId === actor.userId) return true;
+  if (machine.spaceId && machine.spaceId === actor.spaceId) return true;
+  return false;
+}
 
 export async function botExecutionTarget(
   prisma: PrismaClient,
@@ -37,10 +48,10 @@ export async function botExecutionTarget(
 ): Promise<BotExecutionTarget> {
   if (!assignment) return "server";
   const machine = assignment.machine;
-  if (machine.userId !== actor.userId) throw new ORPCError("FORBIDDEN");
+  if (!actorCanUseDaemonMachine(actor, machine)) throw new ORPCError("FORBIDDEN");
   if (machine.revokedAt) return "unavailable";
-  // Cloud sandboxes wake on demand when a turn is dispatched.
-  if (machine.kind === "cloud") return "local";
+  // Cloud sandboxes wake on demand when a turn is dispatched via the unified Daemon plane.
+  if (machine.kind === "cloud") return "daemon";
   if (
     !machine.connectionId ||
     !machine.leaseExpiresAt ||
@@ -50,12 +61,12 @@ export async function botExecutionTarget(
   if (
     machine.sessionId &&
     !(await prisma.session.findFirst({
-      where: { id: machine.sessionId, userId: actor.userId, expiresAt: { gt: new Date() } },
+      where: { id: machine.sessionId, userId: machine.userId, expiresAt: { gt: new Date() } },
       select: { id: true },
     }))
   )
     return "unavailable";
-  return "local";
+  return "daemon";
 }
 
 export async function localOnboardingBot(prisma: PrismaClient, actor: Actor) {
@@ -65,13 +76,18 @@ export async function localOnboardingBot(prisma: PrismaClient, actor: Actor) {
       spaceId: actor.spaceId,
       archivedAt: null,
       space: { memberships: { some: { userId: actor.userId } } },
-      daemonAssignment: { machine: { userId: actor.userId, revokedAt: null } },
+      daemonAssignment: {
+        machine: {
+          revokedAt: null,
+          OR: [{ userId: actor.userId }, { spaceId: actor.spaceId }],
+        },
+      },
     },
     select: { id: true, daemonAssignment: daemonAssignmentSelection },
     orderBy: { createdAt: "asc" },
   });
   for (const bot of bots) {
-    if ((await botExecutionTarget(prisma, actor, bot.daemonAssignment)) === "local") return bot.id;
+    if ((await botExecutionTarget(prisma, actor, bot.daemonAssignment)) === "daemon") return bot.id;
   }
   return undefined;
 }

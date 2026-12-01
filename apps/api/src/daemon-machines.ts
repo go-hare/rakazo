@@ -1,49 +1,32 @@
-import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import type { ArtifactStore, JobPublisher, SecretStore } from "@rakazo/adapter-kit";
+import type { ArtifactStore, JobPublisher } from "@rakazo/adapter-kit";
 import type { TicketChangeNotifier } from "@rakazo/adapters";
-import {
-  createMachines,
-  handleTicketRunCompleted,
-  markTicketDoingOnRunStart,
-  notifyTicketChatBridge,
-  recordTicketWorktreeMetadata,
-  reportBotMessageWait,
-  returnBotMessageOutcome,
-  RunJobPublisher,
-  stripNoResponseReply,
-} from "@rakazo/adapters";
+import { createMachines, recordTicketWorktreeMetadata } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
-import type { BoardEvents, FinalizeRunInput, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import {
-  createLiveDaemonAsk,
-  finalizeRun,
-  recordUsage,
-  runAsSystem,
-  runAsTenant,
-  RunHistoryWriteError,
-} from "@rakazo/db";
+import type { BoardEvents, PrismaClient, ThreadEvents } from "@rakazo/db";
+import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { Hono } from "hono";
 import type { CloudSandboxManager } from "./cloud-sandbox-machines.js";
-import { dockerReachableApiUrl, isCloudSandboxProviderId } from "./cloud-sandbox-machines.js";
+import { isCloudSandboxProviderId } from "./cloud-sandbox-machines.js";
 import { mountDaemonBotRoutes } from "./daemon-bot-skills-routes.js";
-import type { DaemonModelProxy } from "./daemon-model-proxy.js";
+import { createDaemonPresentation } from "./daemon-presentation.js";
+import {
+  attachDaemonRuns,
+  completeDaemonTurn,
+  createDaemonRunGateway,
+  openDaemonAsk,
+} from "./daemon-run-gateway.js";
+import { handleDaemonTeam } from "./daemon-team.js";
 import {
   dispatchTicketWorktreeCleanup,
   mountDaemonWorktreeRoutes,
   type TicketWorktreeRecord,
 } from "./daemon-worktree-routes.js";
-import { createDaemonPresentation } from "./daemon-presentation.js";
-import { handleDaemonTeam } from "./daemon-team.js";
-import { loadDaemonTurnContext } from "./daemon-turn-context.js";
 
-const LEASE_OWNER = "daemon";
-// Turns routed through `/api/daemon-model-proxy` already record exact provider/model
-// token usage via SSE tap, so `completeDaemonTurn` skips duplicate `daemon/local-agent` billing.
-const modelProxyTurns = new Set<string>();
+export { attachDaemonRuns, createDaemonRunGateway };
 
 export function startDaemonMachines(
   dataDir: string,
@@ -117,6 +100,15 @@ export function startDaemonMachines(
           seen: new Set<string>(),
         };
         turns.set(turnId, activeTurn);
+        const toolName = typeof frame.tool === "string" ? frame.tool : "";
+        const toolInput =
+          frame.input && typeof frame.input === "object" && !Array.isArray(frame.input)
+            ? (frame.input as Record<string, unknown>)
+            : {};
+        if (toolName === "ticket_update" && typeof toolInput.status === "string" && toolInput.status.trim()) {
+          activeTurn.calledTicketUpdate = true;
+        }
+        if (toolName === "ticket_comment") activeTurn.calledTicketComment = true;
         await handleDaemonTeam({
           prisma,
           events,
@@ -126,7 +118,7 @@ export function startDaemonMachines(
             if (tool === "ticket_update") activeTurn.calledTicketUpdate = true;
             if (tool === "ticket_comment") activeTurn.calledTicketComment = true;
           },
-          push: (id, payload) => machines.push(id, payload),
+          push: (id: string, payload: Record<string, unknown>) => machines.push(id, payload),
           frame,
         });
         return;
@@ -171,8 +163,14 @@ export function startDaemonMachines(
         return;
       }
       if (frame.type === "usage") {
-        const input = typeof frame.input === "number" && Number.isFinite(frame.input) ? Math.max(0, Math.round(frame.input)) : 0;
-        const output = typeof frame.output === "number" && Number.isFinite(frame.output) ? Math.max(0, Math.round(frame.output)) : 0;
+        const input =
+          typeof frame.input === "number" && Number.isFinite(frame.input)
+            ? Math.max(0, Math.round(frame.input))
+            : 0;
+        const output =
+          typeof frame.output === "number" && Number.isFinite(frame.output)
+            ? Math.max(0, Math.round(frame.output))
+            : 0;
         if (input > 0 || output > 0) {
           turn.usage = {
             input: Math.max(turn.usage?.input ?? 0, input),
@@ -321,6 +319,21 @@ export async function pushTicketWorktreeCleanup(
   return dispatchTicketWorktreeCleanup(prisma, ticket, machines);
 }
 
+async function resolveAccessibleCloudMachine(
+  machines: ReturnType<typeof startDaemonMachines>,
+  userId: string,
+  machineId: string,
+) {
+  const store = machines.store as typeof machines.store & {
+    canAccessMachine?: (u: string, m: string) => ReturnType<typeof machines.store.getMachine>;
+  };
+  const machine =
+    typeof store.canAccessMachine === "function"
+      ? await store.canAccessMachine(userId, machineId)
+      : await store.getMachine(machineId).then((m) => (m && m.userId === userId ? m : null));
+  return machine && machine.kind === "cloud" ? machine : null;
+}
+
 export function mountDaemonMachines(
   app: Hono,
   machines: ReturnType<typeof startDaemonMachines>,
@@ -356,29 +369,23 @@ export function mountDaemonMachines(
     const callback = typeof body?.callback === "string" ? body.callback : "";
     if (!validCallback(callback)) return c.json({ error: "callback 必须是本机" }, 400);
     const machine = await machines.issue(name, user.userId);
-    const destination = new URL(callback);
-    destination.searchParams.set("token", machine.token);
-    return c.json({ callback: destination.toString() });
+    const url = new URL(callback);
+    url.searchParams.set("token", machine.token);
+    return c.json({ callback: url.toString() });
   });
-  app.delete("/api/machines/self", async (c) => {
+  app.post("/api/machines/revoke-token", async (c) => {
     const token = /^Bearer ([a-f0-9]{64})$/i.exec(c.req.header("authorization") ?? "")?.[1];
     if (!token) return c.json({ error: "sign in first" }, 401);
-    if (!(await machines.store.revokeToken(token))) {
-      return c.json({ error: "Machine not found" }, 404);
-    }
+    await runAsSystem("revoke a desktop machine token", () => machines.store.revokeToken(token));
     return c.json({ ok: true });
   });
   app.get("/api/machines", async (c) => {
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
-    const result = await runAsSystem(
-      "list the signed-in account's machines and bot bindings",
-      async () => ({
-        machines: await machines.list(user.userId),
-        pins: await machines.assignments(user.userId),
-      }),
+    const [list, pins] = await runAsSystem("list connected machines and their bindings", () =>
+      Promise.all([machines.list(user.userId), machines.assignments(user.userId)]),
     );
-    return c.json(result);
+    return c.json({ machines: list, pins });
   });
   app.get("/api/machines/cloud/providers", async (c) => {
     const user = await session(c.req.raw);
@@ -391,30 +398,33 @@ export function mountDaemonMachines(
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
     if (!cloudSandboxes) {
-      return c.json({ error: "当前服务端未启用云沙箱托管。" }, 501);
+      return c.json({ error: "云沙箱服务未启用" }, 501);
     }
     const body = (await c.req.json().catch(() => null)) as {
+      name?: unknown;
       provider?: unknown;
       gui?: unknown;
-      name?: unknown;
       repoUrl?: unknown;
-      idleTimeoutSec?: unknown;
+      spaceId?: unknown;
     } | null;
-    if (body?.provider !== undefined && !isCloudSandboxProviderId(body.provider)) {
-      return c.json({ error: "不支持的云沙箱驱动类型" }, 400);
+    const name = typeof body?.name === "string" ? body.name : undefined;
+    const provider = isCloudSandboxProviderId(body?.provider) ? body.provider : undefined;
+    const gui = body?.gui === true;
+    const repoUrl = typeof body?.repoUrl === "string" ? body.repoUrl : undefined;
+    let spaceId: string | null = null;
+    if (typeof body?.spaceId === "string" && body.spaceId.trim()) {
+      const member = await runAsSystem("verify space membership for shared cloud sandbox", () =>
+        prisma.spaceMember.findFirst({
+          where: { userId: user.userId, spaceId: body.spaceId as string },
+          select: { spaceId: true },
+        }),
+      );
+      if (!member) return c.json({ error: "无权在该空间创建共享云沙箱" }, 403);
+      spaceId = member.spaceId;
     }
     try {
-      const created = await runAsSystem("create cloud sandbox daemon machine", () =>
-        cloudSandboxes.createCloudSandbox(user.userId, {
-          provider: isCloudSandboxProviderId(body?.provider) ? body.provider : undefined,
-          gui: body?.gui === true,
-          name: typeof body?.name === "string" ? body.name : undefined,
-          repoUrl: typeof body?.repoUrl === "string" ? body.repoUrl : undefined,
-          idleTimeoutSec:
-            typeof body?.idleTimeoutSec === "number" && body.idleTimeoutSec >= 60
-              ? Math.floor(body.idleTimeoutSec)
-              : undefined,
-        }),
+      const created = await runAsSystem("create cloud sandbox machine", () =>
+        cloudSandboxes.createCloudSandbox(user.userId, { name, provider, gui, repoUrl, spaceId }),
       );
       return c.json({ machine: created }, 201);
     } catch (error) {
@@ -424,17 +434,28 @@ export function mountDaemonMachines(
       );
     }
   });
+  app.post("/api/machines/:machineId/sharing", async (c) => {
+    const user = await session(c.req.raw);
+    if (!user) return c.json({ error: "sign in first" }, 401);
+    const machineId = c.req.param("machineId");
+    const body = (await c.req.json().catch(() => null)) as { spaceId?: unknown } | null;
+    const spaceId =
+      typeof body?.spaceId === "string" && body.spaceId.trim() ? body.spaceId.trim() : null;
+    const ok = await runAsSystem("update daemon machine space sharing", () =>
+      machines.store.setSpaceSharing(user.userId, machineId, spaceId),
+    );
+    if (!ok) return c.json({ error: "Machine not found or forbidden" }, 404);
+    return c.json({ ok: true, spaceId });
+  });
   app.get("/api/machines/:machineId/logs", async (c) => {
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
     if (!cloudSandboxes) return c.json({ error: "云沙箱未启用" }, 501);
     const machineId = c.req.param("machineId");
-    const machine = await runAsSystem("verify cloud machine ownership for logs", () =>
-      machines.store.getMachine(machineId),
+    const machine = await runAsSystem("verify cloud machine access for logs", () =>
+      resolveAccessibleCloudMachine(machines, user.userId, machineId),
     );
-    if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
-      return c.json({ error: "Cloud machine not found" }, 404);
-    }
+    if (!machine) return c.json({ error: "Cloud machine not found" }, 404);
     const tail = Number.parseInt(c.req.query("tail") ?? "200", 10) || 200;
     try {
       const logs = await runAsSystem("read cloud sandbox logs", () =>
@@ -453,12 +474,10 @@ export function mountDaemonMachines(
     if (!user) return c.json({ error: "sign in first" }, 401);
     if (!cloudSandboxes) return c.json({ error: "云沙箱未启用" }, 501);
     const machineId = c.req.param("machineId");
-    const machine = await runAsSystem("verify cloud machine ownership for wake", () =>
-      machines.store.getMachine(machineId),
+    const machine = await runAsSystem("verify cloud machine access for wake", () =>
+      resolveAccessibleCloudMachine(machines, user.userId, machineId),
     );
-    if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
-      return c.json({ error: "Cloud machine not found" }, 404);
-    }
+    if (!machine) return c.json({ error: "Cloud machine not found" }, 404);
     const online = await runAsSystem("wake cloud sandbox machine", () =>
       cloudSandboxes.wakeCloudSandbox(machineId),
     );
@@ -469,12 +488,10 @@ export function mountDaemonMachines(
     if (!user) return c.json({ error: "sign in first" }, 401);
     if (!cloudSandboxes) return c.json({ error: "云沙箱未启用" }, 501);
     const machineId = c.req.param("machineId");
-    const machine = await runAsSystem("verify cloud machine ownership for sleep", () =>
-      machines.store.getMachine(machineId),
+    const machine = await runAsSystem("verify cloud machine access for sleep", () =>
+      resolveAccessibleCloudMachine(machines, user.userId, machineId),
     );
-    if (!machine || machine.userId !== user.userId || machine.kind !== "cloud") {
-      return c.json({ error: "Cloud machine not found" }, 404);
-    }
+    if (!machine) return c.json({ error: "Cloud machine not found" }, 404);
     const busy = await runAsSystem("check active turns before sleeping cloud sandbox", () =>
       machines.store.hasActiveTurns(machineId),
     );
@@ -534,7 +551,7 @@ export function mountDaemonMachines(
     const user = await session(c.req.raw);
     if (!user) return c.json({ error: "sign in first" }, 401);
     const machineId = c.req.param("machineId");
-    const owned = await runAsSystem("verify machine ownership for probe", () =>
+    const owned = await runAsSystem("verify machine access for probe", () =>
       machines.list(user.userId),
     );
     const target = owned.find((m) => m.id === machineId);
@@ -570,645 +587,6 @@ export function acceptDaemonUpgrade(
   if (path !== "/api/machines/connect") return false;
   machines.accept(request, socket as Socket, head);
   return true;
-}
-
-export function attachDaemonRuns(
-  jobs: JobPublisher,
-  prisma: PrismaClient,
-  _machines: ReturnType<typeof startDaemonMachines>,
-  events: Pick<ThreadEvents, "finalizeRun">,
-) {
-  if (!(jobs instanceof RunJobPublisher)) return;
-  jobs.ownRun = async (runId) => {
-    const run = await prisma.run.findUnique({
-      where: { id: runId },
-      select: {
-        id: true,
-        status: true,
-        spaceId: true,
-        threadId: true,
-        botId: true,
-        taskId: true,
-        leaseFence: true,
-        leaseOwner: true,
-        deviceId: true,
-        deviceTurnId: true,
-        attempts: { where: { status: "running" }, select: { id: true, fence: true } },
-      },
-    });
-    if (!run) return false;
-    let claim: { attemptId: string; fence: number } | null = null;
-    if (run.status === "running" && run.leaseOwner === "daemon-unavailable") {
-      const attempt = run.attempts.find((item) => item.fence === run.leaseFence);
-      if (attempt) claim = { attemptId: attempt.id, fence: attempt.fence };
-    } else {
-      if (run.status !== "queued") {
-        return run.leaseOwner === LEASE_OWNER || !!run.deviceId || !!run.deviceTurnId;
-      }
-      return false;
-    }
-    if (claim) {
-      const result = await events.finalizeRun({
-        spaceId: run.spaceId,
-        threadId: run.threadId,
-        botId: run.botId,
-        runId: run.id,
-        taskId: run.taskId,
-        attemptId: claim.attemptId,
-        leaseOwner: "daemon-unavailable",
-        leaseFence: claim.fence,
-        outcome: "failed",
-        error: "Execution on this computer is temporarily unavailable.",
-      });
-      if (result !== false && result.continuationRunId) {
-        await jobs.enqueue({ name: "run.continue", payload: { runId: result.continuationRunId } });
-      }
-    }
-    return true;
-  };
-}
-
-export function createDaemonRunGateway(
-  machines: ReturnType<typeof startDaemonMachines>,
-  prisma: PrismaClient,
-  events?: Pick<ThreadEvents, "append">,
-  options?: {
-    artifacts?: ArtifactStore;
-    secrets?: SecretStore;
-    modelProxy?: DaemonModelProxy;
-    cloudSandboxes?: CloudSandboxManager;
-    boardEvents?: BoardEvents;
-    apiBaseUrl?: string;
-    requireDaemon?: boolean;
-  },
-) {
-  async function failRunDirectly(
-    input: {
-      runId: string;
-      attemptId: string;
-      leaseOwner: string;
-      leaseFence: number;
-      botId: string;
-      spaceId: string;
-      threadId: string;
-    },
-    errorMessage: string,
-  ) {
-    const runRow = await prisma.run.findUnique({
-      where: { id: input.runId },
-      select: { taskId: true },
-    });
-    if (runRow) {
-      await finalizeRun(
-        prisma,
-        failed(
-          {
-            id: input.runId,
-            spaceId: input.spaceId,
-            threadId: input.threadId,
-            botId: input.botId,
-            taskId: runRow.taskId,
-          },
-          input.attemptId,
-          input.leaseOwner,
-          input.leaseFence,
-          errorMessage,
-          "",
-        ),
-      );
-    }
-    return "handled" as const;
-  }
-
-  return {
-    async run(input: {
-      runId: string;
-      attemptId: string;
-      leaseOwner: string;
-      leaseFence: number;
-      botId: string;
-      spaceId: string;
-      threadId: string;
-      userId: string;
-      signal: AbortSignal;
-    }) {
-      const pin = await machines.pinned(input.botId);
-      if (!pin) {
-        if (options?.requireDaemon) {
-          return failRunDirectly(
-            input,
-            "当前 Bot 未绑定运行时。请在右侧 Bot 面板或「设置 → 电脑」中选择本机或云沙箱运行时。",
-          );
-        }
-        return "unassigned" as const;
-      }
-
-      const machine =
-        typeof machines.store.getMachine === "function"
-          ? await machines.store.getMachine(pin.machineId)
-          : {
-              id: pin.machineId,
-              name: pin.machineId,
-              kind: "local" as const,
-              sandboxProvider: null,
-            };
-      if (!machine) {
-        return failRunDirectly(
-          input,
-          "当前 Bot 绑定的运行节点已被移除，请在右侧 Bot 面板重新绑定运行时。",
-        );
-      }
-
-      if (machine.kind === "cloud" && options?.cloudSandboxes) {
-        if (!machines.isOnline(machine.id)) {
-          const woke = await options.cloudSandboxes.wakeCloudSandbox(machine.id, 30_000);
-          if (!woke) {
-            return failRunDirectly(
-              input,
-              `云沙箱「${machine.name}」启动或唤醒失败，请在「设置 → 电脑」检查状态。`,
-            );
-          }
-        }
-        await machines.store.touchMachineActivity(machine.id).catch(() => undefined);
-      }
-
-      const agent = isSupportedDaemonAgent(pin.agent)
-        ? pin.agent
-        : machine.kind === "cloud"
-          ? "opencode"
-          : "claude";
-
-      const effectiveUseRakazoModel =
-        pin.useRakazoModel !== null && pin.useRakazoModel !== undefined
-          ? pin.useRakazoModel
-          : machine.kind === "cloud";
-
-      let modelInjection:
-        | {
-            model: string;
-            env: Record<string, string>;
-            openCodeConfig?: Record<string, unknown>;
-            revoke: () => void;
-          }
-        | undefined;
-
-      if (effectiveUseRakazoModel && options?.modelProxy && options.secrets) {
-        const localApiBase = options.apiBaseUrl || "http://127.0.0.1:3100";
-        const proxyOrigin =
-          machine.kind === "cloud" && machine.sandboxProvider === "docker"
-            ? dockerReachableApiUrl(localApiBase)
-            : localApiBase;
-        const resolved = await options.modelProxy.resolveTurnModel(
-          { prisma, secrets: options.secrets, proxyOrigin },
-          {
-            botId: input.botId,
-            spaceId: input.spaceId,
-            userId: input.userId,
-            runId: input.runId,
-            agent,
-          },
-        );
-        if (!resolved.ok) {
-          return failRunDirectly(input, resolved.error);
-        }
-        modelInjection = resolved;
-      }
-
-      try {
-        const turnContext = await loadDaemonTurnContext(
-          { prisma, artifacts: options?.artifacts, secrets: options?.secrets },
-          {
-            runId: input.runId,
-            botId: input.botId,
-            spaceId: input.spaceId,
-            userId: input.userId,
-            signal: input.signal,
-          },
-        );
-        const runTicket = await prisma.run.findUnique({
-          where: { id: input.runId },
-          select: { ticketId: true, ticket: { select: { permissionMode: true } } },
-        });
-        if (runTicket?.ticketId) {
-          await markTicketDoingOnRunStart(
-            { prisma, boardEvents: options?.boardEvents },
-            { spaceId: input.spaceId, ticketId: runTicket.ticketId },
-          );
-        }
-        const effectivePermission =
-          runTicket?.ticket?.permissionMode || pin.permission || "default";
-        const turnId = randomUUID();
-        if (modelInjection) {
-          modelProxyTurns.add(turnId);
-        }
-        try {
-          const submitted = await machines.store.submitTurn({
-          runId: input.runId,
-          attemptId: input.attemptId,
-          leaseOwner: input.leaseOwner,
-          leaseFence: input.leaseFence,
-          botId: input.botId,
-          spaceId: input.spaceId,
-          threadId: input.threadId,
-          userId: input.userId,
-          machineId: pin.machineId,
-          turnId,
-          payload: {
-            type: "turn",
-            botId: input.botId,
-            threadId: input.threadId,
-            turnId,
-            text: turnContext.text,
-            cwd: pin.cwd,
-            agent,
-            permission: effectivePermission,
-            ...(turnContext.ticketRef ? { ticketRef: turnContext.ticketRef } : {}),
-            ...(modelInjection?.model ? { model: modelInjection.model } : {}),
-            ...(modelInjection && Object.keys(modelInjection.env).length
-              ? { env: modelInjection.env }
-              : {}),
-            ...(modelInjection?.openCodeConfig
-              ? { openCodeConfig: modelInjection.openCodeConfig as Prisma.InputJsonObject }
-              : {}),
-            ...(turnContext.system ? { system: turnContext.system } : {}),
-            ...(turnContext.images.length
-              ? {
-                  images: turnContext.images.map(({ mime, data }) => ({ mime, data })),
-                }
-              : {}),
-            ...(Object.keys(turnContext.mcp).length ? { mcp: turnContext.mcp } : {}),
-            ...(turnContext.skills.length
-              ? {
-                  skills: turnContext.skills.map(({ name, description, content, files }) => ({
-                    name,
-                    description,
-                    content,
-                    ...(files ? { files } : {}),
-                  })),
-                }
-              : {}),
-          },
-        });
-        if (!submitted) throw new Error("Daemon turn was not submitted");
-        if (events) {
-          await events.append({
-            spaceId: input.spaceId,
-            threadId: input.threadId,
-            botId: input.botId,
-            type: "run.started",
-            runId: input.runId,
-            payload: {},
-          });
-        }
-        await waitWhile(
-          async () =>
-            (
-              await prisma.run.findUnique({
-                where: { id: input.runId },
-                select: { status: true },
-              })
-            )?.status === "running",
-          input.signal,
-        );
-        if (!input.signal.aborted) {
-          await waitWhile(async () => {
-            const bot = await prisma.bot.findUnique({
-              where: { id: input.botId },
-              select: { daemonUncertainUntil: true },
-            });
-            return !!bot?.daemonUncertainUntil && bot.daemonUncertainUntil.getTime() > Date.now();
-          }, input.signal);
-        }
-        if (machine.kind === "cloud") {
-          await machines.store.touchMachineActivity(machine.id).catch(() => undefined);
-        }
-        return "handled" as const;
-        } finally {
-          modelProxyTurns.delete(turnId);
-        }
-      } finally {
-        modelInjection?.revoke();
-      }
-    },
-  };
-}
-
-async function completeDaemonTurn(
-  prisma: PrismaClient,
-  machineId: string,
-  turnId: string,
-  frame: {
-    ok: boolean;
-    error?: string;
-    text: string;
-    blocks?: MessageBlock[];
-    usage?: { input: number; output: number };
-    calledTicketUpdate?: boolean;
-    calledTicketComment?: boolean;
-    hasPendingAsk?: boolean;
-  },
-  boardEvents?: BoardEvents,
-  events?: Pick<ThreadEvents, "append" | "notify">,
-  jobs?: JobPublisher,
-  onTicketChange?: TicketChangeNotifier,
-) {
-  const run = await prisma.run.findFirst({
-    where: {
-      deviceId: machineId,
-      deviceTurnId: turnId,
-      status: "running",
-    },
-    select: {
-      id: true,
-      spaceId: true,
-      userId: true,
-      threadId: true,
-      botId: true,
-      taskId: true,
-      ticketId: true,
-      trigger: true,
-      sourceMessageId: true,
-      leaseOwner: true,
-      leaseFence: true,
-      bot: { select: { name: true } },
-      attempts: { where: { status: "running" }, select: { id: true, fence: true } },
-    },
-  });
-  const attempt = run?.attempts.find((item) => item.fence === run.leaseFence) ?? run?.attempts[0];
-  if (!run || !attempt || !run.leaseOwner) return;
-  const rawBlocks: MessageBlock[] =
-    frame.blocks ?? (frame.text ? [{ kind: "text", text: frame.text }] : []);
-  const stripped = frame.ok
-    ? stripNoResponseReply(frame.text, rawBlocks)
-    : { assembled: frame.text, blocks: rawBlocks };
-  let finalized = false;
-  try {
-    await finalizeRun(
-      prisma,
-      frame.ok
-        ? {
-            spaceId: run.spaceId,
-            threadId: run.threadId,
-            botId: run.botId,
-            runId: run.id,
-            taskId: run.taskId,
-            attemptId: attempt.id,
-            leaseOwner: run.leaseOwner,
-            leaseFence: run.leaseFence,
-            outcome: "completed",
-            blocks: stripped.blocks,
-          }
-        : failed(
-            run,
-            attempt.id,
-            run.leaseOwner,
-            run.leaseFence,
-            frame.error ?? "The agent failed.",
-            frame.text,
-            frame.blocks,
-          ),
-    );
-    finalized = true;
-  } catch (error) {
-    if (error instanceof RunHistoryWriteError) {
-      getLogger().debug("daemon turn finalize skipped (stale lease)", {
-        runId: run.id,
-        turnId,
-      });
-    } else {
-      throw error;
-    }
-  }
-  if (finalized && run.trigger === "bot_message" && events && jobs) {
-    const returnText = frame.ok
-      ? stripped.assembled.trim() || "(completed without a message)"
-      : `Failed: ${frame.error ?? "The agent failed."}`;
-    await returnBotMessageOutcome(
-      { prisma, events: events as ThreadEvents, jobs },
-      run,
-      { id: run.botId, name: run.bot?.name ?? "Bot" },
-      returnText,
-      frame.ok ? "result" : "status",
-      { forceUnread: true },
-    ).catch((err) => {
-      getLogger().warn("daemon bot_message outcome return failed", { runId: run.id, error: err });
-    });
-  }
-  const billedByModelProxy = modelProxyTurns.delete(turnId);
-  if (
-    !billedByModelProxy &&
-    frame.usage &&
-    (frame.usage.input > 0 || frame.usage.output > 0) &&
-    typeof prisma.$transaction === "function"
-  ) {
-    await recordUsage(
-      prisma,
-      {
-        type: "usage",
-        provider: "daemon",
-        model: "local-agent",
-        inputTokens: frame.usage.input,
-        outputTokens: frame.usage.output,
-        totalTokens: frame.usage.input + frame.usage.output,
-        callId: turnId,
-      },
-      {
-        fundingSource: "customer",
-        spaceId: run.spaceId,
-        userId: run.userId,
-        botId: run.botId,
-        runId: run.id,
-      },
-    ).catch((err) => {
-      getLogger().debug("daemon usage record skipped", { runId: run.id, turnId, error: err });
-    });
-  }
-  if (run.ticketId) {
-    if (finalized) {
-      await handleTicketRunCompleted(
-        { prisma, onTicketChange, events },
-        {
-          spaceId: run.spaceId,
-          ticketId: run.ticketId,
-          botId: run.botId,
-          userId: run.userId,
-          ok: frame.ok,
-          text: stripped.assembled,
-          error: frame.error,
-          calledTicketUpdate: Boolean(frame.calledTicketUpdate),
-          calledTicketComment: Boolean(frame.calledTicketComment),
-          hasPendingAsk: Boolean(frame.hasPendingAsk),
-        },
-      ).catch((err) => {
-        getLogger().warn("ticket run post-completion automation failed", {
-          runId: run.id,
-          ticketId: run.ticketId,
-          error: err,
-        });
-      });
-    }
-    if (boardEvents) {
-      await boardEvents.notify(run.spaceId, { ticketId: run.ticketId }).catch(() => undefined);
-    }
-  }
-}
-
-function failed(
-  run: { id: string; spaceId: string; threadId: string; botId: string; taskId: string },
-  attemptId: string,
-  leaseOwner: string,
-  fence: number,
-  error: string,
-  text = "",
-  blocks?: MessageBlock[],
-): FinalizeRunInput {
-  return {
-    spaceId: run.spaceId,
-    threadId: run.threadId,
-    botId: run.botId,
-    runId: run.id,
-    taskId: run.taskId,
-    attemptId,
-    leaseOwner,
-    leaseFence: fence,
-    outcome: "failed",
-    error,
-    ...(blocks?.length
-      ? { partialReply: blocks }
-      : text
-        ? { partialReply: [{ kind: "text" as const, text }] }
-        : {}),
-  };
-}
-
-async function openDaemonAsk(
-  prisma: PrismaClient,
-  events: Pick<ThreadEvents, "append" | "notify">,
-  frame: Record<string, unknown>,
-  boardEvents?: BoardEvents,
-  jobs?: JobPublisher,
-) {
-  const machineId = typeof frame.machineId === "string" ? frame.machineId : "";
-  const connectionId = typeof frame.connectionId === "string" ? frame.connectionId : "";
-  const threadId = typeof frame.threadId === "string" ? frame.threadId : "";
-  const turnId = typeof frame.turnId === "string" ? frame.turnId : "";
-  const requestId = typeof frame.requestId === "string" ? frame.requestId : "";
-  const runId = typeof frame.runId === "string" ? frame.runId : "";
-  const attemptId = typeof frame.attemptId === "string" ? frame.attemptId : "";
-  const spaceId = typeof frame.spaceId === "string" ? frame.spaceId : "";
-  const leaseFence = typeof frame.leaseFence === "number" ? frame.leaseFence : Number.NaN;
-  const kind =
-    frame.kind === "question" ? "question" : frame.kind === "permission" ? "permission" : null;
-  const summary = typeof frame.summary === "string" ? frame.summary : "";
-  if (
-    !machineId ||
-    !connectionId ||
-    !threadId ||
-    !turnId ||
-    !requestId ||
-    !runId ||
-    !attemptId ||
-    !spaceId ||
-    !kind ||
-    !summary ||
-    !Number.isInteger(leaseFence)
-  )
-    return;
-  const command = typeof frame.command === "string" ? frame.command : undefined;
-  const created = await createLiveDaemonAsk(prisma, {
-    spaceId,
-    threadId,
-    runId,
-    attemptId,
-    leaseFence,
-    machineId,
-    connectionId,
-    turnId,
-    requestId,
-    expiresAt: new Date(Date.now() + 10 * 60_000),
-    kind,
-    block:
-      kind === "permission"
-        ? {
-            kind: "ask",
-            text: summary,
-            ...(command ? { detail: command, detailFormat: "code" as const } : {}),
-            status: "pending",
-            actions: [
-              { id: "allow", label: "Allow once" },
-              { id: "deny", label: "Deny" },
-            ],
-          }
-        : {
-            kind: "ask",
-            text: summary,
-            status: "pending",
-            input: "text",
-            ...(Array.isArray(frame.choices) &&
-            frame.choices.length <= 20 &&
-            frame.choices.every(
-              (choice) => typeof choice === "string" && choice.length > 0 && choice.length <= 200,
-            )
-              ? {
-                  actions: frame.choices.map((choice, index) => ({
-                    id: `choice-${index}`,
-                    label: choice as string,
-                  })),
-                }
-              : {}),
-          },
-  });
-  if (created) {
-    await events.notify(threadId, created.seq).catch((error) => {
-      getLogger().error("daemon ask realtime notification", error);
-    });
-    const run = await prisma.run
-      .findUnique({
-        where: { id: runId },
-        select: {
-          id: true,
-          spaceId: true,
-          threadId: true,
-          botId: true,
-          userId: true,
-          trigger: true,
-          sourceMessageId: true,
-          ticketId: true,
-          bot: { select: { name: true } },
-        },
-      })
-      .catch(() => null);
-    if (run?.ticketId) {
-      if (boardEvents) {
-        await boardEvents.notify(spaceId, { ticketId: run.ticketId }).catch(() => undefined);
-      }
-      await notifyTicketChatBridge(
-        { prisma, events },
-        {
-          spaceId,
-          ticketId: run.ticketId,
-          eventKind: "waiting_input",
-          detail: summary,
-          botId: run.botId,
-        },
-      ).catch(() => undefined);
-    }
-    if (run && run.trigger === "bot_message" && jobs) {
-      await reportBotMessageWait(
-        { prisma, events: events as ThreadEvents, jobs },
-        run,
-        { id: run.botId, name: run.bot?.name ?? "Bot" },
-        summary,
-        attemptId,
-      ).catch(() => undefined);
-    }
-  }
-}
-
-async function waitWhile(predicate: () => Promise<boolean>, signal: AbortSignal) {
-  while (!signal.aborted && (await predicate())) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
 }
 
 function validCallback(value: string): boolean {

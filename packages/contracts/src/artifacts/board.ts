@@ -906,6 +906,12 @@ export const TicketSchema = z.object({
   projectId: z.string().trim().min(1).max(64).nullable().default(null),
   parentTicketId: Id.nullable().default(null),
   threadId: Id.nullable().default(null),
+  sourceThreadId: Id.nullable().default(null),
+  worktreeBranch: z.string().nullable().default(null),
+  worktreePath: z.string().nullable().default(null),
+  worktreeMachineId: z.string().nullable().default(null),
+  worktreeChangedFiles: z.number().int().nonnegative().nullable().default(null),
+  worktreeSummary: z.string().nullable().default(null),
   assigneeBotId: Id.nullable(),
   createdByBotId: Id.nullable(),
   createdByUserId: Id.nullable(),
@@ -960,6 +966,7 @@ export const CreateTicketInput = z.object({
   customProperties: TicketCustomPropertiesSchema.optional(),
   projectId: z.string().trim().min(1).max(64).nullable().optional(),
   parentTicketId: Id.nullable().optional(),
+  sourceThreadId: Id.nullable().optional(),
   assigneeBotId: Id.nullable().optional(),
 });
 export type CreateTicketInput = z.infer<typeof CreateTicketInput>;

@@ -145,6 +145,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
     },
     async issueCloud(input: {
       userId: string;
+      spaceId?: string | null;
       name: string;
       sandboxProvider: string;
       sandboxImage: string;
@@ -159,6 +160,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         data: {
           id,
           userId: input.userId,
+          spaceId: input.spaceId ?? null,
           name: input.name,
           kind: "cloud",
           sandboxProvider: input.sandboxProvider,
@@ -172,7 +174,21 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           tokenHash: hashToken(token),
         },
       });
-      return { id, userId: input.userId, name: input.name, token };
+      return { id, userId: input.userId, spaceId: input.spaceId ?? null, name: input.name, token };
+    },
+    async setSpaceSharing(userId: string, machineId: string, spaceId: string | null) {
+      if (spaceId) {
+        const member = await prisma.spaceMember.findFirst({
+          where: { userId, spaceId },
+          select: { id: true },
+        });
+        if (!member) return false;
+      }
+      const updated = await prisma.daemonMachine.updateMany({
+        where: { id: machineId, userId, revokedAt: null },
+        data: { spaceId },
+      });
+      return updated.count === 1;
     },
     async updateCloudMachine(
       machineId: string,
@@ -201,6 +217,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         select: {
           id: true,
           userId: true,
+          spaceId: true,
           name: true,
           kind: true,
           sandboxProvider: true,
@@ -216,6 +233,39 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           leaseExpiresAt: true,
         },
       });
+    },
+    async canAccessMachine(userId: string, machineId: string) {
+      const machine = await prisma.daemonMachine.findFirst({
+        where: { id: machineId, revokedAt: null },
+        select: {
+          id: true,
+          userId: true,
+          spaceId: true,
+          name: true,
+          kind: true,
+          sandboxProvider: true,
+          sandboxId: true,
+          sandboxImage: true,
+          workspaceVolume: true,
+          defaultCwd: true,
+          guiEnabled: true,
+          guiUrl: true,
+          status: true,
+          idleTimeoutSec: true,
+          lastActiveAt: true,
+          leaseExpiresAt: true,
+        },
+      });
+      if (!machine) return null;
+      if (machine.userId === userId) return machine;
+      if (machine.spaceId && typeof prisma.spaceMember?.findFirst === "function") {
+        const member = await prisma.spaceMember.findFirst({
+          where: { userId, spaceId: machine.spaceId },
+          select: { id: true },
+        });
+        if (member) return machine;
+      }
+      return null;
     },
     async listRunningCloudMachines() {
       return prisma.daemonMachine.findMany({
@@ -265,10 +315,25 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
       return rows[0] ?? null;
     },
     async list(userId: string) {
+      let memberSpaceIds: string[] = [];
+      if (typeof prisma.spaceMember?.findMany === "function") {
+        const memberships = await prisma.spaceMember.findMany({
+          where: { userId },
+          select: { spaceId: true },
+        });
+        memberSpaceIds = memberships.map((m) => m.spaceId);
+      }
       return prisma.daemonMachine.findMany({
-        where: { userId, revokedAt: null },
+        where: {
+          revokedAt: null,
+          ...(memberSpaceIds.length > 0
+            ? { OR: [{ userId }, { spaceId: { in: memberSpaceIds } }] }
+            : { userId }),
+        },
         select: {
           id: true,
+          userId: true,
+          spaceId: true,
           name: true,
           kind: true,
           sandboxProvider: true,
@@ -328,14 +393,18 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           ? permission
           : undefined;
       return prisma.$transaction(async (tx) => {
-        const machine = await tx.$queryRaw<
-          Array<{ id: string }>
-        >`SELECT id FROM daemon_machines WHERE id = ${machineId} AND "userId" = ${userId} AND "revokedAt" IS NULL FOR UPDATE`;
         const bot = await tx.bot.findFirst({
           where: { id: botId, space: { memberships: { some: { userId } } } },
-          select: { id: true },
+          select: { id: true, spaceId: true },
         });
-        if (!machine.length || !bot) return false;
+        if (!bot) return false;
+        const machine = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM daemon_machines
+          WHERE id = ${machineId}
+            AND ("userId" = ${userId} OR ("spaceId" IS NOT NULL AND "spaceId" = ${bot.spaceId}))
+            AND "revokedAt" IS NULL
+          FOR UPDATE`;
+        if (!machine.length) return false;
         await tx.daemonAssignment.upsert({
           where: { botId },
           create: {
@@ -377,7 +446,13 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
     },
     async assignments(userId: string) {
       return prisma.daemonAssignment.findMany({
-        where: { machine: { userId }, bot: { space: { memberships: { some: { userId } } } } },
+        where: {
+          bot: { space: { memberships: { some: { userId } } } },
+          machine: {
+            revokedAt: null,
+            OR: [{ userId }, { spaceId: { not: null } }],
+          },
+        },
         select: {
           botId: true,
           machineId: true,
@@ -597,7 +672,9 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         if (!members.length) return null;
         const machine = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT m.id FROM daemon_machines m
-          WHERE m.id = ${input.machineId} AND m."userId" = ${input.userId} AND m."revokedAt" IS NULL
+          WHERE m.id = ${input.machineId}
+            AND (m."userId" = ${input.userId} OR (m."spaceId" IS NOT NULL AND m."spaceId" = ${input.spaceId}))
+            AND m."revokedAt" IS NULL
             AND ${validSession} FOR UPDATE`;
         if (!machine.length) return null;
         const pin = await tx.daemonAssignment.findFirst({

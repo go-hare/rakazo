@@ -230,6 +230,7 @@ export async function createTicket(
     customProperties?: Record<string, string | number | boolean | null>;
     projectId?: string | null;
     parentTicketId?: string | null;
+    sourceThreadId?: string | null;
     ownerBotId?: string | null;
   },
 ) {
@@ -287,11 +288,24 @@ export async function createTicket(
             )._max.position ?? 0) + 1000
           : number * 1000;
     const explicitSourceThread =
-      data.customProperties &&
+      (typeof data.sourceThreadId === "string" && data.sourceThreadId.trim()
+        ? data.sourceThreadId.trim()
+        : null) ??
+      (data.customProperties &&
       typeof data.customProperties._sourceThreadId === "string" &&
       data.customProperties._sourceThreadId.trim()
         ? data.customProperties._sourceThreadId.trim()
-        : null;
+        : null);
+    // Keep customProperties clean of internal `_sourceThreadId` now that sourceThreadId is a first-class column.
+    let cleanedCustomProperties: Record<string, string | number | boolean | null> | undefined;
+    if (data.customProperties !== undefined) {
+      const rest: Record<string, string | number | boolean | null> = {};
+      for (const [k, v] of Object.entries(data.customProperties)) {
+        if (k === "_sourceThreadId") continue;
+        rest[k] = v;
+      }
+      if (Object.keys(rest).length > 0) cleanedCustomProperties = rest;
+    }
     return tx.ticket.create({
       data: {
         boardId: board.id,
@@ -305,8 +319,8 @@ export async function createTicket(
         position: maxPos,
         dueDate: dueDate ?? null,
         labels: labels ?? [],
-        ...(data.customProperties !== undefined
-          ? { customProperties: data.customProperties as object }
+        ...(cleanedCustomProperties !== undefined
+          ? { customProperties: cleanedCustomProperties as object }
           : {}),
         ...(explicitSourceThread ? { sourceThreadId: explicitSourceThread } : {}),
         projectId: data.projectId ?? null,
