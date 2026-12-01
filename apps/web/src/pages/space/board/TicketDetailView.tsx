@@ -397,15 +397,15 @@ export function TicketDetailView({
   return (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background text-foreground">
       {/* Top Breadcrumb Header (Multica style h-12) */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4">
-        <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b px-4 py-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[13px]">
           {mode === "page" && onExpandSidebar ? (
             <button
               type="button"
               title="展开工作侧栏"
               aria-label="展开工作侧栏"
               onClick={onExpandSidebar}
-              className="hidden size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex"
+              className="hidden size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex"
             >
               <PanelLeftOpen className="size-4" />
             </button>
@@ -413,25 +413,27 @@ export function TicketDetailView({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             {mode === "page" ? <ArrowLeft className="size-3.5" /> : <X className="size-3.5" />}
             {mode === "page" ? <span>看板</span> : null}
           </button>
           {parentTicket ? (
             <>
-              <span className="text-muted-foreground/50">/</span>
+              <span className="shrink-0 text-muted-foreground/50">/</span>
               <button
                 type="button"
                 onClick={() => onOpenTicket(parentTicket)}
-                className="truncate text-muted-foreground hover:text-foreground"
+                className="max-w-[100px] shrink-0 truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
               >
                 {parentTicket.ref}
               </button>
             </>
           ) : null}
-          <span className="text-muted-foreground/50">/</span>
-          <span className="font-medium text-foreground">{ticket.ref}</span>
+          <span className="shrink-0 text-muted-foreground/50">/</span>
+          <span className="shrink-0 whitespace-nowrap font-medium text-foreground">
+            {ticket.ref}
+          </span>
           <TicketWorktreeControls
             ticket={ticket}
             isActive={isActive}
@@ -440,7 +442,7 @@ export function TicketDetailView({
           />
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <AgentWorkingIndicator run={ticket.activeRun} bot={assigneeBot} />
 
           {assigneeBot ? (

@@ -137,16 +137,16 @@ export function TicketWorktreeControls({
 
   return (
     <>
-      <div className="ml-1 inline-flex items-center gap-1">
+      <div className="ml-1 inline-flex flex-wrap items-center gap-1">
         <button
           type="button"
           data-testid="ticket-worktree-branch"
           onClick={() => onCopyText(branch, "Git 分支名")}
           title={worktreePath ? `Worktree: ${worktreePath}（点击复制分支名）` : "点击复制 Issue 隔离分支名"}
-          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
         >
-          <GitBranch className="size-3" />
-          <span>{branch}</span>
+          <GitBranch className="size-3 shrink-0" />
+          <span className="max-w-[160px] truncate">{branch}</span>
         </button>
         <button
           type="button"
@@ -158,11 +158,11 @@ export function TicketWorktreeControls({
           }
           className={
             changedFiles > 0
-              ? "inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
-              : "inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              ? "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+              : "inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
           }
         >
-          <FileDiff className="size-3" />
+          <FileDiff className="size-3 shrink-0" />
           <span>{changedFiles > 0 ? `${changedFiles} 变更` : "Diff"}</span>
         </button>
         <button
@@ -171,9 +171,9 @@ export function TicketWorktreeControls({
           disabled={isActive || mergingWorktree || cleaningWorktree}
           onClick={() => void handleMergeWorktree()}
           title="自动提交 Worktree 改动并合并回主分支，完成后清理分支"
-          className="inline-flex items-center gap-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+          className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
         >
-          <GitMerge className="size-3" />
+          <GitMerge className="size-3 shrink-0" />
           <span>{mergingWorktree ? "合并中..." : "合并"}</span>
         </button>
         <button
@@ -188,9 +188,9 @@ export function TicketWorktreeControls({
             }
           }}
           title="清理此工单的隔离 Git Worktree 目录与本地分支"
-          className="inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
         >
-          <Trash2 className="size-3" />
+          <Trash2 className="size-3 shrink-0" />
           <span>{cleaningWorktree ? "清理中..." : "清理"}</span>
         </button>
       </div>
