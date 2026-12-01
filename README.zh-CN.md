@@ -112,9 +112,28 @@ docker build -f Dockerfile.sandbox-gui -t rakazo-sandbox-gui:latest .
 | 驱动 | 所需环境变量 | 说明 |
 | --- | --- | --- |
 | `docker` | 本机 Docker Engine / OrbStack | 默认驱动；开启 `--cap-drop=ALL`、`no-new-privileges`、CPU/内存/PID 限额及 `/workspace` 持久卷 |
-| `kubernetes` | `KUBECONFIG` 或集群内 SA、`K8S_SANDBOX_NAMESPACE` | 自动创建隔离 Pod、PVC 与出口 `NetworkPolicy` |
+| `kubernetes` | `KUBECONFIG` 或集群内 SA、`RAKAZO_K8S_NAMESPACE` | 自动创建隔离 Pod、PVC 与出口 `NetworkPolicy` |
 | `e2b` | `E2B_API_KEY` | E2B Serverless 微虚拟机沙箱 |
 | `daytona` | `DAYTONA_API_KEY` | Daytona 托管云端工作空间 |
+
+---
+
+## 云端控制面一键部署（Linux VPS 生产环境）
+
+在任意装有 Docker Compose 的 Linux 服务器上，一行命令即可拉起完整云端控制面（**PostgreSQL + 自动迁移 + API + Worker + Web + Caddy 自动 HTTPS**）：
+
+```bash
+git clone https://github.com/go-hare/rakazo.git
+cd rakazo
+bash infra/compose/deploy-cloud.sh rakazo.yourdomain.com
+```
+
+脚本会自动基于 [`infra/compose/.env.cloud.example`](./infra/compose/.env.cloud.example) 生成 `.env.cloud` 与全部随机密钥、从源码构建生产镜像、执行数据库迁移，并启动 `postgres`、`api`、`worker`、`web` 和 `caddy`（自动签发 Let's Encrypt 证书并转发 WebSocket）。
+
+部署完成后：
+- 如需启用 Serverless / 集群云沙箱，在 `.env.cloud` 中填入 `E2B_API_KEY`、`DAYTONA_API_KEY` 或 Kubernetes 配置后重新运行 `deploy-cloud.sh` 即可。
+- 任意本机电脑执行 `rakazo-daemon login https://rakazo.yourdomain.com && rakazo-daemon start` 即可接入云端控制面。
+- 桌面端选 **Existing instance** 并填入 `https://rakazo.yourdomain.com`。
 
 ---
 

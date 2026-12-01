@@ -118,6 +118,25 @@ Then in **Settings → Computers**, select the **Docker** provider, optionally e
 
 ---
 
+## Cloud Control Plane Deployment (Production Linux VPS)
+
+Deploy the full production control plane (**PostgreSQL + Prisma Migrate + API + Worker + Web + Caddy automatic HTTPS**) on any Linux server with Docker Compose:
+
+```bash
+git clone https://github.com/go-hare/rakazo.git
+cd rakazo
+bash infra/compose/deploy-cloud.sh rakazo.yourdomain.com
+```
+
+`deploy-cloud.sh` creates `.env.cloud` from [`infra/compose/.env.cloud.example`](./infra/compose/.env.cloud.example), generates independent random secrets, builds the local production image, runs database migrations, and brings up `postgres`, `api`, `worker`, `web`, and `caddy` (automatic Let's Encrypt TLS + WebSocket proxy).
+
+After deployment:
+- Configure optional cloud sandbox keys (`E2B_API_KEY`, `DAYTONA_API_KEY`, or Kubernetes credentials) in `.env.cloud` and re-run `deploy-cloud.sh`.
+- Pair any local laptop/workstation with `rakazo-daemon login https://rakazo.yourdomain.com && rakazo-daemon start`.
+- Connect the desktop app via **Existing instance** → `https://rakazo.yourdomain.com`.
+
+---
+
 ## Repository Layout
 
 ```text
