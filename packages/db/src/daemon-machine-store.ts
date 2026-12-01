@@ -75,17 +75,31 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
     return { id, status };
   }
 
-  async function extendBotBarrier(tx: Prisma.TransactionClient, botId: string) {
-    await tx.$executeRaw`UPDATE bots SET "daemonUncertainUntil" = clock_timestamp() + ${DAEMON_BARRIER_MS} * interval '1 millisecond' WHERE id = ${botId}`;
-  }
-
   async function extendMachineBarriers(tx: Prisma.TransactionClient, machineId: string) {
     await tx.$executeRaw`
       UPDATE bots SET "daemonUncertainUntil" = clock_timestamp() + ${DAEMON_BARRIER_MS} * interval '1 millisecond'
       WHERE id IN (
         SELECT r."botId" FROM runs r
         JOIN daemon_commands c ON c."machineId" = r."deviceId" AND c."turnId" = r."deviceTurnId"
+        WHERE r."deviceId" = ${machineId} AND c.type = 'turn' AND c.status IN ('sending', 'acknowledged', 'uncertain')
+      )`;
+  }
+
+  async function clearMachineBarriersIfReattached(
+    tx: Prisma.TransactionClient,
+    machineId: string,
+  ) {
+    await tx.$executeRaw`
+      UPDATE bots SET "daemonUncertainUntil" = NULL
+      WHERE id IN (
+        SELECT r."botId" FROM runs r
+        JOIN daemon_commands c ON c."machineId" = r."deviceId" AND c."turnId" = r."deviceTurnId"
         WHERE r."deviceId" = ${machineId} AND c.type = 'turn' AND c.status IN ('sending', 'acknowledged')
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM daemon_commands c2
+        JOIN runs r2 ON r2."deviceId" = c2."machineId" AND r2."deviceTurnId" = c2."turnId"
+        WHERE r2."botId" = bots.id AND c2.type = 'turn' AND c2.status = 'uncertain'
       )`;
   }
 
@@ -100,7 +114,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         AND NOT EXISTS (
           SELECT 1 FROM daemon_commands c
           JOIN runs r2 ON r2."deviceId" = c."machineId" AND r2."deviceTurnId" = c."turnId"
-          WHERE r2."botId" = bots.id AND c.type = 'turn' AND c.status IN ('sending', 'acknowledged')
+          WHERE r2."botId" = bots.id AND c.type = 'turn' AND c.status = 'uncertain'
         )`;
   }
 
@@ -483,7 +497,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
               select: { turnId: true },
             })
           : [];
-        if (previous)
+        if (previous && turns.length > 0) {
           await tx.daemonCommand.updateMany({
             where: {
               machineId,
@@ -492,6 +506,17 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
             },
             data: { status: "uncertain" },
           });
+          await extendMachineBarriers(tx, machineId);
+        } else if (previous) {
+          await tx.daemonCommand.updateMany({
+            where: {
+              machineId,
+              connectionId: previous,
+              status: { in: ["sending", "acknowledged"] },
+            },
+            data: { status: "uncertain" },
+          });
+        }
         await tx.$executeRaw`UPDATE daemon_machines SET "connectionId" = ${connectionId}, "leaseExpiresAt" = clock_timestamp() + ${leaseMs} * interval '1 millisecond' WHERE id = ${machineId}`;
         return turns.map((turn) => turn.turnId);
       });
@@ -503,9 +528,7 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
         const rows = await tx.$queryRaw<
           Array<{ id: string }>
         >`UPDATE daemon_machines m SET "leaseExpiresAt" = clock_timestamp() + ${leaseMs} * interval '1 millisecond' WHERE m.id = ${machineId} AND m."revokedAt" IS NULL AND m."connectionId" = ${connectionId} AND m."leaseExpiresAt" > clock_timestamp() AND ${validSession} RETURNING m.id`;
-        if (rows.length !== 1) return false;
-        await extendMachineBarriers(tx, machineId);
-        return true;
+        return rows.length === 1;
       });
     },
     async holdConnectionForGrace(machineId: string, connectionId: string, graceMs: number) {
@@ -587,8 +610,10 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           });
         }
         await tx.$executeRaw`UPDATE daemon_machines SET "connectionId" = ${newConnectionId}, "leaseExpiresAt" = clock_timestamp() + ${leaseMs} * interval '1 millisecond' WHERE id = ${machineId}`;
-        if (keptTurnIds.length) {
+        if (droppedTurnIds.length > 0) {
           await extendMachineBarriers(tx, machineId);
+        } else if (keptTurnIds.length > 0) {
+          await clearMachineBarriersIfReattached(tx, machineId);
         }
         return droppedTurnIds;
       });
@@ -612,6 +637,9 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
           where: { machineId, connectionId, status: { in: ["sending", "acknowledged"] } },
           data: { status: "uncertain" },
         });
+        if (turns.length > 0) {
+          await extendMachineBarriers(tx, machineId);
+        }
         return turns.map((turn) => turn.turnId);
       });
     },
@@ -788,7 +816,6 @@ export function createDaemonMachineStore(prisma: PrismaClient) {
             });
             return [];
           }
-          await extendBotBarrier(tx, runs[0].botId);
         }
         if (command.type === "answer") {
           const opened = await encryption.openRows("DaemonCommand", claimed);
