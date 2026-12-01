@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-command Rakazo Cloud Control Plane deployer (Postgres + Migrate + API + Worker + Web + Caddy HTTPS)
 # Usage:
 #   bash infra/compose/deploy-cloud.sh rakazo.example.com
 #   # or edit .env.cloud first and run:
@@ -89,8 +88,8 @@ chmod 600 "${ENV_FILE}"
 echo "Building Rakazo Cloud Control Plane image (rakazo/app:local)..."
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" build api web
 
-echo "Starting PostgreSQL, running migrations, and launching API + Worker + Web + Caddy..."
-docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d postgres migrate api worker web caddy
+echo "Starting PostgreSQL, running migrations, and launching API + Web + Caddy..."
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d postgres migrate api web caddy
 
 echo
 echo "================================================================"

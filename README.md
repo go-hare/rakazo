@@ -120,7 +120,7 @@ Then in **Settings → Computers**, select the **Docker** provider, optionally e
 
 ## Cloud Control Plane Deployment (Production Linux VPS)
 
-Deploy the full production control plane (**PostgreSQL + Prisma Migrate + API + Worker + Web + Caddy automatic HTTPS**) on any Linux server with Docker Compose:
+Deploy the full production control plane (**PostgreSQL + Prisma Migrate + API + Web + Caddy automatic HTTPS**) on any Linux server with Docker Compose:
 
 ```bash
 git clone https://github.com/go-hare/rakazo.git
@@ -128,7 +128,7 @@ cd rakazo
 bash infra/compose/deploy-cloud.sh rakazo.yourdomain.com
 ```
 
-`deploy-cloud.sh` creates `.env.cloud` from [`infra/compose/.env.cloud.example`](./infra/compose/.env.cloud.example), generates independent random secrets, builds the local production image, runs database migrations, and brings up `postgres`, `api`, `worker`, `web`, and `caddy` (automatic Let's Encrypt TLS + WebSocket proxy).
+`deploy-cloud.sh` creates `.env.cloud` from [`infra/compose/.env.cloud.example`](./infra/compose/.env.cloud.example), generates independent random secrets, builds the local production image, runs database migrations, and brings up `postgres`, `api`, `web`, and `caddy` (automatic Let's Encrypt TLS + WebSocket proxy). Graphile background jobs run in the API process.
 
 After deployment:
 - Configure optional cloud sandbox keys (`E2B_API_KEY`, `DAYTONA_API_KEY`, or Kubernetes credentials) in `.env.cloud` and re-run `deploy-cloud.sh`.
@@ -143,7 +143,6 @@ After deployment:
 apps/
   api/        Hono + oRPC control plane, daemon WS hub, run gateway, model proxy, cloud sandbox drivers
   web/        React 19 + Vite + Tailwind CSS app (Chat, Groups, Kanban Board, Settings)
-  worker/     Background job worker (Graphile Worker)
   desktop/    Electron desktop client
   mobile/     Expo iOS / Android client
   www/        Public website

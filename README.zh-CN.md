@@ -120,7 +120,7 @@ docker build -f Dockerfile.sandbox-gui -t rakazo-sandbox-gui:latest .
 
 ## 云端控制面一键部署（Linux VPS 生产环境）
 
-在任意装有 Docker Compose 的 Linux 服务器上，一行命令即可拉起完整云端控制面（**PostgreSQL + 自动迁移 + API + Worker + Web + Caddy 自动 HTTPS**）：
+在任意装有 Docker Compose 的 Linux 服务器上，一行命令即可拉起完整云端控制面（**PostgreSQL + 自动迁移 + API + Web + Caddy 自动 HTTPS**）：
 
 ```bash
 git clone https://github.com/go-hare/rakazo.git
@@ -128,7 +128,7 @@ cd rakazo
 bash infra/compose/deploy-cloud.sh rakazo.yourdomain.com
 ```
 
-脚本会自动基于 [`infra/compose/.env.cloud.example`](./infra/compose/.env.cloud.example) 生成 `.env.cloud` 与全部随机密钥、从源码构建生产镜像、执行数据库迁移，并启动 `postgres`、`api`、`worker`、`web` 和 `caddy`（自动签发 Let's Encrypt 证书并转发 WebSocket）。
+脚本会自动基于 [`infra/compose/.env.cloud.example`](./infra/compose/.env.cloud.example) 生成 `.env.cloud` 与全部随机密钥、从源码构建生产镜像、执行数据库迁移，并启动 `postgres`、`api`、`web` 和 `caddy`（自动签发 Let's Encrypt 证书并转发 WebSocket）。Graphile 后台任务在 API 进程中运行。
 
 部署完成后：
 - 如需启用 Serverless / 集群云沙箱，在 `.env.cloud` 中填入 `E2B_API_KEY`、`DAYTONA_API_KEY` 或 Kubernetes 配置后重新运行 `deploy-cloud.sh` 即可。
@@ -143,7 +143,6 @@ bash infra/compose/deploy-cloud.sh rakazo.yourdomain.com
 apps/
   api/        Hono + oRPC 控制面、Daemon WS 网关、模型代理、云沙箱驱动、GUI 鉴权代理
   web/        React 19 + Vite + Tailwind CSS 前端（对话、群聊、研发看板、电脑设置）
-  worker/     后台任务工作进程（Graphile Worker）
   desktop/    Electron 桌面端
   mobile/     Expo iOS / Android 客户端
   www/        官网
