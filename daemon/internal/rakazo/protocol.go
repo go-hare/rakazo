@@ -35,6 +35,7 @@ type CloudFrame struct {
 	RequestID       string                     `json:"requestId,omitempty"`
 	Text            string                     `json:"text,omitempty"`
 	Cwd             string                     `json:"cwd,omitempty"`
+	RepoURL         string                     `json:"repoUrl,omitempty"`
 	Agent           string                     `json:"agent,omitempty"`
 	Permission      string                     `json:"permission,omitempty"`
 	Model           string                     `json:"model,omitempty"`

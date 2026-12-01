@@ -247,7 +247,7 @@ export function CreateBotDialog({
                     placeholder={
                       selectedRuntime?.kind === "cloud"
                         ? "/workspace"
-                        : "本机工作目录（如 /Users/you/project）"
+                        : "默认工作目录（未指定项目时生效，如 /Users/you/project）"
                     }
                     className="h-8 text-[12px]"
                     disabled={submitting}

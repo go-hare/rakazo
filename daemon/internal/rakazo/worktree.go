@@ -15,6 +15,7 @@ import (
 var (
 	ticketRefSlugRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,15}-[1-9][0-9]{0,9}$`)
 	issueBranchNameRe  = regexp.MustCompile(`^issue/[a-z][a-z0-9]{0,15}-[1-9][0-9]{0,9}$`)
+	scpGitURLRe        = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$`)
 	worktreeLockGuard  sync.Mutex
 	worktreeRepoLocks  = map[string]*sync.Mutex{}
 )
@@ -439,4 +440,99 @@ func MergeIssueWorktree(
 	}
 
 	return targetBranch, commitSHA, cleanedUp, nil
+}
+
+// ValidateProjectRepoURL checks that repoURL uses an allowed remote Git URL scheme
+// (https, http, ssh, git, or SCP-style user@host:path) and contains no whitespace or
+// leading dash that could be misinterpreted as a git option.
+func ValidateProjectRepoURL(repoURL string) error {
+	trimmed := strings.TrimSpace(repoURL)
+	if trimmed == "" {
+		return fmt.Errorf("repository URL is empty")
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return fmt.Errorf("invalid repository URL: leading dash not allowed")
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return fmt.Errorf("invalid repository URL: whitespace not allowed")
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "ssh://") ||
+		strings.HasPrefix(lower, "git://") {
+		return nil
+	}
+	if scpGitURLRe.MatchString(trimmed) {
+		return nil
+	}
+	return fmt.Errorf("unsupported repository URL scheme (expected https://, http://, ssh://, git://, or user@host:path)")
+}
+
+// EnsureProjectRepo ensures cwd exists as a checked-out project repository when repoURL is provided.
+// If cwd already exists and is non-empty, it returns nil without modifying existing files.
+// Concurrent turns targeting the same cwd serialize cleanly on a per-path mutex.
+func EnsureProjectRepo(ctx context.Context, cwd string, repoURL string) error {
+	return ensureProjectRepo(ctx, cwd, repoURL, false)
+}
+
+func ensureProjectRepo(ctx context.Context, cwd string, repoURL string, allowLocalFile bool) error {
+	trimmedURL := strings.TrimSpace(repoURL)
+	if trimmedURL == "" {
+		return nil
+	}
+	trimmedCwd := strings.TrimSpace(cwd)
+	if trimmedCwd == "" || !filepath.IsAbs(trimmedCwd) {
+		return fmt.Errorf("project working directory must be an absolute path: %q", cwd)
+	}
+	cleanCwd := filepath.Clean(trimmedCwd)
+	if cleanCwd == string(os.PathSeparator) {
+		return fmt.Errorf("refusing to clone into filesystem root")
+	}
+	if !allowLocalFile || !strings.HasPrefix(strings.ToLower(trimmedURL), "file://") {
+		if err := ValidateProjectRepoURL(trimmedURL); err != nil {
+			return err
+		}
+	}
+
+	mu := lockForGitRepo("clone:" + cleanCwd)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if info, err := os.Stat(cleanCwd); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("project path exists and is not a directory: %s", cleanCwd)
+		}
+		entries, readErr := os.ReadDir(cleanCwd)
+		if readErr != nil {
+			return fmt.Errorf("read project directory %s: %w", cleanCwd, readErr)
+		}
+		if len(entries) > 0 {
+			// Directory already populated; keep existing checkout untouched.
+			return nil
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat project directory %s: %w", cleanCwd, err)
+	}
+
+	if _, err := exec.LookPath("git"); err != nil {
+		return fmt.Errorf("git not found in PATH")
+	}
+	parentDir := filepath.Dir(cleanCwd)
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return fmt.Errorf("mkdir project parent %s: %w", parentDir, err)
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "clone", "--", trimmedURL, cleanCwd)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("git clone %s into %s failed: %s", trimmedURL, cleanCwd, msg)
+	}
+	return nil
 }

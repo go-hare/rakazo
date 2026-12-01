@@ -353,7 +353,16 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 		}
 	}
 
-	// Verify shared working directory exists (never create worktrees or clone repos).
+	// Auto-clone project repository when repoUrl is supplied and cwd does not exist yet
+	// (especially useful for cloud sandboxes and project-scoped board tickets).
+	if strings.TrimSpace(frame.RepoURL) != "" {
+		if err := EnsureProjectRepo(turnCtx, frame.Cwd, frame.RepoURL); err != nil {
+			r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Failed to prepare project repository: %v", err))
+			return
+		}
+	}
+
+	// Verify working directory exists before spawning the agent runtime.
 	if info, err := os.Stat(frame.Cwd); err != nil || !info.IsDir() {
 		r.settleAndEmitDone(turn, emit, false, fmt.Sprintf("Working directory is unavailable: %s", frame.Cwd))
 		return

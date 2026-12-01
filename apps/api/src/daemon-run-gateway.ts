@@ -12,6 +12,7 @@ import {
   stripNoResponseReply,
 } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
+import { normalizeBoardWorkflow, resolveProjectExecutionTarget } from "@rakazo/contracts";
 import type { BoardEvents, FinalizeRunInput, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   createLiveDaemonAsk,
@@ -246,12 +247,37 @@ export function createDaemonRunGateway(
         );
         const runTicket = await prisma.run.findUnique({
           where: { id: input.runId },
-          select: { ticketId: true, ticket: { select: { permissionMode: true } } },
+          select: {
+            ticketId: true,
+            ticket: {
+              select: {
+                permissionMode: true,
+                projectId: true,
+                board: { select: { workflowConfig: true } },
+              },
+            },
+          },
         });
         if (runTicket?.ticketId) {
           await markTicketDoingOnRunStart(
             { prisma, boardEvents: options?.boardEvents },
             { spaceId: input.spaceId, ticketId: runTicket.ticketId },
+          );
+        }
+        const ticketProject = runTicket?.ticket?.projectId
+          ? (normalizeBoardWorkflow(runTicket.ticket.board?.workflowConfig).projects ?? []).find(
+              (p) => p.id === runTicket.ticket?.projectId,
+            )
+          : undefined;
+        const executionTarget = resolveProjectExecutionTarget({
+          project: ticketProject,
+          machineKind: machine.kind,
+          fallbackCwd: pin.cwd,
+        });
+        if (!executionTarget.cwd) {
+          return failRunDirectly(
+            input,
+            "未配置有效的工作目录（请在项目或 Bot 设置中指定工作目录）。",
           );
         }
         const effectivePermission =
@@ -278,7 +304,8 @@ export function createDaemonRunGateway(
               threadId: input.threadId,
               turnId,
               text: turnContext.text,
-              cwd: pin.cwd,
+              cwd: executionTarget.cwd,
+              ...(executionTarget.repoUrl ? { repoUrl: executionTarget.repoUrl } : {}),
               agent,
               permission: effectivePermission,
               ...(turnContext.ticketRef ? { ticketRef: turnContext.ticketRef } : {}),

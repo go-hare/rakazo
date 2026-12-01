@@ -235,6 +235,8 @@ export function BoardWorkSidebar({
     description: string;
     color: string;
     workflowId: string;
+    cwd: string;
+    repoUrl: string;
   } | null>(null);
 
   // Save view modal state
@@ -371,12 +373,16 @@ export function BoardWorkSidebar({
       toast.error("请输入项目名称");
       return;
     }
+    const cleanCwd = projectEditor.cwd.trim();
+    const cleanRepoUrl = projectEditor.repoUrl.trim();
     const item: BoardProjectConfig = {
       id: projectEditor.mode === "edit" && projectEditor.id ? projectEditor.id : makeId("prj"),
       name: cleanName,
       description: projectEditor.description.trim(),
       color: projectEditor.color,
       workflowId: projectEditor.workflowId === "__default__" ? null : projectEditor.workflowId,
+      ...(cleanCwd ? { cwd: cleanCwd } : {}),
+      ...(cleanRepoUrl ? { repoUrl: cleanRepoUrl } : {}),
     };
     const nextProjects =
       projectEditor.mode === "create"
@@ -937,6 +943,8 @@ export function BoardWorkSidebar({
                   description: "",
                   color: PROJECT_COLORS[projects.length % PROJECT_COLORS.length]!,
                   workflowId: "__default__",
+                  cwd: "",
+                  repoUrl: "",
                 })
               }
               className="inline-flex size-5 items-center justify-center rounded hover:bg-sidebar-accent hover:text-foreground"
@@ -977,6 +985,11 @@ export function BoardWorkSidebar({
                     <div className="group flex items-center">
                       <button
                         type="button"
+                        title={
+                          project.cwd || project.repoUrl
+                            ? `${project.name}\n${project.cwd ? `目录: ${project.cwd}` : ""}${project.cwd && project.repoUrl ? "\n" : ""}${project.repoUrl ? `仓库: ${project.repoUrl}` : ""}`
+                            : project.name
+                        }
                         onClick={() => handleRowClick({ kind: "project", id: project.id }, nodeKey, true)}
                         className={navBtnClass(isSelected({ kind: "project", id: project.id }))}
                       >
@@ -1002,6 +1015,8 @@ export function BoardWorkSidebar({
                                 description: project.description,
                                 color: project.color,
                                 workflowId: project.workflowId ?? "__default__",
+                                cwd: project.cwd ?? "",
+                                repoUrl: project.repoUrl ?? "",
                               });
                             }}
                             className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -1038,6 +1053,8 @@ export function BoardWorkSidebar({
                     description: "",
                     color: PROJECT_COLORS[projects.length % PROJECT_COLORS.length]!,
                     workflowId: "__default__",
+                    cwd: "",
+                    repoUrl: "",
                   })
                 }
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
@@ -1080,6 +1097,34 @@ export function BoardWorkSidebar({
                   }
                   placeholder="简要描述项目目标或范围"
                 />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium">工作目录（cwd，可选）</label>
+                <Input
+                  value={projectEditor.cwd}
+                  onChange={(e) =>
+                    setProjectEditor((p) => (p ? { ...p, cwd: e.target.value } : null))
+                  }
+                  placeholder="例如：/Users/you/repo 或 /workspace/app"
+                  className="font-mono text-[12px]"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  项目下工单将优先在此目录执行，并按工单号自动隔离 Git Worktree；留空时回退到 Bot 默认目录。
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-[12px] font-medium">Git 仓库地址（可选）</label>
+                <Input
+                  value={projectEditor.repoUrl}
+                  onChange={(e) =>
+                    setProjectEditor((p) => (p ? { ...p, repoUrl: e.target.value } : null))
+                  }
+                  placeholder="例如：https://github.com/org/repo.git"
+                  className="font-mono text-[12px]"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  云沙箱将自动克隆到 /workspace/项目名；本机目标目录为空时也会自动克隆。
+                </p>
               </div>
               <div className="space-y-1.5">
                 <label className="block text-[12px] font-medium">使用的工作流</label>

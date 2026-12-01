@@ -5,6 +5,7 @@ import {
   isTicketCompletedStatus,
   normalizeBoardWorkflow,
   parseTicketRef,
+  resolveProjectExecutionTarget,
   resolveTicketWorkflow,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
@@ -241,6 +242,124 @@ describe("ticket contracts", () => {
     expect(projectWf.steps.find((s) => s.statusKey === "qa_stage")?.handler).toEqual({
       type: "bot",
       botId: "bot-qa",
+    });
+  });
+
+  it("normalizes project cwd/repoUrl and resolves execution targets for local and cloud machines", () => {
+    const normalized = normalizeBoardWorkflow({
+      statuses: [
+        { key: "todo", name: "待办", description: "", category: "unstarted", color: "#6b7280", icon: "circle", isSystem: true },
+        { key: "done", name: "完成", description: "", category: "done", color: "#3b82f6", icon: "check", isSystem: true },
+        { key: "closed", name: "已取消", description: "", category: "closed", color: "#71717a", icon: "cross", isSystem: true },
+      ],
+      steps: [
+        { statusKey: "todo", handler: { type: "none" }, instructions: "" },
+        { statusKey: "done", handler: { type: "none" }, instructions: "" },
+        { statusKey: "closed", handler: { type: "none" }, instructions: "" },
+      ],
+      projects: [
+        {
+          id: "prj-web",
+          name: "Rakazo Web",
+          description: "",
+          color: "#3b82f6",
+          cwd: "  /Users/apple/repos/rakazo-web  ",
+          repoUrl: "  https://github.com/go-hare/rakazo.git  ",
+        },
+        {
+          id: "prj-cloud",
+          name: "Cloud Repo",
+          description: "",
+          color: "#10b981",
+          cwd: "/workspace/custom-app",
+          repoUrl: "https://github.com/org/custom-app.git",
+        },
+        {
+          id: "prj-empty",
+          name: "Empty Project",
+          description: "",
+          color: "#6b7280",
+          cwd: "   ",
+          repoUrl: "",
+        },
+      ],
+    });
+
+    const [webProj, cloudProj, emptyProj] = normalized.projects!;
+    expect(webProj?.cwd).toBe("/Users/apple/repos/rakazo-web");
+    expect(webProj?.repoUrl).toBe("https://github.com/go-hare/rakazo.git");
+    expect(emptyProj?.cwd).toBeUndefined();
+    expect(emptyProj?.repoUrl).toBeUndefined();
+
+    // Local machine uses project.cwd over Bot fallback cwd
+    expect(
+      resolveProjectExecutionTarget({
+        project: webProj,
+        machineKind: "local",
+        fallbackCwd: "/Users/apple/default-bot-dir",
+      }),
+    ).toEqual({
+      cwd: "/Users/apple/repos/rakazo-web",
+      repoUrl: "https://github.com/go-hare/rakazo.git",
+      source: "project_cwd",
+      projectId: "prj-web",
+      projectName: "Rakazo Web",
+    });
+
+    // Cloud machine ignores Mac local path and derives /workspace/<slug> from repoUrl
+    expect(
+      resolveProjectExecutionTarget({
+        project: webProj,
+        machineKind: "cloud",
+        fallbackCwd: "/workspace",
+      }),
+    ).toEqual({
+      cwd: "/workspace/rakazo-web",
+      repoUrl: "https://github.com/go-hare/rakazo.git",
+      source: "project_repo",
+      projectId: "prj-web",
+      projectName: "Rakazo Web",
+    });
+
+    // Cloud machine honors explicit /workspace/... project cwd
+    expect(
+      resolveProjectExecutionTarget({
+        project: cloudProj,
+        machineKind: "cloud",
+        fallbackCwd: "/workspace",
+      }),
+    ).toEqual({
+      cwd: "/workspace/custom-app",
+      repoUrl: "https://github.com/org/custom-app.git",
+      source: "project_cwd",
+      projectId: "prj-cloud",
+      projectName: "Cloud Repo",
+    });
+
+    // Empty project falls back to Bot cwd
+    expect(
+      resolveProjectExecutionTarget({
+        project: emptyProj,
+        machineKind: "local",
+        fallbackCwd: "/Users/apple/default-bot-dir",
+      }),
+    ).toEqual({
+      cwd: "/Users/apple/default-bot-dir",
+      source: "bot_fallback",
+      projectId: "prj-empty",
+      projectName: "Empty Project",
+    });
+
+    // Ticket without project falls back to Bot cwd
+    expect(
+      resolveProjectExecutionTarget({
+        project: null,
+        machineKind: "local",
+        fallbackCwd: "/Users/apple/default-bot-dir",
+      }),
+    ).toEqual({
+      cwd: "/Users/apple/default-bot-dir",
+      source: "bot_fallback",
     });
   });
 });

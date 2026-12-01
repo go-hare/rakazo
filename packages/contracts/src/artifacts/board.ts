@@ -149,8 +149,104 @@ export const BoardProjectConfigSchema = z.object({
     .regex(/^#[0-9a-fA-F]{6}$/)
     .default("#6b7280"),
   workflowId: z.string().trim().min(1).max(64).nullable().optional(),
+  cwd: z.string().trim().max(500).nullable().optional(),
+  repoUrl: z.string().trim().max(500).nullable().optional(),
 });
 export type BoardProjectConfig = z.infer<typeof BoardProjectConfigSchema>;
+
+export interface ResolvedProjectExecutionTarget {
+  cwd: string;
+  repoUrl?: string;
+  source: "project_cwd" | "project_repo" | "bot_fallback";
+  projectId?: string;
+  projectName?: string;
+}
+
+function sanitizeProjectWorkspaceSlug(project: Pick<BoardProjectConfig, "id" | "name">): string {
+  const fromName = project.name
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  const fromId = project.id
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return fromName || fromId || "project";
+}
+
+function isCloudWorkspacePath(value: string): boolean {
+  return value === "/workspace" || value.startsWith("/workspace/");
+}
+
+/**
+ * Resolves the effective working directory (and optional auto-clone Git repo URL)
+ * for a ticket run:
+ * - Local machine: prefers `project.cwd` (with optional `project.repoUrl` for auto-clone),
+ *   falling back to the Bot's default `fallbackCwd`.
+ * - Cloud sandbox: prefers `project.cwd` when it lives under `/workspace`, otherwise derives
+ *   `/workspace/<slug>` when `project.repoUrl` is configured, falling back to `fallbackCwd || "/workspace"`.
+ */
+export function resolveProjectExecutionTarget(input: {
+  project?: BoardProjectConfig | null;
+  machineKind?: string | null;
+  fallbackCwd: string;
+}): ResolvedProjectExecutionTarget {
+  const isCloud = input.machineKind === "cloud";
+  const fallback = input.fallbackCwd.trim() || (isCloud ? "/workspace" : "");
+  const project = input.project;
+  if (!project) {
+    return { cwd: fallback, source: "bot_fallback" };
+  }
+
+  const projectCwd = project.cwd?.trim() || "";
+  const projectRepoUrl = project.repoUrl?.trim() || "";
+
+  if (isCloud) {
+    if (projectCwd && isCloudWorkspacePath(projectCwd)) {
+      return {
+        cwd: projectCwd,
+        ...(projectRepoUrl ? { repoUrl: projectRepoUrl } : {}),
+        source: "project_cwd",
+        projectId: project.id,
+        projectName: project.name,
+      };
+    }
+    if (projectRepoUrl) {
+      return {
+        cwd: `/workspace/${sanitizeProjectWorkspaceSlug(project)}`,
+        repoUrl: projectRepoUrl,
+        source: "project_repo",
+        projectId: project.id,
+        projectName: project.name,
+      };
+    }
+    return {
+      cwd: fallback,
+      source: "bot_fallback",
+      projectId: project.id,
+      projectName: project.name,
+    };
+  }
+
+  if (projectCwd) {
+    return {
+      cwd: projectCwd,
+      ...(projectRepoUrl ? { repoUrl: projectRepoUrl } : {}),
+      source: "project_cwd",
+      projectId: project.id,
+      projectName: project.name,
+    };
+  }
+
+  return {
+    cwd: fallback,
+    source: "bot_fallback",
+    projectId: project.id,
+    projectName: project.name,
+  };
+}
 
 export const BoardSavedViewConfigSchema = z.object({
   id: z.string().trim().min(1).max(64),
@@ -478,7 +574,16 @@ export function normalizeBoardWorkflow(raw: unknown): BoardWorkflow {
     labelsCatalog: input.labelsCatalog ?? [],
     properties: input.properties ?? [],
     quickActions: input.quickActions ?? [],
-    projects: input.projects ?? [],
+    projects: (input.projects ?? []).map((p) => {
+      const cleanCwd = p.cwd?.trim() || undefined;
+      const cleanRepoUrl = p.repoUrl?.trim() || undefined;
+      const { cwd: _ignoredCwd, repoUrl: _ignoredRepoUrl, ...rest } = p;
+      return {
+        ...rest,
+        ...(cleanCwd ? { cwd: cleanCwd } : {}),
+        ...(cleanRepoUrl ? { repoUrl: cleanRepoUrl } : {}),
+      };
+    }),
     savedViews: input.savedViews ?? [],
   };
 }

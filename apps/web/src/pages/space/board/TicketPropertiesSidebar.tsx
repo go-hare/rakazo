@@ -1,6 +1,6 @@
 import type { Bot, Ticket, TicketRun } from "@rakazo/contracts";
 import { Input, OptionSelect, Switch } from "@rakazo/ui-web";
-import { CheckCircle2, Clock, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, FolderGit2, XCircle } from "lucide-react";
 import { formatRelativeTime } from "../../../lib/locale/relative-time";
 import {
   AssigneePicker,
@@ -64,6 +64,9 @@ export function TicketPropertiesSidebar({
   onRunTicket: () => void;
 }) {
   const { properties, projects } = useBoardWorkflow();
+  const selectedProject = ticket.projectId
+    ? projects.find((p) => p.id === ticket.projectId)
+    : undefined;
 
   return (
     <aside className="rk-scroll relative w-[320px] shrink-0 overflow-y-auto border-l bg-muted/10 p-4 text-[13px]">
@@ -139,6 +142,25 @@ export function TicketPropertiesSidebar({
                     onUpdateTicket({ id: ticket.id, projectId: v === "__none__" ? null : v })
                   }
                 />
+                {selectedProject?.cwd || selectedProject?.repoUrl ? (
+                  <>
+                    <span className="text-[12px] text-muted-foreground">执行仓库</span>
+                    <div
+                      className="flex min-w-0 items-center gap-1.5 rounded-md border border-border/60 bg-background px-2 py-1 text-[11px] text-muted-foreground"
+                      title={[
+                        selectedProject.cwd ? `工作目录: ${selectedProject.cwd}` : "",
+                        selectedProject.repoUrl ? `Git 仓库: ${selectedProject.repoUrl}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join("\n")}
+                    >
+                      <FolderGit2 className="size-3 shrink-0 text-muted-foreground/80" />
+                      <span className="min-w-0 truncate font-mono text-foreground/85">
+                        {selectedProject.cwd || selectedProject.repoUrl}
+                      </span>
+                    </div>
+                  </>
+                ) : null}
               </>
             ) : null}
           </div>

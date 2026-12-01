@@ -198,3 +198,104 @@ func TestResolveIssueWorktreeCreatesReusesAndIsolatesConcurrently(t *testing.T) 
 		t.Fatalf("expected merged worktree %q to be cleaned up", paths[1])
 	}
 }
+
+func TestEnsureProjectRepoValidationAndClone(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+
+	// URL validation accepts standard remote git schemes and rejects dangerous inputs.
+	for _, valid := range []string{
+		"https://github.com/go-hare/rakazo.git",
+		"http://git.internal/org/app.git",
+		"ssh://git@github.com/go-hare/rakazo.git",
+		"git://example.com/repo.git",
+		"git@github.com:go-hare/rakazo.git",
+	} {
+		if err := ValidateProjectRepoURL(valid); err != nil {
+			t.Fatalf("expected valid repo URL %q, got error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"",
+		"--upload-pack=evil",
+		"file:///etc/passwd",
+		"/local/path/repo",
+		"https://github.com/org/repo.git --config core.sshCommand=evil",
+	} {
+		if err := ValidateProjectRepoURL(invalid); err == nil {
+			t.Fatalf("expected invalid repo URL %q to be rejected", invalid)
+		}
+	}
+
+	// ParseCloudFrame preserves repoUrl on turn frames.
+	f, ok := ParseCloudFrame([]byte(`{"type":"turn","botId":"b1","threadId":"t1","turnId":"u1","cwd":"/workspace/app","repoUrl":"https://github.com/go-hare/rakazo.git","text":"hi"}`))
+	if !ok || f.RepoURL != "https://github.com/go-hare/rakazo.git" {
+		t.Fatalf("expected turn frame with repoUrl, got %+v ok=%v", f, ok)
+	}
+
+	// Create a local source git repo to test cloning + concurrent serialization + worktree creation.
+	tmp := t.TempDir()
+	srcRepo := filepath.Join(tmp, "origin-repo")
+	if err := os.MkdirAll(srcRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	mustGit(srcRepo, "init")
+	if err := os.WriteFile(filepath.Join(srcRepo, "README.md"), []byte("project-repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(srcRepo, "add", "README.md")
+	mustGit(srcRepo, "commit", "-m", "initial")
+
+	targetCwd := filepath.Join(tmp, "workspace", "my-project")
+	fileURL := "file://" + srcRepo
+
+	// Production EnsureProjectRepo rejects file:// URLs.
+	if err := EnsureProjectRepo(ctx, targetCwd, fileURL); err == nil {
+		t.Fatalf("expected EnsureProjectRepo to reject file:// URL in production mode")
+	}
+
+	// Concurrent clone attempts on the same targetCwd serialize cleanly and succeed.
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ensureProjectRepo(ctx, targetCwd, fileURL, true)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent ensureProjectRepo failed: %v", err)
+		}
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(targetCwd, "README.md"))
+	if err != nil || string(gotBytes) != "project-repo\n" {
+		t.Fatalf("expected cloned README.md, got %q err=%v", string(gotBytes), err)
+	}
+
+	// Ticket worktree branches cleanly off the newly cloned project repo.
+	wtPath, wtBranch, wtActive, err := ResolveIssueWorktree(ctx, targetCwd, "RAK-99")
+	if err != nil || !wtActive || wtBranch != "issue/rak-99" {
+		t.Fatalf("expected worktree off cloned project repo, got path=%q branch=%q active=%v err=%v", wtPath, wtBranch, wtActive, err)
+	}
+}

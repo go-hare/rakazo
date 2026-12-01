@@ -284,6 +284,9 @@ async function loadActiveTicketContext(
   const prefix = ticket.board.ticketPrefix;
   const ref = `${prefix}-${ticket.number}`;
   const baseWorkflow = normalizeBoardWorkflow(ticket.board.workflowConfig);
+  const project = ticket.projectId
+    ? (baseWorkflow.projects ?? []).find((p) => p.id === ticket.projectId)
+    : undefined;
   const workflow = resolveTicketWorkflow(baseWorkflow, ticket.projectId);
   const step = workflow.steps.find((s) => s.statusKey === ticket.status);
   const statusMeta = workflow.statuses.find((s) => s.key === ticket.status);
@@ -310,6 +313,12 @@ async function loadActiveTicketContext(
     `Ticket: ${ref} — ${escapePromptData(ticket.title)}`,
     `Status: ${ticket.status}${statusMeta?.name ? ` (${statusMeta.name})` : ""} | Priority: ${ticket.priority ?? "normal"}${ticket.labels?.length ? ` | Labels: ${ticket.labels.join(", ")}` : ""}${branch ? ` | Git Branch: ${branch}` : ""}`,
   ];
+  if (project) {
+    const projectParts = [escapePromptData(project.name)];
+    if (project.cwd?.trim()) projectParts.push(`cwd: ${escapePromptData(project.cwd.trim())}`);
+    if (project.repoUrl?.trim()) projectParts.push(`repo: ${escapePromptData(project.repoUrl.trim())}`);
+    lines.push(`Project: ${projectParts.join(" | ")}`);
+  }
   if (ticket.description?.trim()) {
     lines.push("", "Description:", escapePromptData(ticket.description.trim().slice(0, 4000)));
   }

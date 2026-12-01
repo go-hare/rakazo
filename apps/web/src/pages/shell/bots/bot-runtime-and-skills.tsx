@@ -386,7 +386,7 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
                 <div className="space-y-1">
                   <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                     <FolderOpen className="size-3" />
-                    <span>工作目录</span>
+                    <span>默认工作目录</span>
                   </div>
                   <Input
                     value={cwd}
@@ -399,6 +399,9 @@ export function BotRuntimeSection({ botId }: { botId: string }) {
                     className="h-8 text-[12px]"
                     disabled={saving}
                   />
+                  <p className="text-[10.5px] text-muted-foreground">
+                    私聊或未关联项目时生效；工单所属项目若配置了工作目录/仓库，优先按项目执行。
+                  </p>
                 </div>
 
                 <div className="space-y-1">
