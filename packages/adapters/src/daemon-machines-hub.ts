@@ -14,6 +14,8 @@ import { getLogger } from "@rakazo/logging";
 import type { RawData } from "ws";
 import WebSocket, { WebSocketServer } from "ws";
 
+export { WebSocket as DaemonWebSocket, WebSocketServer as DaemonWebSocketServer };
+
 const LEASE_MS = 30_000;
 const SCAN_MS = 1_000;
 const DISCONNECT_GRACE_MS = 60_000;

@@ -46,24 +46,27 @@ export function sanitizeGitRepoUrl(raw: string | undefined): string | undefined 
 export type MachinesHub = ReturnType<typeof createMachines>;
 
 async function waitForMachineOnline(
-  machines: MachinesHub,
+  isOnline: (machineId: string) => boolean,
   machineId: string,
   timeoutMs: number,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (machines.isOnline(machineId)) return true;
+    if (isOnline(machineId)) return true;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  return machines.isOnline(machineId);
+  return isOnline(machineId);
 }
 
 export function createCloudSandboxManager(deps: {
   machines: MachinesHub;
   apiBaseUrl: string;
+  isMachineOnline?: (machineId: string) => boolean;
   drivers?: Record<CloudSandboxProviderId, CloudSandboxDriver>;
   defaultProvider?: CloudSandboxProviderId;
 }) {
+  const checkMachineOnline = (machineId: string) =>
+    deps.isMachineOnline ? deps.isMachineOnline(machineId) : deps.machines.isOnline(machineId);
   const drivers = deps.drivers ?? createDefaultCloudSandboxDrivers();
   const envDefault = process.env.RAKAZO_CLOUD_SANDBOX_PROVIDER?.trim();
   const defaultProvider: CloudSandboxProviderId =
@@ -172,7 +175,7 @@ export function createCloudSandboxManager(deps: {
         lastActiveAt: new Date(),
       });
 
-      const online = await waitForMachineOnline(deps.machines, issued.id, 18_000);
+      const online = await waitForMachineOnline(checkMachineOnline, issued.id, 18_000);
       await deps.machines.store.updateCloudMachine(issued.id, {
         status: online ? "running" : "starting",
         lastActiveAt: new Date(),
@@ -217,7 +220,7 @@ export function createCloudSandboxManager(deps: {
   }
 
   async function wakeCloudSandbox(machineId: string, waitMs = 25_000): Promise<boolean> {
-    if (deps.machines.isOnline(machineId)) {
+    if (checkMachineOnline(machineId)) {
       await deps.machines.store.updateCloudMachine(machineId, {
         status: "running",
         lastActiveAt: new Date(),
@@ -266,7 +269,7 @@ export function createCloudSandboxManager(deps: {
         await deps.machines.store.updateCloudMachine(machineId, { status: "error" });
         return false;
       }
-      const online = await waitForMachineOnline(deps.machines, machineId, waitMs);
+      const online = await waitForMachineOnline(checkMachineOnline, machineId, waitMs);
       await deps.machines.store.updateCloudMachine(machineId, {
         ...(nextSandboxId ? { sandboxId: nextSandboxId } : {}),
         guiUrl: online ? guiUrl : null,
@@ -350,7 +353,7 @@ export function createCloudSandboxManager(deps: {
         lastActiveAt: new Date(),
       });
 
-      const online = await waitForMachineOnline(deps.machines, machineId, waitMs);
+      const online = await waitForMachineOnline(checkMachineOnline, machineId, waitMs);
       await deps.machines.store.updateCloudMachine(machineId, {
         status: online ? "running" : "error",
         guiUrl: online ? (created.guiUrl ?? null) : null,

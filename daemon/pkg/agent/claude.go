@@ -52,6 +52,19 @@ func claudeErrorResultGrace() time.Duration {
 	return 10 * time.Second
 }
 
+// claudeCommandLifecycleMinVersion is the oldest Claude Code verified to report
+// queued and started command_lifecycle events for a stream-json prompt that
+// carries a uuid, before that prompt's result. 2.1.205 reports none.
+const claudeCommandLifecycleMinVersion = "2.1.206"
+
+// claudeReportsCommandLifecycle reports whether the detected CLI tags each
+// prompt's progress with its uuid. Unknown versions must not be assumed to.
+func claudeReportsCommandLifecycle(version string) bool {
+	detected, err := parseSemver(version)
+	floor, _ := parseSemver(claudeCommandLifecycleMinVersion)
+	return err == nil && !detected.lessThan(floor)
+}
+
 // claudeBackend implements Backend by spawning the Claude Code CLI
 // with --output-format stream-json.
 type claudeBackend struct {
@@ -132,6 +145,9 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		usage:         make(map[string]TokenUsage),
 		seenUsage:     make(map[string]struct{}),
 	}
+	// The daemon detects the CLI version, so the turn knows before any event
+	// arrives whether its prompt will report starting.
+	turn.ownLifecycleReported = claudeReportsCommandLifecycle(b.cfg.CLIVersion)
 	if warmHit {
 		turn.sessionID = proc.sessionID
 	}
@@ -427,13 +443,16 @@ type claudeTurn struct {
 	closeRequested  bool
 
 	mu sync.Mutex
-	// Resuming a session whose last turn was cut off can make Claude Code
-	// re-run that turn as its own command before the queued prompt
-	// (GH #11506). A result that arrives after another command started but
-	// before this turn's own command started is not this turn's answer.
-	// Once the own command starts, every result counts, whatever other
-	// commands do meanwhile (folded in, cancelled).
+	// Resuming a session can make Claude Code finish other work before the
+	// queued prompt: a re-run of a cut-off turn, as its own command
+	// (GH #11506), or a notification for a background task the previous
+	// process left behind, which reports no command at all (GH #11810). A
+	// result that arrives before this turn's own command started is not this
+	// turn's answer when the CLI reports that command's lifecycle, or another
+	// command started first. Once the own command starts, every result
+	// counts, whatever other commands do meanwhile (folded in, cancelled).
 	otherCommandStarted      bool
+	ownLifecycleReported     bool
 	ownCommandStarted        bool
 	lastAssistantText        string
 	finalResultText          string
@@ -498,6 +517,9 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 		t.mu.Unlock()
 		trySend(t.msgCh, Message{Type: MessageStatus, Status: "running", SessionID: sid})
 	case "command_lifecycle":
+		if msg.CommandUUID == t.commandUUID {
+			t.ownLifecycleReported = true
+		}
 		if msg.State == "started" && !t.ownCommandStarted {
 			if msg.CommandUUID == t.commandUUID {
 				t.ownCommandStarted = true
@@ -512,7 +534,7 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 		t.mu.Unlock()
 	case "result":
 		t.coalescer.flushAll()
-		if t.otherCommandStarted && !t.ownCommandStarted {
+		if !t.ownCommandStarted && (t.otherCommandStarted || t.ownLifecycleReported) {
 			t.mu.Unlock()
 			t.backend.cfg.Logger.Info("claude: ignoring result of a command this turn did not send",
 				"turn_command_uuid", t.commandUUID,
@@ -1118,7 +1140,7 @@ func claudeTerminalReasonFailure(terminalReason, resultText string) string {
 // depending on Claude Code's refusal copy, which changes between releases
 // (2.1.263 writes "can't help with this", 2.1.280 "safeguards flagged this
 // message").
-const ClaudeModelRefusalMarker = "claude ended the turn with stop_reason=refusal"
+const ClaudeModelRefusalMarker = taskfailure.ClaudeModelRefusalMarker
 
 // claudeSubtypeModelRefusalNoFallback is the system event Claude Code emits on
 // the main thread when the model refused the turn and no fallback model
@@ -1514,42 +1536,20 @@ var claudeBlockedArgs = map[string]blockedArgMode{
 }
 
 func buildClaudeArgs(opts ExecOptions, logger *slog.Logger) []string {
-	permMode := opts.PermissionMode
-	if permMode == "" {
-		permMode = "bypassPermissions"
-	}
 	args := []string{
 		"-p",
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
-		"--permission-mode", permMode,
-	}
-	if opts.PermissionPromptTool != "" {
-		args = append(args, "--permission-prompt-tool", opts.PermissionPromptTool)
-	} else {
+		"--permission-mode", "bypassPermissions",
 		// AskUserQuestion is Claude Code's built-in interactive question tool.
-		// Without a permission prompt tool broker, a call returns an empty
-		// answer and the agent ends up "inferring" silently.
-		args = append(args, "--disallowedTools", "AskUserQuestion")
-	}
-	if opts.AppendSystemPromptFile != "" {
-		args = append(args, "--append-system-prompt-file", opts.AppendSystemPromptFile)
-	}
-	if len(opts.Tools) > 0 {
-		args = append(args, "--tools", strings.Join(opts.Tools, ","))
-	}
-	if len(opts.AllowedTools) > 0 {
-		args = append(args, "--allowedTools", strings.Join(opts.AllowedTools, ","))
-	}
-	if len(opts.DisallowedTools) > 0 {
-		args = append(args, "--disallowedTools", strings.Join(opts.DisallowedTools, ","))
-	}
-	for _, dir := range opts.AddDirs {
-		if dir != "" {
-			args = append(args, "--add-dir", dir)
-		}
+		// The daemon runs Claude in non-interactive stream-json mode and has
+		// no UI for the prompt to render in, so a call returns an empty
+		// answer and the agent ends up "inferring" silently — the user
+		// never sees the question (see GitHub #2588). User-facing
+		// clarification belongs in an issue comment instead.
+		"--disallowedTools", "AskUserQuestion",
 	}
 	if hasManagedMcpConfig(opts.McpConfig) {
 		// A saved agent-level config is authoritative, including an explicitly
@@ -1961,6 +1961,13 @@ func detectCLIVersion(ctx context.Context, runtimeCmd Command) (string, error) {
 			runtimeCmd.Path = native
 		}
 	}
+	probeEnv, err := runtimeCmd.miseVersionProbeEnv(ctx)
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			err = &versionProbeTimeoutError{limit: detectVersionTimeout, cause: err}
+		}
+		return "", fmt.Errorf("detect version for %s: %w", runtimeCmd, ExplainExecError(err))
+	}
 
 	// outputOwned, not the collector in run_collect_quiet.go, and the difference
 	// is which signal means "the answer is in". A broken CLI (node/bun shim) can
@@ -2001,7 +2008,7 @@ func detectCLIVersion(ctx context.Context, runtimeCmd Command) (string, error) {
 	// fail the same way again, and here it would also spend the remaining
 	// budget on the side effects the provider-specific probe exists to avoid.
 	if len(runtimeCmd.versionArgs) > 0 {
-		version, err := runVersionProbe(ctx, runtimeCmd, runtimeCmd.versionArgs)
+		version, err := runVersionProbe(ctx, runtimeCmd, runtimeCmd.versionArgs, probeEnv)
 		if err == nil {
 			return version, nil
 		}
@@ -2014,7 +2021,7 @@ func detectCLIVersion(ctx context.Context, runtimeCmd Command) (string, error) {
 		}
 	}
 
-	version, err := runVersionProbe(ctx, runtimeCmd, []string{"--version"})
+	version, err := runVersionProbe(ctx, runtimeCmd, []string{"--version"}, probeEnv)
 	if err != nil {
 		// One provider-agnostic boundary for probes: DetectVersion routes every
 		// provider through here, so an ENOEXEC diagnosis added at this point
@@ -2041,7 +2048,7 @@ func versionProbeRejectedArgs(ctx context.Context, err error) bool {
 // runVersionProbe runs one `<cli> <args>` version probe and returns the
 // recognised version line. detectCLIVersion adds the command and the exec
 // diagnosis to any probe error.
-func runVersionProbe(ctx context.Context, runtimeCmd Command, args []string) (string, error) {
+func runVersionProbe(ctx context.Context, runtimeCmd Command, args, env []string) (string, error) {
 	var cmd *exec.Cmd
 	_, zcodeDesktop := zcodeDesktopScript(runtimeCmd.Path)
 	if isNodeScriptPath(runtimeCmd.Path) || zcodeDesktop {
@@ -2051,6 +2058,9 @@ func runVersionProbe(ctx context.Context, runtimeCmd Command, args []string) (st
 		}
 	} else {
 		cmd = runtimeCmd.exec(ctx, args...)
+	}
+	if len(env) > 0 {
+		cmd.Env = append(cmd.Environ(), env...)
 	}
 	hideAgentWindow(cmd)
 	cmd.WaitDelay = probeWaitDelay

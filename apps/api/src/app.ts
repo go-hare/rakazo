@@ -134,6 +134,7 @@ import {
   mountDaemonMachines,
   startDaemonMachines,
 } from "./daemon-machines.js";
+import { createTeamDaemonGateway } from "./daemon-gateway/index.js";
 import { createDaemonModelProxy, mountDaemonModelProxyRoutes } from "./daemon-model-proxy.js";
 import { apiEmail, emailErrorLogger } from "./email/email.js";
 import { mountEmailInboundRoute } from "./email/email-inbound.js";
@@ -539,15 +540,28 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   );
   const daemonApiBaseUrl = `http://${env.apiHost === "0.0.0.0" ? "127.0.0.1" : env.apiHost}:${env.port}`;
   const daemonModelProxy = createDaemonModelProxy({ signingKey: env.encryptionKey });
+  const teamDaemonGateway = createTeamDaemonGateway({
+    prisma,
+    events,
+    artifacts,
+    secrets,
+    jobs,
+    onTicketChange: ticketChanges,
+    boardEvents,
+    modelProxy: daemonModelProxy,
+    apiBaseUrl: daemonApiBaseUrl,
+  });
   const cloudSandboxes = createCloudSandboxManager({
     machines: daemonMachines,
     apiBaseUrl: daemonApiBaseUrl,
+    isMachineOnline: (machineId) =>
+      daemonMachines.isOnline(machineId) || teamDaemonGateway.isMachineOnline(machineId),
   });
   if (env.nodeEnv !== "test") {
     const stopReaper = cloudSandboxes.startIdleReaper();
     shutdown.signal.addEventListener("abort", stopReaper, { once: true });
   }
-  bindDaemonMachines(daemonMachines);
+  bindDaemonMachines(daemonMachines, teamDaemonGateway);
 
   const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
     createRunRuntime(runtimeEnv, connectors, {
@@ -596,6 +610,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         secrets,
         modelProxy: daemonModelProxy,
         cloudSandboxes,
+        teamGateway: teamDaemonGateway,
         boardEvents,
         apiBaseUrl: daemonApiBaseUrl,
         requireDaemon: env.nodeEnv !== "test" && process.env.RAKAZO_REQUIRE_DAEMON !== "0",
@@ -882,6 +897,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     prisma,
     cloudSandboxes,
     boardEvents,
+    teamDaemonGateway,
   );
   if (messagingInstallations) {
     // Slack's registered redirect; the signed-in app finishes it so only the installer can.
@@ -987,6 +1003,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     awaitIdle: inMemoryJobs ? () => inMemoryJobs.awaitIdle() : undefined,
     backgroundFailures: inMemoryJobs ? () => inMemoryJobs.failureCounts() : undefined,
     handleUpgrade: (request, socket, head) => {
+      if (teamDaemonGateway.acceptUpgrade(request, socket, head)) return;
       if (acceptDaemonUpgrade(daemonMachines, request, socket, head)) return;
       if (
         acceptCloudGuiUpgrade(
@@ -1028,6 +1045,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         await oauthTokenUpgrade;
         await mcpArgsMove;
         await runsStopped;
+        teamDaemonGateway.close();
         await messagingRuntime?.stop();
         await requestsSettled;
         await botEmail?.drain?.();

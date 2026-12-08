@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	teamdaemon "github.com/go-hare/rakazo/daemon/internal/daemon"
 )
 
 func Start(foreground, configStdin bool) error {
@@ -120,10 +122,45 @@ func serve(cfg DaemonConfig, persistState bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	runner := NewRunner(logger, NewSessionStore(SessionsFile()))
-	defer runner.Close()
+	if os.Getenv("RAKAZO_LEGACY_WS") == "1" {
+		runner := NewRunner(logger, NewSessionStore(SessionsFile()))
+		defer runner.Close()
+		return Connect(ctx, cfg, runner, logger)
+	}
 
-	return Connect(ctx, cfg, runner, logger)
+	_ = os.Setenv("RAKAZO_DAEMON_TOKEN", cfg.Token)
+	if os.Getenv("RAKAZO_BOT_MODE") == "" {
+		_ = os.Setenv("RAKAZO_BOT_MODE", "1")
+	}
+	wsRoot := strings.TrimSpace(os.Getenv("MULTICA_WORKSPACES_ROOT"))
+	if wsRoot == "" {
+		wsRoot = filepath.Join(StateDir(), "workspaces")
+	}
+	profile := strings.TrimSpace(os.Getenv("MULTICA_PROFILE"))
+	if profile == "" {
+		profile = "rakazo"
+	}
+	healthPort := 0
+	if strings.TrimSpace(os.Getenv("MULTICA_HEALTH_PORT")) == "" {
+		healthPort = 19614
+	}
+	teamCfg, err := teamdaemon.LoadConfig(teamdaemon.Overrides{
+		ServerURL:         cfg.Server,
+		WorkspacesRoot:    wsRoot,
+		DeviceName:        cfg.Name,
+		Profile:           profile,
+		HealthPort:        healthPort,
+		DisableAutoUpdate: true,
+		DisableAutoReload: true,
+	})
+	if err != nil {
+		return fmt.Errorf("load team daemon config: %w", err)
+	}
+	if teamCfg.CLIVersion == "" {
+		teamCfg.CLIVersion = "rakazo-team-v1"
+	}
+	d := teamdaemon.New(teamCfg, logger)
+	return d.Run(ctx)
 }
 
 func Status() error {

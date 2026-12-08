@@ -25,6 +25,59 @@ const TEAM_TOOLS = new Set([
 const FLEET_BOT_LIMIT = 40;
 const FLEET_GROUP_LIMIT = 20;
 
+export async function executeDaemonTeamToolForRun(input: {
+  prisma: PrismaClient;
+  events: Pick<ThreadEvents, "append" | "notify">;
+  jobs?: JobPublisher;
+  onTicketChange?: TicketChangeNotifier;
+  onTicketToolCalled?: (tool: "ticket_update" | "ticket_comment") => void;
+  runId: string;
+  tool: string;
+  args: Record<string, unknown>;
+  deliveryKey?: string;
+}): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  if (!TEAM_TOOLS.has(input.tool)) {
+    return { ok: false, error: `Unknown team tool: ${input.tool}` };
+  }
+  try {
+    const run = await input.prisma.run.findFirst({
+      where: { id: input.runId, status: "running" },
+      select: {
+        id: true,
+        spaceId: true,
+        threadId: true,
+        ticketId: true,
+        botId: true,
+        userId: true,
+        sourceMessageId: true,
+        leaseOwner: true,
+        leaseFence: true,
+        bot: { select: { name: true } },
+        thread: { select: { groupId: true } },
+      },
+    });
+    if (!run?.bot) {
+      return { ok: false, error: "No active run" };
+    }
+    const text = await runTeamTool(input, run, input.tool, {
+      ...input.args,
+      ...(input.deliveryKey ? { deliveryKey: input.deliveryKey } : {}),
+    });
+    if (
+      input.tool === "ticket_update" &&
+      typeof input.args.status === "string" &&
+      input.args.status.trim()
+    ) {
+      input.onTicketToolCalled?.("ticket_update");
+    } else if (input.tool === "ticket_comment") {
+      input.onTicketToolCalled?.("ticket_comment");
+    }
+    return { ok: true, text };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export async function handleDaemonTeam(input: {
   prisma: PrismaClient;
   events: Pick<ThreadEvents, "append" | "notify">;

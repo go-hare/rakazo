@@ -24,6 +24,7 @@ import {
 import { getLogger } from "@rakazo/logging";
 import type { CloudSandboxManager } from "./cloud-sandbox-machines.js";
 import { dockerReachableApiUrl } from "./cloud-sandbox-machines.js";
+import type { TeamDaemonGateway } from "./daemon-gateway/index.js";
 import type { DaemonModelProxy } from "./daemon-model-proxy.js";
 import { loadDaemonTurnContext } from "./daemon-turn-context.js";
 
@@ -122,6 +123,7 @@ export function createDaemonRunGateway(
     secrets?: SecretStore;
     modelProxy?: DaemonModelProxy;
     cloudSandboxes?: CloudSandboxManager;
+    teamGateway?: TeamDaemonGateway;
     boardEvents?: BoardEvents;
     apiBaseUrl?: string;
     requireDaemon?: boolean;
@@ -205,7 +207,10 @@ export function createDaemonRunGateway(
       }
 
       if (machine.kind === "cloud" && options?.cloudSandboxes) {
-        if (!machines.isOnline(machine.id)) {
+        const isOnline =
+          machines.isOnline(machine.id) ||
+          (options.teamGateway ? await options.teamGateway.isMachineOnline(machine.id) : false);
+        if (!isOnline) {
           const woke = await options.cloudSandboxes.wakeCloudSandbox(machine.id, 30_000);
           if (!woke) {
             return failRunDirectly(
@@ -222,6 +227,41 @@ export function createDaemonRunGateway(
         : machine.kind === "cloud"
           ? "opencode"
           : "claude";
+
+      // Primary path: route through `team` /api/daemon/* Pull + WS-Wakeup/RPC gateway whenever
+      // the target machine has registered a matching DaemonRuntime.
+      if (options?.teamGateway) {
+        const runtime = await options.teamGateway.resolveRuntimeForBot({
+          machineId: pin.machineId,
+          spaceId: input.spaceId,
+          agent,
+        });
+        if (runtime) {
+          const runTicket = await prisma.run.findUnique({
+            where: { id: input.runId },
+            select: { ticketId: true },
+          });
+          if (runTicket?.ticketId) {
+            await markTicketDoingOnRunStart(
+              { prisma, boardEvents: options?.boardEvents },
+              { spaceId: input.spaceId, ticketId: runTicket.ticketId },
+            );
+          }
+          await options.teamGateway.dispatchRun({
+            runId: input.runId,
+            spaceId: input.spaceId,
+            threadId: input.threadId,
+            botId: input.botId,
+            machineId: pin.machineId,
+            runtimeId: runtime.id,
+            signal: input.signal,
+          });
+          if (machine.kind === "cloud") {
+            await machines.store.touchMachineActivity(machine.id).catch(() => undefined);
+          }
+          return "handled" as const;
+        }
+      }
 
       const effectiveUseRakazoModel =
         pin.useRakazoModel !== null && pin.useRakazoModel !== undefined

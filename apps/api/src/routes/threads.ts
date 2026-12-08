@@ -35,6 +35,7 @@ import {
 } from "@rakazo/db";
 import { HANG_UP_PROMPT } from "../bots/hidden-turns.prompt.js";
 import { assertTeachingSendAllowed } from "../bots/taught-skills.js";
+import { notifyTeamDaemonSteering } from "../daemon-machines.js";
 import {
   createRoutineTestRun,
   routineTestRunNonce,
@@ -488,7 +489,12 @@ export function threadsRoutes(ctx: RouterContext) {
             payload: { messageId: message.id, role: "user", blocks, author },
           });
           await touchGroupUpdatedAt(tx, target.groupId);
-          return { runId: run?.id, eventSeq: event.seq, message };
+          return {
+            runId: run?.id,
+            steeredRunId: !run && ownRunId ? ownRunId : undefined,
+            eventSeq: event.seq,
+            message,
+          };
         }, THREAD_LOCK_TRANSACTION_OPTIONS);
         if (committed) {
           deps.analytics?.capture(
@@ -499,6 +505,8 @@ export function threadsRoutes(ctx: RouterContext) {
           await deps.events.notify(target.threadId, committed.eventSeq);
           if (committed.runId) {
             await wakeRun(deps.jobs, committed.runId);
+          } else if (committed.steeredRunId) {
+            notifyTeamDaemonSteering(committed.steeredRunId);
           }
         }
         return { ok: true as const };

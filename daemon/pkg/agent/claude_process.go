@@ -337,9 +337,6 @@ func (b *claudeBackend) warmFingerprint(execPath string, opts ExecOptions) strin
 	if opts.ClaudeSettingsPath != "" {
 		configFiles = append(configFiles, opts.ClaudeSettingsPath)
 	}
-	if opts.AppendSystemPromptFile != "" {
-		configFiles = append(configFiles, opts.AppendSystemPromptFile)
-	}
 	return computeWarmSessionFingerprint(WarmSessionFingerprintInput{
 		Provider:      "claude",
 		Executable:    execPath,

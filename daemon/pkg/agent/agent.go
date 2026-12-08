@@ -80,6 +80,9 @@ type ExecOptions struct {
 	// HandshakeTimeout; when both are zero Codex uses separate built-in defaults.
 	ThreadHandshakeTimeout time.Duration
 	ResumeSessionID        string // if non-empty, resume a previous agent session
+	// RelocatePiSessionCwd retargets a managed native Pi transcript to the
+	// prepared local worktree before resuming. Other runtimes ignore it.
+	RelocatePiSessionCwd bool
 	// ResumeExpected records that this task intended to continue a prior
 	// conversation, independent of ResumeSessionID (which a fallback retry may
 	// clear). When it is true but the backend ends up on a fresh thread — the
@@ -191,26 +194,6 @@ type ExecOptions struct {
 	// the pool evicts the stale warm process and spawns fresh so the provider
 	// loads the updated instructions.
 	WarmPoolBriefHash string
-	// PermissionMode optionally overrides the default autonomous permission
-	// mode for backends that support interactive permission levels (e.g. Claude
-	// Code: "default", "acceptEdits", "auto", "bypassPermissions"). Empty
-	// preserves the backend's default autonomous behavior.
-	PermissionMode string
-	// PermissionPromptTool optionally names an MCP tool that handles tool
-	// permission prompts (e.g. "mcp__rakazo__approve" for Claude Code).
-	PermissionPromptTool string
-	// AppendSystemPromptFile optionally points to a per-session system prompt
-	// file appended via CLI flags (e.g. Claude Code --append-system-prompt-file)
-	// so multiple bots sharing one working directory remain isolated without
-	// writing shared files like CLAUDE.md into Cwd.
-	AppendSystemPromptFile string
-	// Tools / AllowedTools / DisallowedTools / AddDirs optionally pass built-in
-	// tool restrictions, auto-allowed tools (e.g. mcp__rakazo), deny filters,
-	// and extra readable directories to backends that support them.
-	Tools           []string
-	AllowedTools    []string
-	DisallowedTools []string
-	AddDirs         []string
 	// piMcpExtensionPath is set by piBackend.Execute after it writes the
 	// temporary MCP extension. The daemon does not fill it.
 	piMcpExtensionPath string

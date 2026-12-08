@@ -564,23 +564,35 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 	appliedRaw := strings.TrimSpace(string(appliedRawBytes))
 	prompt := buildTurnPrompt(basePrompt, frame.Agent, effectiveSystem, systemHash, savedSessionID, appliedRaw)
 
+	var extraArgs []string
+	if frame.Agent == "claude" {
+		if appendSystemFile != "" {
+			extraArgs = append(extraArgs, "--append-system-prompt-file", appendSystemFile)
+		}
+		for _, dir := range addDirs {
+			if strings.TrimSpace(dir) != "" {
+				extraArgs = append(extraArgs, "--add-dir", dir)
+			}
+		}
+		for _, tool := range allowedMCPTools {
+			if strings.TrimSpace(tool) != "" {
+				extraArgs = append(extraArgs, "--allowedTools", tool)
+			}
+		}
+	}
+
 	opts := agent.ExecOptions{
-		Cwd:                    effectiveCwd,
-		Model:                  frame.Model,
-		ThinkingLevel:          frame.Effort,
-		SystemPrompt:           effectiveSystem,
-		AppendSystemPromptFile: appendSystemFile,
-		ClaudeSettingsPath:     claudeSettingsPath,
-		ResumeSessionID:        savedSessionID,
-		ResumeExpected:         savedSessionID != "",
-		McpConfig:              mcpConfig,
-		WarmPoolBriefHash:      systemHash,
-		EnableTaskSupplement:   true,
-		PermissionMode:         frame.Permission,
-		Tools:                  frame.Tools,
-		AllowedTools:           allowedMCPTools,
-		DisallowedTools:        frame.DisallowedTools,
-		AddDirs:                addDirs,
+		Cwd:                  effectiveCwd,
+		Model:                frame.Model,
+		ThinkingLevel:        frame.Effort,
+		SystemPrompt:         effectiveSystem,
+		ClaudeSettingsPath:   claudeSettingsPath,
+		ResumeSessionID:      savedSessionID,
+		ResumeExpected:       savedSessionID != "",
+		McpConfig:            mcpConfig,
+		WarmPoolBriefHash:    systemHash,
+		EnableTaskSupplement: true,
+		ExtraArgs:            extraArgs,
 		OnUsage: func(usage map[string]agent.TokenUsage) {
 			if turn.isSettled() {
 				return
@@ -600,11 +612,6 @@ func (r *Runner) runTurnSync(parentCtx context.Context, frame *CloudFrame, emit 
 				})
 			}
 		},
-	}
-
-	// Hook Claude Code's permission prompt tool into our local MCP proxy unless bypassing permissions.
-	if frame.Agent == "claude" && frame.Permission != "bypassPermissions" {
-		opts.PermissionPromptTool = "mcp__rakazo__approve"
 	}
 
 	// Wire supplement hook relay command for Cursor / Antigravity mid-run steering.

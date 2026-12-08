@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
 
+	"github.com/go-hare/rakazo/daemon/internal/daemon/execenv"
 	"github.com/go-hare/rakazo/daemon/internal/probe"
 	"github.com/go-hare/rakazo/daemon/internal/rakazo"
 	"github.com/go-hare/rakazo/daemon/pkg/agent"
@@ -26,6 +28,13 @@ func main() {
 	}
 
 	switch args[0] {
+	case execenv.PreparationHelperArg:
+		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+		if err := execenv.RunPreparationHelper(os.Stdin, os.Stdout, logger); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	case agent.CursorHookHelperArg:
 		agent.RunCursorHookRelay(os.Stdin, os.Stdout, os.Getenv)
 		return

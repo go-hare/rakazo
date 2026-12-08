@@ -12,6 +12,8 @@ import type { Hono } from "hono";
 import type { CloudSandboxManager } from "./cloud-sandbox-machines.js";
 import { isCloudSandboxProviderId } from "./cloud-sandbox-machines.js";
 import { mountDaemonBotRoutes } from "./daemon-bot-skills-routes.js";
+import type { TeamDaemonGateway } from "./daemon-gateway/index.js";
+import { issueTeamDaemonToken } from "./daemon-gateway/index.js";
 import { createDaemonPresentation } from "./daemon-presentation.js";
 import {
   attachDaemonRuns,
@@ -298,11 +300,20 @@ export function startDaemonMachines(
 }
 
 let boundMachines: ReturnType<typeof startDaemonMachines> | null = null;
+let boundTeamGateway: TeamDaemonGateway | null = null;
 
 export type DaemonRunStop = { deviceId: string; deviceTurnId: string; threadId: string };
 
-export function bindDaemonMachines(machines: ReturnType<typeof startDaemonMachines>) {
+export function bindDaemonMachines(
+  machines: ReturnType<typeof startDaemonMachines>,
+  teamGateway?: TeamDaemonGateway,
+) {
   boundMachines = machines;
+  if (teamGateway) boundTeamGateway = teamGateway;
+}
+
+export function notifyTeamDaemonSteering(runId: string) {
+  void boundTeamGateway?.notifySteering(runId).catch(() => undefined);
 }
 
 export function cancelDaemonTurn(run: DaemonRunStop) {
@@ -341,7 +352,11 @@ export function mountDaemonMachines(
   prisma: PrismaClient,
   cloudSandboxes?: CloudSandboxManager,
   boardEvents?: BoardEvents,
+  teamGateway?: TeamDaemonGateway,
 ) {
+  if (teamGateway) {
+    teamGateway.mount(app, session);
+  }
   app.get("/daemon/login", (c) => {
     const callback = c.req.query("callback") ?? "";
     const name = c.req.query("name") ?? "电脑";
@@ -368,7 +383,9 @@ export function mountDaemonMachines(
     }
     const callback = typeof body?.callback === "string" ? body.callback : "";
     if (!validCallback(callback)) return c.json({ error: "callback 必须是本机" }, 400);
-    const machine = await machines.issue(name, user.userId);
+    const machine = teamGateway
+      ? await issueTeamDaemonToken(prisma, { userId: user.userId, name })
+      : await machines.issue(name, user.userId);
     const url = new URL(callback);
     url.searchParams.set("token", machine.token);
     return c.json({ callback: url.toString() });
@@ -385,6 +402,29 @@ export function mountDaemonMachines(
     const [list, pins] = await runAsSystem("list connected machines and their bindings", () =>
       Promise.all([machines.list(user.userId), machines.assignments(user.userId)]),
     );
+    if (teamGateway && list.length > 0) {
+      const runtimesByMachine = await teamGateway.listMachineRuntimes(list.map((m) => m.id));
+      for (const machine of list) {
+        const teamRuntimes = runtimesByMachine.get(machine.id);
+        if (!teamRuntimes?.length) continue;
+        const anyOnline = teamRuntimes.some((r) => r.online);
+        if (anyOnline) {
+          machine.online = true;
+          machine.status = "running";
+        }
+        const existingIds = new Set((machine.agents ?? []).map((a) => a.id));
+        const merged = [...(machine.agents ?? [])];
+        for (const rt of teamRuntimes) {
+          if (existingIds.has(rt.id)) continue;
+          existingIds.add(rt.id);
+          merged.push({
+            id: rt.id,
+            ...(rt.version ? { version: rt.version } : {}),
+          });
+        }
+        machine.agents = merged;
+      }
+    }
     return c.json({ machines: list, pins });
   });
   app.get("/api/machines/cloud/providers", async (c) => {
@@ -539,8 +579,22 @@ export function mountDaemonMachines(
     const target = await runAsSystem("load machine before revoke", () =>
       machines.store.getMachine(machineId),
     );
+    const targetRuntimes =
+      teamGateway && typeof prisma.daemonRuntime?.findMany === "function"
+        ? await runAsSystem("list machine runtimes before revoke", () =>
+            prisma.daemonRuntime.findMany({
+              where: { machineId },
+              select: { id: true },
+            }),
+          )
+        : [];
     if (!(await machines.store.revoke(user.userId, machineId))) {
       return c.json({ error: "Machine not found" }, 404);
+    }
+    if (teamGateway) {
+      for (const rt of targetRuntimes) {
+        teamGateway.wsHub.notifyRuntimeGone(rt.id);
+      }
     }
     if (target && target.kind === "cloud" && cloudSandboxes) {
       await cloudSandboxes.cleanupCloudSandbox(target).catch(() => undefined);

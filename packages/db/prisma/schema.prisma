@@ -829,6 +829,7 @@ model Space {
   @@map("spaces")
   messagingInstallations MessagingInstallation[]
   messagingInstallSessions MessagingInstallSession[]
+  daemonRuntimes DaemonRuntime[]
 }
 
 model SpacePolicy {
@@ -1205,7 +1206,12 @@ model DaemonMachine {
   userId String
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   spaceId String?
+  /// Persistent machine/daemon identifier reported by team daemon (`daemon_id`).
+  daemonId String?
   name String
+  deviceName String?
+  cliVersion String?
+  launchedBy String?
   kind String @default("local")
   sandboxProvider String?
   sandboxId String?
@@ -1225,10 +1231,67 @@ model DaemonMachine {
   leaseExpiresAt DateTime?
   assignments DaemonAssignment[]
   commands DaemonCommand[]
+  runtimes DaemonRuntime[]
   @@index([userId])
+  @@index([userId, daemonId])
   @@index([spaceId])
   @@index([kind, status])
   @@map("daemon_machines")
+}
+
+model DaemonRuntime {
+  id String @id
+  machineId String
+  machine DaemonMachine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  spaceId String
+  space Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  userId String
+  provider String
+  name String
+  version String?
+  profileId String?
+  runtimeMode String?
+  status String @default("online")
+  offlineReason Json?
+  lastSeenAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  actions DaemonRuntimeAction[]
+  @@index([machineId, spaceId])
+  @@index([spaceId, status])
+  @@index([userId, status])
+  @@index([machineId, spaceId, provider])
+  @@map("daemon_runtimes")
+}
+
+model DaemonSessionCursor {
+  id String @id @default(cuid())
+  botId String
+  threadId String
+  runtimeId String
+  sessionId String?
+  workDir String?
+  durableWorkDir String?
+  branchName String?
+  updatedAt DateTime @updatedAt
+  @@unique([botId, threadId, runtimeId])
+  @@index([botId, threadId])
+  @@map("daemon_session_cursors")
+}
+
+model DaemonRuntimeAction {
+  id String @id
+  runtimeId String
+  runtime DaemonRuntime @relation(fields: [runtimeId], references: [id], onDelete: Cascade)
+  kind String
+  status String @default("pending")
+  requestPayload Json
+  resultPayload Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  expiresAt DateTime
+  @@index([runtimeId, status, kind])
+  @@map("daemon_runtime_actions")
 }
 
 model DaemonAssignment {
@@ -1236,11 +1299,13 @@ model DaemonAssignment {
   bot Bot @relation(fields: [botId], references: [id], onDelete: Cascade)
   machineId String
   machine DaemonMachine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  runtimeId String?
   cwd String
   agent String?
   permission String @default("default")
   useRakazoModel Boolean?
   @@index([machineId])
+  @@index([runtimeId])
   @@map("daemon_assignments")
 }
 
@@ -1571,6 +1636,14 @@ model Run {
   /// Daemon machine that owns this run, when the turn is not executed here.
   deviceId             String?
   deviceTurnId         String?
+  /// Team-protocol daemon runtime ID & task lifecycle metadata.
+  daemonRuntimeId      String?
+  daemonDispatchedAt   DateTime?
+  daemonAuthTokenHash  String?
+  daemonMcpTokenHash   String?
+  daemonCapabilities   String[]          @default([])
+  daemonWorkDir        String?
+  daemonBranchName     String?
   completedAt          DateTime?
   botOutcomeReturnedAt DateTime?
   messagingMirroredAt  DateTime?
@@ -1598,6 +1671,7 @@ model Run {
   // Partial index runs_bot_outcome_pending_idx (unreturned bot-message outcomes) is created in SQL.
   // Partial index runs_helper_outcome_pending_idx (unreturned background-helper outcomes) is created in SQL.
   @@index([routineId, createdAt])
+  @@index([daemonRuntimeId, status])
   @@index([ticketId, createdAt])
   @@map("runs")
 }
