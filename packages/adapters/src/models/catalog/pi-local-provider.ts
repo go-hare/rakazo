@@ -4,11 +4,11 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { normalizeOpenAiCompatibleBaseUrl } from "@rakazo/contracts";
 import type { Dispatcher } from "undici";
 import { Agent, EnvHttpProxyAgent } from "undici";
-import { pacerTokensPerMinute } from "../endpoints/token-pacer.js";
-import { declaredVisionModelIds, inputModalities } from "../model-modalities.js";
 import { fetchPairedWithDispatcher } from "../../network/undici-fetch.js";
 import { MODEL_STREAM_AGENT_TIMEOUTS } from "../../runtime/pi/pi-runtime-limits.js";
 import { splitLeadingThinkBlock } from "../../runtime/pi/stream/pi-think-tags.js";
+import { pacerTokensPerMinute } from "../endpoints/token-pacer.js";
+import { declaredVisionModelIds, inputModalities } from "../model-modalities.js";
 import { LOCAL_PROVIDER_ID, localModelIds, localModelsApiKey } from "./pi-local-provider-id.js";
 
 /** Reasoning effort names for an OpenAI-style chat completions server that accepts them. */
@@ -100,7 +100,7 @@ function nodeFetchUsesEnvProxy(): boolean {
 }
 
 /** A queued local server can stay silent for minutes; the runtime's own timeouts bound it. */
-function localModelFetch(baseFetch?: typeof globalThis.fetch): typeof globalThis.fetch {
+export function localModelFetch(baseFetch?: typeof globalThis.fetch): typeof globalThis.fetch {
   localDispatcher ??= nodeFetchUsesEnvProxy()
     ? new EnvHttpProxyAgent(MODEL_STREAM_AGENT_TIMEOUTS)
     : new Agent(MODEL_STREAM_AGENT_TIMEOUTS);

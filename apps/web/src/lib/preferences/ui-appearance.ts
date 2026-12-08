@@ -19,6 +19,14 @@ export const uiAppearancePreference = createStoredPreference({
 
 uiAppearancePreference.subscribe(() => applyUiAppearance());
 
+export function getUiAppearancePreference(): AppearancePreference {
+  return uiAppearancePreference.get();
+}
+
+export function setUiAppearance(preference: AppearancePreference): void {
+  uiAppearancePreference.set(preference);
+}
+
 export function readSystemAppearance(
   media: Pick<MediaQueryList, "matches"> | null = typeof window !== "undefined"
     ? window.matchMedia("(prefers-color-scheme: light)")

@@ -1,6 +1,6 @@
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { DEFAULT_MODEL_CONTEXT_WINDOW } from "@rakazo/contracts";
-import { REASONING_MODEL_MAX_TOKENS } from "../pi-runtime-limits.js";
+import { REASONING_MODEL_MAX_TOKENS } from "../../runtime/pi/pi-runtime-limits.js";
 
 /** Models endpoints often mix chat models with tools and media endpoints. */
 export function isChatModelId(id: string): boolean {

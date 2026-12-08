@@ -227,7 +227,10 @@ function internalAppPath(href: string): string | undefined {
   if (!origin) return undefined;
   try {
     const parsed = new URL(href, origin);
-    if (parsed.origin === origin && (parsed.pathname === "/app" || parsed.pathname.startsWith("/app/"))) {
+    if (
+      parsed.origin === origin &&
+      (parsed.pathname === "/app" || parsed.pathname.startsWith("/app/"))
+    ) {
       return `${parsed.pathname}${parsed.search}${parsed.hash}`;
     }
   } catch {
@@ -969,7 +972,9 @@ export type { ChatMarkdownProps, LinkFavicons } from "./markdown";
 export {
   LinkFaviconsContext,
   linkifyTicketRefs,
+  markRemoteImageLoaded,
   RemoteImagesContext,
+  remoteImageRenders,
   useLinkFavicon,
   withBlockMentions,
 } from "./markdown";

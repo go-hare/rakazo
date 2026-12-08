@@ -7,6 +7,20 @@ import { retry } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import type { RowRef } from "../../runtime/pi/models/pi-oauth-rows.js";
+import {
+  endAfterLeaving,
+  leaseEnd,
+  markLeft,
+  oauthProviderKey,
+  oauthScopeConnectionSuffix,
+  oauthScopeKey,
+  PASTED_CODE_TTL_SECONDS,
+  pastedCodeCutoff,
+  rowOf,
+  unclaimedRow,
+  withLeftElsewhere,
+} from "../../runtime/pi/models/pi-oauth-rows.js";
 import { ModelProviderNotAllowedError } from "../model-provider-allowlist.js";
 import type { ModelProviderDefinition } from "../model-provider-registry.js";
 import { modelProviders } from "../model-provider-registry.js";
@@ -21,20 +35,6 @@ import {
   signInFailure,
   signInFailureText,
 } from "./pi-oauth-ended.js";
-import type { RowRef } from "./pi-oauth-rows.js";
-import {
-  endAfterLeaving,
-  leaseEnd,
-  markLeft,
-  oauthProviderKey,
-  oauthScopeConnectionSuffix,
-  oauthScopeKey,
-  PASTED_CODE_TTL_SECONDS,
-  pastedCodeCutoff,
-  rowOf,
-  unclaimedRow,
-  withLeftElsewhere,
-} from "./pi-oauth-rows.js";
 
 export const CHATGPT_OAUTH_PROVIDER = "openai-codex";
 export const COPILOT_OAUTH_PROVIDER = "github-copilot";

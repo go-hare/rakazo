@@ -6,7 +6,7 @@ import {
   LinkFaviconsContext,
   RemoteImagesContext,
 } from "@rakazo/chat-ui/web";
-import { mobileMcpOAuthReturnUrl, PAGE_WEB_APP_SPACE_PARAM } from "@rakazo/contracts";
+import { PAGE_WEB_APP_SPACE_PARAM } from "@rakazo/contracts";
 import { analyticsScreen } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import {
@@ -238,205 +238,209 @@ function SessionApp() {
       <AiDataConsentPrompt key={user?.id ?? "anonymous"} />
       <InternalNavigateContext.Provider value={navigateInternal}>
         <MarkdownLinkPrompt>
-        <div className="h-full" data-rakazo-app-state="ready">
-          <Suspense fallback={<PageLoading />}>
-            <Routes>
-              <Route
-                path="/"
-                element={
-                  <Navigate
-                    to={user ? "/app" : hasSignedInBefore() ? "/sign-in" : "/sign-up"}
-                    replace
-                  />
-                }
-              />
-              {["/sign-in", "/sign-in/email"].map((path) => (
+          <div className="h-full" data-rakazo-app-state="ready">
+            <Suspense fallback={<PageLoading />}>
+              <Routes>
                 <Route
-                  key={path}
-                  path={path}
+                  path="/"
                   element={
-                    user ? (
-                      <Navigate to={next ?? "/app"} replace />
-                    ) : (
-                      <AuthPage key={path} mode="in" />
-                    )
+                    <Navigate
+                      to={user ? "/app" : hasSignedInBefore() ? "/sign-in" : "/sign-up"}
+                      replace
+                    />
                   }
                 />
-              ))}
-              {["/sign-up", "/sign-up/email"].map((path) => (
-                <Route
-                  key={path}
-                  path={path}
-                  element={
-                    user ? (
-                      <Navigate to={newAccountDestination(next)} replace />
-                    ) : (
-                      <AuthPage key={path} mode="up" />
-                    )
-                  }
-                />
-              ))}
-              <Route
-                path="/forgot-password"
-                element={
-                  user ? <Navigate to="/app" replace /> : <AuthPage key="forgot" mode="forgot" />
-                }
-              />
-              <Route path="/reset-password" element={<PasswordResetPage />} />
-              <Route path="/p/:slugToken" element={<SharedPagePage />} />
-              {["/page/:pageId", "/page/:pageId/email"].map((path) => (
-                <Route
-                  key={path}
-                  path={path}
-                  element={
-                    user ? (
-                      pathname.endsWith("/email") ? (
-                        <Navigate to={`${pageAppPath(pathname)}${search}`} replace />
+                {["/sign-in", "/sign-in/email"].map((path) => (
+                  <Route
+                    key={path}
+                    path={path}
+                    element={
+                      user ? (
+                        <Navigate to={next ?? "/app"} replace />
                       ) : (
-                        <PageAppPage />
+                        <AuthPage key={path} mode="in" />
                       )
-                    ) : !signInNext(pageAppNext(pathname, search)) ? (
-                      // An address sign-in cannot return to is signed in to the ordinary way.
-                      <Navigate to="/sign-in" replace />
-                    ) : next === pageAppNext(pathname, search) ? (
-                      // Signed out, sign-in happens right here: an installed page app's window
-                      // keeps only its own page in scope, and the sign-in page is outside it.
-                      <AuthPage key="page-app" mode="in" at={pageAppPath(pathname)} />
+                    }
+                  />
+                ))}
+                {["/sign-up", "/sign-up/email"].map((path) => (
+                  <Route
+                    key={path}
+                    path={path}
+                    element={
+                      user ? (
+                        <Navigate to={newAccountDestination(next)} replace />
+                      ) : (
+                        <AuthPage key={path} mode="up" />
+                      )
+                    }
+                  />
+                ))}
+                <Route
+                  path="/forgot-password"
+                  element={
+                    user ? <Navigate to="/app" replace /> : <AuthPage key="forgot" mode="forgot" />
+                  }
+                />
+                <Route path="/reset-password" element={<PasswordResetPage />} />
+                <Route path="/p/:slugToken" element={<SharedPagePage />} />
+                {["/page/:pageId", "/page/:pageId/email"].map((path) => (
+                  <Route
+                    key={path}
+                    path={path}
+                    element={
+                      user ? (
+                        pathname.endsWith("/email") ? (
+                          <Navigate to={`${pageAppPath(pathname)}${search}`} replace />
+                        ) : (
+                          <PageAppPage />
+                        )
+                      ) : !signInNext(pageAppNext(pathname, search)) ? (
+                        // An address sign-in cannot return to is signed in to the ordinary way.
+                        <Navigate to="/sign-in" replace />
+                      ) : next === pageAppNext(pathname, search) ? (
+                        // Signed out, sign-in happens right here: an installed page app's window
+                        // keeps only its own page in scope, and the sign-in page is outside it.
+                        <AuthPage key="page-app" mode="in" at={pageAppPath(pathname)} />
+                      ) : (
+                        <Navigate to={pageAppSignIn(pathname, search)} replace />
+                      )
+                    }
+                  />
+                ))}
+                <Route
+                  path="/review/:pageId?"
+                  element={
+                    user ? (
+                      <PageReviewHost />
                     ) : (
-                      <Navigate to={pageAppSignIn(pathname, search)} replace />
+                      <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
                     )
                   }
                 />
-              ))}
-              <Route
-                path="/review/:pageId?"
-                element={
-                  user ? (
-                    <PageReviewHost />
-                  ) : (
-                    <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
-                  )
-                }
-              />
-              <Route
-                path={MCP_OAUTH_CALLBACK_PATH}
-                element={
-                  // A sign-in the mobile app started goes back to the app, signed in here or not.
-                  user || mobileMcpOAuthReturnUrl(new URLSearchParams(search)) ? (
-                    <McpOAuthCallbackPage />
-                  ) : (
-                    <Navigate
-                      to={`/sign-in?next=${encodeURIComponent(pathname + search)}`}
-                      replace
-                    />
-                  )
-                }
-              />
-              <Route
-                path={SLACK_INSTALL_CALLBACK_PATH}
-                element={
-                  user ? (
-                    <SlackInstallCallbackPage />
-                  ) : (
-                    <Navigate
-                      to={`/sign-in?next=${encodeURIComponent(pathname + search)}`}
-                      replace
-                    />
-                  )
-                }
-              />
-              <Route
-                path="/integrations/setup"
-                element={
-                  user ? (
-                    <IntegrationSetupPage />
-                  ) : (
-                    <Navigate to="/sign-in?next=/integrations/setup" replace />
-                  )
-                }
-              />
-              <Route
-                path="/admin/plugins"
-                element={
-                  user ? (
-                    <AdminPluginsPage />
-                  ) : (
-                    <Navigate to="/sign-in?next=/admin/plugins" replace />
-                  )
-                }
-              />
-              <Route
-                path="/join/:invitationId"
-                element={
-                  user ? (
-                    <JoinOrganizationPage />
-                  ) : (
-                    <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
-                  )
-                }
-              />
-              <Route
-                path="/invite/:token"
-                element={
-                  user ? (
-                    <InvitePage />
-                  ) : (
-                    <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
-                  )
-                }
-              />
-              <Route
-                path="/redeem/:code?"
-                element={
-                  user ? (
-                    <RedeemPage key={pathname} />
-                  ) : (
-                    <Navigate
-                      to={`${hasSignedInBefore() ? "/sign-in" : "/sign-up"}?next=${encodeURIComponent(pathname)}`}
-                      replace
-                    />
-                  )
-                }
-              />
-              <Route
-                path="/admin/access"
-                element={
-                  user ? <AdminAccessPage /> : <Navigate to="/sign-in?next=/admin/access" replace />
-                }
-              />
-              <Route
-                element={
-                  user ? (
-                    <SubscriptionGate fallback={<PageLoading />}>
-                      <Outlet />
-                    </SubscriptionGate>
-                  ) : (
-                    <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
-                  )
-                }
-              >
-                <Route element={<AppRailLayout enabled={boardEnabled} />}>
-                  <Route path="/app" element={<ShellPage />} />
-                  <Route path="/app/g/:groupId" element={<ShellPage />} />
-                  <Route path="/app/:botId" element={<ShellPage />} />
-                  {boardEnabled ? (
-                    <Route element={<CallLayout />}>
-                      <Route path="/app/board" element={<BoardPage />} />
-                      <Route path="/app/board/:ticketRef" element={<BoardPage />} />
-                    </Route>
-                  ) : null}
+                <Route
+                  path={MCP_OAUTH_CALLBACK_PATH}
+                  element={
+                    // A sign-in the mobile app started goes back to the app, signed in here or not.
+                    user || mobileMcpOAuthReturnUrl(new URLSearchParams(search)) ? (
+                      <McpOAuthCallbackPage />
+                    ) : (
+                      <Navigate
+                        to={`/sign-in?next=${encodeURIComponent(pathname + search)}`}
+                        replace
+                      />
+                    )
+                  }
+                />
+                <Route
+                  path={SLACK_INSTALL_CALLBACK_PATH}
+                  element={
+                    user ? (
+                      <SlackInstallCallbackPage />
+                    ) : (
+                      <Navigate
+                        to={`/sign-in?next=${encodeURIComponent(pathname + search)}`}
+                        replace
+                      />
+                    )
+                  }
+                />
+                <Route
+                  path="/integrations/setup"
+                  element={
+                    user ? (
+                      <IntegrationSetupPage />
+                    ) : (
+                      <Navigate to="/sign-in?next=/integrations/setup" replace />
+                    )
+                  }
+                />
+                <Route
+                  path="/admin/plugins"
+                  element={
+                    user ? (
+                      <AdminPluginsPage />
+                    ) : (
+                      <Navigate to="/sign-in?next=/admin/plugins" replace />
+                    )
+                  }
+                />
+                <Route
+                  path="/join/:invitationId"
+                  element={
+                    user ? (
+                      <JoinOrganizationPage />
+                    ) : (
+                      <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
+                    )
+                  }
+                />
+                <Route
+                  path="/invite/:token"
+                  element={
+                    user ? (
+                      <InvitePage />
+                    ) : (
+                      <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
+                    )
+                  }
+                />
+                <Route
+                  path="/redeem/:code?"
+                  element={
+                    user ? (
+                      <RedeemPage key={pathname} />
+                    ) : (
+                      <Navigate
+                        to={`${hasSignedInBefore() ? "/sign-in" : "/sign-up"}?next=${encodeURIComponent(pathname)}`}
+                        replace
+                      />
+                    )
+                  }
+                />
+                <Route
+                  path="/admin/access"
+                  element={
+                    user ? (
+                      <AdminAccessPage />
+                    ) : (
+                      <Navigate to="/sign-in?next=/admin/access" replace />
+                    )
+                  }
+                />
+                <Route
+                  element={
+                    user ? (
+                      <SubscriptionGate fallback={<PageLoading />}>
+                        <Outlet />
+                      </SubscriptionGate>
+                    ) : (
+                      <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
+                    )
+                  }
+                >
+                  <Route element={<AppRailLayout enabled={boardEnabled} />}>
+                    <Route path="/app" element={<ShellPage />} />
+                    <Route path="/app/g/:groupId" element={<ShellPage />} />
+                    <Route path="/app/:botId" element={<ShellPage />} />
+                    {boardEnabled ? (
+                      <Route element={<CallLayout />}>
+                        <Route path="/app/board" element={<BoardPage />} />
+                        <Route path="/app/board/:ticketRef" element={<BoardPage />} />
+                      </Route>
+                    ) : null}
+                  </Route>
+                  <Route element={<CallLayout />}>
+                    <Route path="/onboarding/:step?" element={<OnboardingPage />} />
+                    <Route path="/app/artifacts" element={<ArtifactsPage />} />
+                    <Route path="/app/artifacts/:artifactId" element={<ArtifactsPage />} />
+                    <Route path="/app/x/:linkId" element={<NavLinkPage />} />
+                  </Route>
                 </Route>
-                <Route element={<CallLayout />}>
-                  <Route path="/onboarding/:step?" element={<OnboardingPage />} />
-                  <Route path="/app/artifacts" element={<ArtifactsPage />} />
-                  <Route path="/app/artifacts/:artifactId" element={<ArtifactsPage />} />
-                  <Route path="/app/x/:linkId" element={<NavLinkPage />} />
-                </Route>
-              </Route>
-              <Route path="*" element={<NotFoundPage />} />
-            </Routes>
-          </Suspense>
-        </div>
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </Suspense>
+          </div>
         </MarkdownLinkPrompt>
       </InternalNavigateContext.Provider>
     </QueryUserProvider>
