@@ -458,7 +458,7 @@ async function commitAnswerRunInput(
       botId: run.botId,
       type: "thread.message.created",
       runId: input.runId,
-      payload: { messageId: utterance.id, role: "user", blocks, callId, author },
+      payload: { messageId: utterance.id, seq: utterance.seq, role: "user", blocks, callId, author },
     });
   }
 
@@ -944,7 +944,7 @@ export async function pauseRunForInput(
       botId: input.botId,
       type: "thread.message.created",
       runId: input.runId,
-      payload: { messageId: message.id, role: "bot", blocks: input.blocks },
+      payload: { messageId: message.id, seq: message.seq, role: "bot", blocks: input.blocks },
     });
     const run = await tx.run.findUnique({
       where: { id: input.runId },

@@ -65,6 +65,23 @@ describe("thread event reduction", () => {
     expect(final?.messages[0]).toMatchObject({ id: "final", blocks: nextBlocks });
   });
 
+  it("copies the stored message seq from a created event payload", () => {
+    const next = reduceThreadSnapshot(
+      snapshot([]),
+      event({
+        type: "thread.message.created",
+        seq: 11,
+        payload: {
+          messageId: "m1",
+          seq: 3,
+          role: "user",
+          blocks: [{ kind: "text", text: "hi" }],
+        },
+      }),
+    );
+    expect(next?.messages[0]).toMatchObject({ id: "m1", seq: 3, role: "user" });
+  });
+
   it("keeps a helper approval answerable and clears its wait when answered", () => {
     const initial = snapshot([]);
     const created = reduceThreadSnapshot(initial, {

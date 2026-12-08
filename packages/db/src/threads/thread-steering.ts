@@ -553,7 +553,7 @@ export async function handQueuedRunToWorkingRun(
         ...event,
         type: "thread.message.created",
         runId: working.id,
-        payload: { messageId: message.id, role: "user", blocks },
+        payload: { messageId: message.id, seq: message.seq, role: "user", blocks },
       });
       const completed = await appendEventInTransaction(tx, {
         ...event,

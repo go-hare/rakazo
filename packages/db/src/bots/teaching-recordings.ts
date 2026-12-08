@@ -72,7 +72,7 @@ export async function draftTeachingRecordingInTransaction(
     threadId,
     botId: skill.botId,
     type: "thread.message.created",
-    payload: { messageId: message.id, role: "bot", blocks },
+    payload: { messageId: message.id, seq: message.seq, role: "bot", blocks },
   });
   const drafted = await appendEventInTransaction(tx, {
     spaceId: input.spaceId,

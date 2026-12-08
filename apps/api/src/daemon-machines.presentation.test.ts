@@ -12,6 +12,7 @@ vi.mock("@rakazo/adapters", () => ({
     return {};
   },
   RunJobPublisher: class {},
+  stripNoResponseReply: (assembled: string, blocks: unknown[]) => ({ assembled, blocks }),
 }));
 vi.mock("@rakazo/db", () => ({
   createLiveDaemonAsk: vi.fn(),
@@ -38,7 +39,11 @@ it("keeps deduplicated tool steps in streaming snapshots and the durable final r
     attempts: [{ id: "attempt", fence: 2 }],
   };
   const prisma = { run: { findFirst: vi.fn().mockResolvedValue(run) } } as unknown as PrismaClient;
-  startDaemonMachines("", prisma, { append: mocks.append, notify: vi.fn() });
+  startDaemonMachines("", prisma, {
+    append: mocks.append,
+    notify: vi.fn(),
+    finalizeRun: mocks.finalize,
+  });
   const frame = async (data: Record<string, unknown>) =>
     mocks.frame!({ machineId: "machine", threadId: "thread", turnId: "turn", ...data });
   await frame({ type: "tool", itemId: "tool-1", title: "Bash", phase: "started" });
@@ -51,7 +56,6 @@ it("keeps deduplicated tool steps in streaming snapshots and the durable final r
   await frame({ type: "delta", text: "Done." });
   await frame({ type: "done", ok: true });
   expect(mocks.finalize).toHaveBeenCalledWith(
-    prisma,
     expect.objectContaining({
       outcome: "completed",
       blocks: [
@@ -65,7 +69,11 @@ it("keeps deduplicated tool steps in streaming snapshots and the durable final r
 it("reports malformed images in chat instead of silently replacing them with a placeholder", async () => {
   const run = { id: "run", spaceId: "space", threadId: "thread", botId: "bot", userId: "user" };
   const prisma = { run: { findFirst: vi.fn().mockResolvedValue(run) } } as unknown as PrismaClient;
-  startDaemonMachines("", prisma, { append: mocks.append, notify: vi.fn() });
+  startDaemonMachines("", prisma, {
+    append: mocks.append,
+    notify: vi.fn(),
+    finalizeRun: mocks.finalize,
+  });
   await mocks.frame!({
     type: "image",
     machineId: "machine",

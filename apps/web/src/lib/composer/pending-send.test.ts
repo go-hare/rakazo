@@ -69,6 +69,13 @@ describe("withPendingSends", () => {
     expect(withoutDeliveredSends([{ ...first, acceptedSeq: 0 }], [], "bot1")).toHaveLength(1);
   });
 
+  it("hides a send once a live created echo arrives without a stored seq", () => {
+    const echo = { ...stored(3, "new words"), seq: Number.NaN };
+    const shown = withPendingSends([...messages, echo], [pending], "bot1", "t1", "me");
+    expect(shown).toHaveLength(3);
+    expect(shown.some(isPendingSendMessage)).toBe(false);
+  });
+
   it("shows every send of a quick run, each until its own stored message", () => {
     const second = { ...pending, clientNonce: "n2", text: "more words" };
     expect(shownTexts(withPendingSends(messages, [pending, second], "bot1", "t1", "me"))).toEqual([

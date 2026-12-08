@@ -394,7 +394,7 @@ export async function completeDaemonTurn(
     hasPendingAsk?: boolean;
   },
   boardEvents?: BoardEvents,
-  events?: Pick<ThreadEvents, "append" | "notify">,
+  events?: Pick<ThreadEvents, "append" | "notify" | "finalizeRun">,
   jobs?: JobPublisher,
   onTicketChange?: TicketChangeNotifier,
 ) {
@@ -427,34 +427,37 @@ export async function completeDaemonTurn(
   const stripped = frame.ok
     ? stripNoResponseReply(frame.text, rawBlocks)
     : { assembled: frame.text, blocks: rawBlocks };
+  const input = frame.ok
+    ? {
+        spaceId: run.spaceId,
+        threadId: run.threadId,
+        botId: run.botId,
+        runId: run.id,
+        taskId: run.taskId,
+        attemptId: attempt.id,
+        leaseOwner: run.leaseOwner,
+        leaseFence: run.leaseFence,
+        outcome: "completed" as const,
+        blocks: stripped.blocks,
+      }
+    : failed(
+        run,
+        attempt.id,
+        run.leaseOwner,
+        run.leaseFence,
+        frame.error ?? "The agent failed.",
+        frame.text,
+        frame.blocks,
+      );
   let finalized = false;
   try {
-    await finalizeRun(
-      prisma,
-      frame.ok
-        ? {
-            spaceId: run.spaceId,
-            threadId: run.threadId,
-            botId: run.botId,
-            runId: run.id,
-            taskId: run.taskId,
-            attemptId: attempt.id,
-            leaseOwner: run.leaseOwner,
-            leaseFence: run.leaseFence,
-            outcome: "completed",
-            blocks: stripped.blocks,
-          }
-        : failed(
-            run,
-            attempt.id,
-            run.leaseOwner,
-            run.leaseFence,
-            frame.error ?? "The agent failed.",
-            frame.text,
-            frame.blocks,
-          ),
-    );
-    finalized = true;
+    // `events.finalizeRun` publishes the committed cursor. Calling the Prisma helper
+    // alone stores the reply but never wakes the open chat, which then sits on
+    // "Thinking…" until the 30s catch-up poll.
+    const result = events?.finalizeRun
+      ? await events.finalizeRun(input)
+      : await finalizeRun(prisma, input);
+    finalized = result !== false;
   } catch (error) {
     if (error instanceof RunHistoryWriteError) {
       getLogger().debug("daemon turn finalize skipped (stale lease)", {

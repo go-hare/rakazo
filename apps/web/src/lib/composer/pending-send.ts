@@ -51,6 +51,18 @@ function sentBy(message: ThreadMessage, meId: string | undefined) {
   return message.role === "user" && (!message.author || message.author.id === meId);
 }
 
+function isLiveRow(message: Pick<ThreadMessage, "id">) {
+  return LIVE_ROW_PREFIXES.some((prefix) => message.id.startsWith(prefix));
+}
+
+/** A stored user row that is this send's echo, even when a live event omitted seq. */
+function isSendEcho(message: ThreadMessage, send: PendingSend, meId: string | undefined) {
+  if (isLiveRow(message) || !sentBy(message, meId) || messageText(message) !== send.text) {
+    return false;
+  }
+  return Number.isFinite(message.seq) ? message.seq > send.afterSeq : true;
+}
+
 /**
  * Pairs each pending send with its stored message, one message per send: by the seq the server
  * returned, or, while that answer is still on its way, by the same words from this user after the
@@ -73,17 +85,10 @@ function unmatchedSends(
         send.acceptedSeq !== undefined && claim((message) => message.seq === send.acceptedSeq),
     ),
   );
-  return pending.filter(
-    (send) =>
-      !confirmed.has(send) &&
-      (send.acceptedSeq !== undefined ||
-        !claim(
-          (message) =>
-            message.seq > send.afterSeq &&
-            sentBy(message, meId) &&
-            messageText(message) === send.text,
-        )),
-  );
+  return pending.filter((send) => {
+    if (confirmed.has(send)) return false;
+    return !claim((message) => isSendEcho(message, send, meId));
+  });
 }
 
 /** The chat's messages with its pending sends shown last, each until its stored message arrives. */

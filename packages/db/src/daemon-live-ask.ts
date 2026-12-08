@@ -138,7 +138,7 @@ export async function createLiveDaemonAsk(
       botId: run.botId,
       runId: input.runId,
       type: "thread.message.created",
-      payload: { messageId: message.id, role: "bot", blocks },
+      payload: { messageId: message.id, seq: message.seq, role: "bot", blocks },
     });
     return { messageId: message.id, seq: event.seq };
   }, THREAD_LOCK_TRANSACTION_OPTIONS);

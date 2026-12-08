@@ -656,6 +656,7 @@ export async function sendUserMessage(
         runId: run?.id ?? busy?.id,
         payload: {
           messageId: message.id,
+          seq: message.seq,
           role: "user",
           blocks: input.blocks,
           author,
@@ -954,7 +955,7 @@ async function finalizeRunOnce(
         botId: input.botId,
         type: "thread.message.created",
         runId: input.runId,
-        payload: { messageId: message.id, role: "bot", blocks: replyBlocks },
+        payload: { messageId: message.id, seq: message.seq, role: "bot", blocks: replyBlocks },
       });
       firstResponse = response.firstResponse;
     }

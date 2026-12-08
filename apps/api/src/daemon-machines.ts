@@ -31,7 +31,7 @@ export { attachDaemonRuns, createDaemonRunGateway };
 export function startDaemonMachines(
   dataDir: string,
   prisma: PrismaClient,
-  events: Pick<ThreadEvents, "append" | "notify">,
+  events: Pick<ThreadEvents, "append" | "notify" | "finalizeRun">,
   artifacts?: ArtifactStore,
   jobs?: JobPublisher,
   onTicketChange?: TicketChangeNotifier,
