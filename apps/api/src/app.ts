@@ -115,17 +115,17 @@ import { accountLifecycleHooks } from "./auth/session-hooks.js";
 import { isTrustedOrigin, mobileAuthOrigins } from "./auth/trusted-origins.js";
 import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
-import { mountBotAccess } from "./bot-access/public-api-routes.js";
+import { mountBotAccess, prepareMcpAuthorization } from "./bot-access/public-api-routes.js";
 import { createSpeechSummarizer } from "./calls/speech-summary.js";
 import { mountVoiceHttpRoutes } from "./calls/voice.js";
+import { acceptCloudGuiUpgrade, mountCloudGuiProxyRoutes } from "./cloud-gui-proxy.js";
+import { createCloudSandboxManager } from "./cloud-sandbox-machines.js";
 import { homeRetentionSweep } from "./computers/home-retention.js";
 import { localSignupAdmitter } from "./computers/local-settings.js";
 import { mountScreenTarget } from "./computers/screen-proxy.js";
 import { storeInboundAttachment } from "./content/artifacts.js";
 import { mountPageAppRoutes } from "./content/page-app-routes.js";
 import { mountSharedPages } from "./content/shared-pages.js";
-import { acceptCloudGuiUpgrade, mountCloudGuiProxyRoutes } from "./cloud-gui-proxy.js";
-import { createCloudSandboxManager } from "./cloud-sandbox-machines.js";
 import {
   acceptDaemonUpgrade,
   attachDaemonRuns,
@@ -467,7 +467,9 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   // Legacy UserDeviceHub / LocalComputerHost / CloudAgent execution planes have been retired
   // in favor of the unified Go Daemon (local + cloud sandbox + GUI cloud computer).
   const directory = await scimDirectory(prisma, env);
+  const mcpAuth = await prepareMcpAuthorization(env, prisma);
   const auth = createAuth(prisma, {
+    mcpOAuthPlugins: mcpAuth?.plugins,
     directoryProvisioning: Boolean(directory),
     analytics,
     partnerProgram,
@@ -875,7 +877,14 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   };
   mountDaemonModelProxyRoutes(app, daemonModelProxy, { prisma });
   mountCloudGuiProxyRoutes(app, { machines: daemonMachines, session: daemonSessionReader });
-  mountDaemonMachines(app, daemonMachines, daemonSessionReader, prisma, cloudSandboxes, boardEvents);
+  mountDaemonMachines(
+    app,
+    daemonMachines,
+    daemonSessionReader,
+    prisma,
+    cloudSandboxes,
+    boardEvents,
+  );
   if (messagingInstallations) {
     // Slack's registered redirect; the signed-in app finishes it so only the installer can.
     app.get("/api/v1/messaging/install/slack/callback", (c) => {
@@ -885,7 +894,11 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     });
   }
   mountRpcRoute(app, router, requestSession, env);
-  mountBotAccess(app, { prisma, auth, router, jobs, encryptionKey: env.encryptionKey });
+  await mountBotAccess(
+    app,
+    { prisma, auth, router, jobs, encryptionKey: env.encryptionKey, env },
+    mcpAuth,
+  );
   mountAccountExportRoute(app, { prisma, auth, artifacts, home });
   mountAuditExportRoute(app, { prisma, sessionActor });
   mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw), env);
