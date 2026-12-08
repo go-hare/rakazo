@@ -85,6 +85,7 @@ class ChangedAreasTests(unittest.TestCase):
             ("docs/getting-started.md", expect("www", unit="[1]")),
             ("apps/www/src/page.astro", expect("www", unit="[1]")),
             ("apps/www/package.json", expect(*EVERY_BROWSER_AREA, "all_packages")),
+            ("apps/exact/app.forma", expect("web")),
             ("apps/worker/src/index.ts", expect("web")),
             ("packages/adapters/src/slack.ts", expect("web", "e2e")),
             ("packages/adapters/src/runtime/scripted-runtime.ts", expect("web", "e2e")),
@@ -96,8 +97,9 @@ class ChangedAreasTests(unittest.TestCase):
             ("packages/core/src/node/desktop-runtime.ts", expect(*EVERY_BROWSER_AREA, "native")),
             (
                 "infra/compose/docker-compose.prod.yml",
-                expect(*PRODUCT, "compose", "all_packages"),
+                expect("web", "compose", "all_packages"),
             ),
+            ("packages/testkit/src/infra/upgrade-postgres-script.test.ts", expect("web")),
             ("infra/sandboxes/computer/start.sh", expect(*PRODUCT, "all_packages")),
             ("infra/sandboxes/computer/Dockerfile", expect(*PRODUCT, "all_packages")),
             ("infra/sandboxes/supervisor/Dockerfile", expect(*PRODUCT, "all_packages")),
@@ -106,6 +108,7 @@ class ChangedAreasTests(unittest.TestCase):
             ("apps/mobile/package.json", expect(*PRODUCT, "all_packages")),
             ("tsconfig.base.json", expect(*EVERY_BROWSER_AREA, "all_packages")),
             ("scripts/build-server.mjs", expect(*PRODUCT, "all_packages")),
+            ("scripts/feature-map/feature-map.mjs", expect("web", "all_packages")),
             (
                 "scripts/setup-worktree.mjs",
                 expect(*PRODUCT, "native", "all_packages"),

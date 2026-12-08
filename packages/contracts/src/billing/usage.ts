@@ -50,6 +50,8 @@ export const UsageDateRangeSchema = z.enum(["today", "7d", "30d", "all"]);
 export type UsageDateRange = z.infer<typeof UsageDateRangeSchema>;
 
 export const UsageBreakdownInputSchema = z.object({
+  /** Omit to add up every Space the member belongs to. */
+  spaceId: Id.optional(),
   /** Omit or null to include every bot. */
   botId: Id.nullish(),
   provider: z.string().min(1).optional(),
@@ -64,13 +66,11 @@ export const UsageBreakdownModelSchema = UsageTotalsSchema.required().extend({
   /** Input read from the provider's cache, which `inputTokens` leaves out; null when any call lacks the figure. */
   cachedTokens: z.number().nullable(),
 });
-export type UsageBreakdownModel = z.infer<typeof UsageBreakdownModelSchema>;
 
 export const UsageBreakdownPointSchema = UsageTotalsSchema.required().extend({
   /** The bucket's first day in the member's timezone, YYYY-MM-DD. */
   date: z.string(),
 });
-export type UsageBreakdownPoint = z.infer<typeof UsageBreakdownPointSchema>;
 
 export const UsageBreakdownBotSchema = z.object({
   id: Id,
@@ -97,7 +97,6 @@ export const UsageBreakdownRoutineSchema = UsageTotalsSchema.required().extend({
   botName: z.string().nullable(),
   runs: z.number(),
 });
-export type UsageBreakdownRoutine = z.infer<typeof UsageBreakdownRoutineSchema>;
 
 export const UsageBreakdownSchema = z.object({
   range: UsageDateRangeSchema,

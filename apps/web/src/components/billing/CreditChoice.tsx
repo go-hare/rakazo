@@ -1,13 +1,22 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { BillingStatus, ByokInterval, ByokTier } from "@rakazo/contracts";
 import {
+  billingPortalOffered,
   DEFAULT_MONTHLY_CREDIT_AMOUNT,
   ModelCreditAmountSchema,
   SELF_HOST_URL,
 } from "@rakazo/contracts";
 import { formatBillingAmount, formatMonthlyPrice } from "@rakazo/i18n/billing";
 import { bestEffort } from "@rakazo/logging/best-effort";
-import { Button, Card, CardContent, CardFooter, CardHeader } from "@rakazo/ui-web";
+import {
+  Button,
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  SectionHeading,
+  toast,
+} from "@rakazo/ui-web";
 import { Check } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -45,7 +54,9 @@ function PlanCard({
   return (
     <Card className={highlighted ? "ring-2 ring-primary" : undefined}>
       <CardHeader className="flex min-h-9 flex-wrap items-center justify-between gap-3">
-        <h2 className="text-heading3 font-medium">{title}</h2>
+        <SectionHeading as="h2" variant="heading">
+          {title}
+        </SectionHeading>
         {titleAction}
       </CardHeader>
       <CardContent className="flex flex-1 flex-col gap-4">
@@ -90,10 +101,14 @@ export function CreditChoice({
   status,
   client,
   dismissible = false,
+  initialTier = "standard",
+  initialInterval = "year",
 }: {
   status: BillingStatus;
   client: RpcClient;
   dismissible?: boolean;
+  initialTier?: ByokTier;
+  initialInterval?: ByokInterval;
 }) {
   const { t, i18n } = useLingui();
   const features = [
@@ -103,9 +118,10 @@ export function CreditChoice({
   ];
   const trialDays = status.trialDays;
   const [amount, setAmount] = useState<CreditAmount>(DEFAULT_MONTHLY_CREDIT_AMOUNT);
-  const [chosenInterval, setByokInterval] = useState<ByokInterval>("year");
+  const [chosenInterval, setByokInterval] = useState(initialInterval);
   const tiers = status.byokTiers ?? [];
-  const [tier, setTier] = useState<ByokTier>("standard");
+  const [chosenTier, setTier] = useState(initialTier);
+  const tier = tiers.some((candidate) => candidate.tier === chosenTier) ? chosenTier : "standard";
   const offer = tiers.find((candidate) => candidate.tier === tier);
   const monthlyCents = offer?.monthlyPriceCents ?? status.byokPriceCents;
   const annualCents = offer ? offer.annualPriceCents : status.byokAnnualPriceCents;
@@ -113,8 +129,7 @@ export function CreditChoice({
   const interval = annualCents ? chosenInterval : "month";
   const credit = formatBillingAmount(amount, "usd", i18n.locale);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const { logOut, signingOut } = useSignOut("/sign-in", setError);
+  const { logOut, signingOut } = useSignOut("/sign-in", toast.error);
   // A choice that answers after the plans were closed must not leave the app.
   const closed = useRef(false);
   useEffect(() => {
@@ -142,7 +157,6 @@ export function CreditChoice({
   }, []);
   async function choose(ownKey: boolean) {
     setPending(true);
-    setError(null);
     const terms = { interval, ...(offer ? { tier } : {}) };
     try {
       if (ownKey && status.byokFreeUntil) {
@@ -158,9 +172,19 @@ export function CreditChoice({
         go(url);
       }
     } catch {
-      setError(t`Could not open billing`);
+      toast.error(t`Could not open billing`);
     } finally {
       // Desktop opens the URL in the system browser and this page stays, so re-enable.
+      setPending(false);
+    }
+  }
+  async function openPortal() {
+    setPending(true);
+    try {
+      go((await client.billing.portal()).url);
+    } catch {
+      toast.error(t`Could not open billing`);
+    } finally {
       setPending(false);
     }
   }
@@ -282,10 +306,15 @@ export function CreditChoice({
           }
         />
       </div>
-      {error ? (
-        <p role="alert" className="text-body text-destructive">
-          {error}
-        </p>
+      {billingPortalOffered(status) ? (
+        <Button
+          className="self-center"
+          variant="ghost"
+          disabled={pending}
+          onClick={() => void openPortal()}
+        >
+          <Trans>Manage billing</Trans>
+        </Button>
       ) : null}
     </div>
   );

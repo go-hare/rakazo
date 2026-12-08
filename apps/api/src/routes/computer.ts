@@ -36,7 +36,14 @@ import {
   ComputerCommandSchema,
   foldComputerCommands,
 } from "@rakazo/contracts";
-import { ACTIVE_RUN_STATUSES, ClientError, computerUsingRuns, scrollDirection } from "@rakazo/core";
+import { COMPUTER_SCREEN_PATH } from "@rakazo/contracts/content-security-policy";
+import {
+  ACTIVE_RUN_STATUSES,
+  ClientError,
+  computerUsingRuns,
+  scrollDirection,
+  stoppedComputer,
+} from "@rakazo/core";
 import { addScreenProxyCapability } from "@rakazo/core/node/screen-capability";
 import type { ComputerRunEnd } from "@rakazo/db";
 import {
@@ -50,12 +57,15 @@ import { getLogger } from "@rakazo/logging";
 import {
   acquireBootLease,
   answerComputerRequest,
+  assertComputerRepairTarget,
   assertNotAnotherPersonsControl,
+  ComputerControlEndedError,
   clearGoneSandbox,
   computerScreenContext,
   computerStatus,
   expireStaleComputerControl,
   holdsComputerControl,
+  holdsExpectedComputerControl,
   keepComputerAwake,
   releaseComputerControl,
   renewComputerControl,
@@ -128,7 +138,7 @@ export function computerRoutes(ctx: RouterContext) {
         }
         const ctx = computerContext(context.actor, bot.id, "boot");
         const manualRunId = `boot:${randomUUID()}`;
-        const lease = await acquireBootLease(deps.prisma, {
+        const { lease, owned } = await acquireBootLease(deps.prisma, {
           computerId: bot.computer.id,
           runId: manualRunId,
           botId: bot.id,
@@ -149,7 +159,8 @@ export function computerRoutes(ctx: RouterContext) {
           }
           throw error;
         } finally {
-          await releaseComputerExecutionLease(deps.prisma, lease);
+          if (owned) await releaseComputerExecutionLease(deps.prisma, lease);
+          await deps.events.publishSpaceChange?.(context.actor.spaceId, "computerUpdates");
         }
         return computerStatus(deps, context.actor, input.botId);
       }),
@@ -240,14 +251,7 @@ export function computerRoutes(ctx: RouterContext) {
               providerRef: bot.computer.providerRef,
               kind: bot.computer.kind,
             },
-            data: {
-              state: "stopped",
-              controlHolder: "none",
-              controlLeaseId: null,
-              controlUserId: null,
-              controlLeaseExpiresAt: null,
-              controlBotId: null,
-            },
+            data: stoppedComputer({ machine: "kept", control: "release" }),
           });
           if (stopped.count !== 1) return computerStatus(deps, context.actor, input.botId);
           await recordComputerRunEnd(deps.prisma, bot.computer, end);
@@ -274,6 +278,7 @@ export function computerRoutes(ctx: RouterContext) {
       recover: authed.computer.recover.handler(async ({ context, input }) => {
         const bot = await repos.getBot(context.actor, input.botId);
         if (!bot.computer) throw new IsolationError();
+        assertComputerRepairTarget(bot.computer.id, input.expectedComputerId);
         assertNotAnotherPersonsControl(bot.computer, context.actor);
         if (!sandboxKindCapabilities(bot.computer.kind).inPlaceUpdate)
           throw new ORPCError("BAD_REQUEST", {
@@ -292,7 +297,14 @@ export function computerRoutes(ctx: RouterContext) {
         }
       }),
       reset: authed.computer.reset.handler(async ({ context, input }) => {
-        const status = await runComputerReplace(deps, context, input.botId, "reset", "reset");
+        const status = await runComputerReplace(
+          deps,
+          context,
+          input.botId,
+          "reset",
+          "reset",
+          input.expectedComputerId,
+        );
         // Counted once the reset ran, so a refused request is not a repair.
         deps.analytics?.capture(context.actor.userId, {
           name: "computer_repair_started",
@@ -390,7 +402,7 @@ export function computerRoutes(ctx: RouterContext) {
         return { ok: true as const };
       }),
       takeover: authed.computer.takeover.handler(async ({ context, input }) =>
-        takeComputerControl(deps, context.actor, input.botId),
+        takeComputerControl(deps, context.actor, input.botId, input.existingLease),
       ),
       release: authed.computer.release.handler(async ({ context, input }) => {
         // Handing back also ends a teaching recording made under this control, saved as a draft.
@@ -555,9 +567,12 @@ export function computerRoutes(ctx: RouterContext) {
             if (error instanceof SandboxFileTooLargeError) {
               throw new ClientError("BAD_REQUEST", "file is too large to preview");
             }
-            // The file browser can ask for a file deleted since it last listed.
-            if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-              throw new ClientError("NOT_FOUND", "file not found");
+            // The file browser can ask for a file deleted since it last listed, or a folder path.
+            if (error instanceof Error && "code" in error) {
+              if (error.code === "ENOENT") throw new ClientError("NOT_FOUND", "file not found");
+              if (error.code === "EISDIR") {
+                throw new ClientError("BAD_REQUEST", "path is a directory");
+              }
             }
             throw error;
           }
@@ -697,6 +712,7 @@ export function computerRoutes(ctx: RouterContext) {
             },
             undefined,
             session.headers,
+            session.tunnel,
           ),
         };
       }),
@@ -713,14 +729,20 @@ export function computerRoutes(ctx: RouterContext) {
         }
         const computer = bot.computer;
         // Everyone in the Space can watch; only the person holding control can drive it.
-        const holder = holdsComputerControl(computer, bot.id, context.actor);
+        const holder = holdsExpectedComputerControl(
+          computer,
+          bot.id,
+          context.actor,
+          input.controlLeaseId,
+        );
+        const interactive = holder && !input.viewOnly;
         const session = await deps.sandbox
           .connectScreen(
             await wakeableComputerRef(deps.prisma, computer),
             {
               view: "stream",
-              interactive: holder,
-              controlToken: holder ? (computer.controlLeaseId ?? undefined) : undefined,
+              interactive,
+              controlToken: interactive ? (computer.controlLeaseId ?? undefined) : undefined,
             },
             await computerScreenContext(deps.prisma, context.actor, computer.id, bot.id, "screen"),
           )
@@ -732,27 +754,41 @@ export function computerRoutes(ctx: RouterContext) {
           });
         if (!session?.url) return { url: null };
         if (!input.preview) scheduleComputerSleep(deps.jobs, bot.computer.id);
-        const viewUrl = withViewOnly(session.url, !holder);
+        const viewUrl = withViewOnly(session.url, !interactive);
+        const url = addScreenProxyCapability(
+          viewUrl,
+          deps.env.screenProxySecret,
+          deps.env.webOrigin,
+          {
+            botId: bot.id,
+            computerId: computer.id,
+            botGeneration: bot.screenGeneration,
+            computerGeneration: computer.screenGeneration,
+            controlLeaseId: computer.controlLeaseId,
+          },
+          undefined,
+          session.headers,
+          session.tunnel,
+        );
+        let externalUrl: string | undefined;
+        // The web viewer serves its own SDK and only allows same-origin framing. The fragment
+        // carries the one-use login without sending it in the request for the viewer itself.
+        if (input.viewOnly && session.singleUseSignIn && url === viewUrl && URL.canParse(viewUrl)) {
+          const issued = new URL(viewUrl);
+          if (issued.protocol !== "http:" && issued.protocol !== "https:") {
+            const viewer = new URL(COMPUTER_SCREEN_PATH, deps.env.webOrigin);
+            viewer.hash = issued.searchParams.toString();
+            externalUrl = viewer.toString();
+          }
+        }
         return {
-          url: addScreenProxyCapability(
-            viewUrl,
-            deps.env.screenProxySecret,
-            deps.env.webOrigin,
-            {
-              botId: bot.id,
-              computerId: computer.id,
-              botGeneration: bot.screenGeneration,
-              computerGeneration: computer.screenGeneration,
-              controlLeaseId: computer.controlLeaseId,
-            },
-            undefined,
-            session.headers,
-          ),
+          url,
+          externalUrl,
           // The view is part of what a screen shows: taking or releasing control changes it.
           ...(session.singleUseSignIn
             ? {
                 singleUseSignIn: {
-                  screen: `${session.singleUseSignIn.screen}:${holder ? "control" : "view"}`,
+                  screen: `${session.singleUseSignIn.screen}:${interactive ? "control" : "view"}`,
                 },
               }
             : {}),
@@ -783,13 +819,21 @@ export function computerRoutes(ctx: RouterContext) {
       }),
       heartbeat: authed.computer.heartbeat.handler(async ({ context, input }) => {
         const bot = await repos.getBot(context.actor, input.botId);
-        if (bot.computer && holdsComputerControl(bot.computer, bot.id, context.actor)) {
-          await renewComputerControl(
+        const computer = bot.computer;
+        const holder = holdsExpectedComputerControl(
+          computer,
+          bot.id,
+          context.actor,
+          input.controlLeaseId,
+        );
+        if (holder && computer?.controlLeaseId) {
+          const renewed = await renewComputerControl(
             deps,
-            bot.computer.id,
-            bot.computer.controlLeaseId!,
+            computer.id,
+            computer.controlLeaseId,
             controlLeaseExpiresAt(),
           );
+          if (!renewed && input.controlLeaseId) throw new ComputerControlEndedError();
         }
         if (bot.computer?.state === "running" && bot.computer.providerRef) {
           await deps.prisma.computer.updateMany({

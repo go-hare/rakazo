@@ -26,6 +26,7 @@ import {
   rehomeSharedItems,
   SpaceLimitError,
   SpaceNotFoundError,
+  SpacePausedError,
 } from "./spaces.js";
 
 export const SPACE_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -105,11 +106,18 @@ export async function requireSpaceOwner(
   db: Pick<PrismaClient, "spaceMember">,
   input: SpaceRef,
 ): Promise<void> {
+  if (!(await isSpaceOwner(db, input))) throw new SpaceOwnerRequiredError();
+}
+
+export async function isSpaceOwner(
+  db: Pick<PrismaClient, "spaceMember">,
+  ref: SpaceRef,
+): Promise<boolean> {
   const membership = await db.spaceMember.findUnique({
-    where: { spaceId_userId: { spaceId: input.spaceId, userId: input.userId } },
+    where: { spaceId_userId: { spaceId: ref.spaceId, userId: ref.userId } },
     select: { role: true },
   });
-  if (!membership || !isOwnerRole(membership.role)) throw new SpaceOwnerRequiredError();
+  return Boolean(membership && isOwnerRole(membership.role));
 }
 
 function hashInviteToken(token: string): string {
@@ -406,9 +414,10 @@ export async function acceptSpaceInvite(
         });
         const space = await tx.space.findUnique({
           where: { id: invite.spaceId },
-          select: { deletingAt: true },
+          select: { deletingAt: true, pausedAt: true },
         });
         if (claimed.count !== 1 || !space || space.deletingAt) throw new SpaceInviteNotFoundError();
+        if (space.pausedAt) throw new SpacePausedError();
 
         const organizationId = invite.space.organizationId;
         const existing = await tx.member.findUnique({

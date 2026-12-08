@@ -24,6 +24,7 @@ import { startBackgroundHelper } from "../../tasks/background-helpers.js";
 import type { RunContext } from "../assembly/run-context.js";
 import {
   canPostLongTaskHeadsUp,
+  canPostUnwatchedUpdate,
   canPublishDurableProgress,
   flushProgress,
   publishInterimMessage,
@@ -37,9 +38,14 @@ import {
 } from "../lifecycle/user-progress.js";
 import type { ToolCall, ToolHandlers } from "./run-tool-gate.js";
 import type { AttachmentBlock } from "./run-tools-files.js";
-import { readWorkspaceFile, saveWorkspaceFile } from "./run-tools-files.js";
+import {
+  FILE_NOT_READABLE,
+  FILE_TOO_LARGE,
+  readWorkspaceFile,
+  saveWorkspaceFile,
+} from "./run-tools-files.js";
 
-const ZIP_HELPS = new Set(["file not found or unreadable", "unsupported attachment type"]);
+const ZIP_HELPS = new Set([FILE_NOT_READABLE, FILE_TOO_LARGE, "unsupported attachment type"]);
 
 /** `recipientId` is the bot the files were prepared for; delivery must go to that same bot. */
 type SentFiles = { files: AttachmentBlock[]; sharedPaths: string[]; recipientId?: string };
@@ -103,6 +109,9 @@ async function savedCopies(
   paths: string[],
   owner: { botId: string; groupId?: string },
 ): Promise<{ error: string } | AttachmentBlock[]> {
+  if (ctx.computer.available === false) {
+    return { error: "no computer is configured for this bot. Nothing was sent." };
+  }
   const read: Array<{ path: string; bytes: Uint8Array }> = [];
   for (const path of paths) {
     const file = await readWorkspaceFile(ctx, call, path);
@@ -154,6 +163,9 @@ async function sharedFiles(
   call: ToolCall,
   paths: string[],
 ): Promise<{ error: string } | SentFiles> {
+  if (ctx.computer.available === false) {
+    return { error: "no computer is configured for this bot. Nothing was sent." };
+  }
   let computer: Awaited<ReturnType<typeof ctx.computer.get>>;
   try {
     computer = await ctx.computer.get("tool", call.name);
@@ -308,7 +320,8 @@ export const messagingTools: ToolHandlers = {
       !repeat &&
       ctx.replyMode === "chat" &&
       !canPublishDurableProgress(reply) &&
-      !canPostLongTaskHeadsUp(ctx)
+      !canPostLongTaskHeadsUp(ctx) &&
+      !canPostUnwatchedUpdate(ctx)
     ) {
       reply.workingNotes.length = 0;
       reply.lastDiscardedMidTurnNarration = text;

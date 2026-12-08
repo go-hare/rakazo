@@ -3,6 +3,7 @@ import type {
   AgentHomeStore,
   ArtifactStore,
   JobPublisher,
+  MediaGenerationProvider,
   MemoryStore,
   NotificationProvider,
   PaymentWalletProvider,
@@ -14,18 +15,23 @@ import type {
 import type {
   CloudAgentConnection,
   CodexLiveCatalog,
+  ComputerSignInClient,
   ConnectorRegistry,
   createPageRevisions,
   EncryptedSecretStore,
+  Experiments,
   FaviconResolver,
   IntegrationProviderSettings,
   McpConnector,
+  McpEventClient,
   McpOAuthBroker,
+  McpOAuthDefaultClientSettings,
   MeetingCalendarService,
   MeetingService,
   MemoryProviderResolver,
   MessagingDelivery,
   MessagingInstallations,
+  PhoneCallService,
   PiOAuthLogins,
   PlanLimitsReader,
   PluginRepoFetcher,
@@ -40,6 +46,7 @@ import type {
   verifyModelServesAgents,
   WorkActivities,
 } from "@rakazo/adapters";
+import { computerProviderRegistry, computerSignInClient } from "@rakazo/adapters";
 import type { Auth } from "@rakazo/auth";
 import type { LabFeature, ModelCredential, NavLink } from "@rakazo/contracts";
 import type { BoardEvents, PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -51,9 +58,11 @@ import type { AppEnv } from "./env.js";
 import { meetingCalendarRoutes } from "./meetings/calendar/calendar-routes.js";
 import type { createMeetingAnswers } from "./meetings/meeting-answers.js";
 import { meetingRoutes } from "./meetings/meeting-routes.js";
+import { phoneCallRoutes } from "./phone-calls/phone-call-routes.js";
 import { accountRoutes } from "./routes/account.js";
 import { availabilityRoutes } from "./routes/availability.js";
 import { boardsRoutes } from "./routes/boards.js";
+import { botAvatarRoutes } from "./routes/bot-avatars.js";
 import { botsRoutes } from "./routes/bots.js";
 import { capabilitiesRoutes } from "./routes/capabilities.js";
 import { computerRoutes } from "./routes/computer.js";
@@ -61,6 +70,8 @@ import { computerProviderRoutes } from "./routes/computer-provider.js";
 import { connectionsRoutes } from "./routes/connections.js";
 import { contentRoutes } from "./routes/content.js";
 import { createRouterContext } from "./routes/context.js";
+import { credentialProviderRoutes } from "./routes/credential-providers.js";
+import { devicesRoutes } from "./routes/devices.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { messagingRoutes } from "./routes/messaging.js";
@@ -82,14 +93,17 @@ export { callMarkerClientNonce } from "./routes/threads.js";
 
 export interface RouterDeps {
   meetings?: MeetingService;
+  /** Calls bots place to phone numbers; absent where telephony is not configured. */
+  phoneCalls?: PhoneCallService;
   meetingCalendar?: MeetingCalendarService;
   meetingAnswers?: ReturnType<typeof createMeetingAnswers>;
   pushTokens: PushTokenStore;
   /** Absent when the deployment cannot update a phone's live status card. */
-  workActivities?: Pick<WorkActivities, "register" | "registerStarts">;
+  workActivities?: Pick<WorkActivities, "register" | "registerStarts" | "endSession">;
   /** Stops a call's ring on the owner's other devices once it is settled. */
   notifications?: NotificationProvider;
   analytics?: ProductAnalytics;
+  experiments?: Experiments;
   cloudAgent?: CloudAgentConnection | null;
   userCloudAgents?: UserCloudAgents;
   /** The deployment's wallet provider; absent hides purchases. */
@@ -108,6 +122,8 @@ export interface RouterDeps {
   memoryProviders: MemoryProviderResolver;
   home: AgentHomeStore;
   secrets: SecretStore;
+  /** The deployment's image and video provider, when one is configured. */
+  mediaGeneration?: MediaGenerationProvider;
   organizationLoginBrowser?: {
     launch: ProtectedBrowserLauncher;
     encryption: EncryptedSecretStore;
@@ -132,8 +148,11 @@ export interface RouterDeps {
   ) => void;
   integrationSettings?: IntegrationProviderSettings;
   mcpOAuth?: McpOAuthBroker;
+  /** The default OAuth clients `mcpOAuth` reads, which admins edit. */
+  mcpOAuthDefaults?: McpOAuthDefaultClientSettings;
   /** Probes MCP server health; without it servers are never probed from here. */
   mcp?: Pick<McpConnector, "probe">;
+  mcpEvents?: Pick<McpEventClient, "servers" | "types" | "validate">;
   connectors: ConnectorRegistry;
   remoteConnectors?: RemoteConnectorDependencies;
   pluginRepoFetcher?: PluginRepoFetcher;
@@ -146,6 +165,7 @@ export interface RouterDeps {
   messaging?: {
     enabled: boolean;
     providers: string[];
+    resolveProviders?: () => Promise<string[]>;
     addresses: Record<string, string>;
     resolveAddresses?: (signal?: AbortSignal) => Promise<Record<string, string>>;
     openSignup: boolean;
@@ -170,6 +190,8 @@ export interface RouterDeps {
     phoneCallRingSeconds?: number;
     maxUploadSizeBytes?: number;
     maxAttachmentsPerMessage?: number;
+    maxApiKeysPerAccount?: number;
+    apiKeyRequestsPerMinute?: number;
     agentRuntime: string;
     teamChatJudgeProvider?: string;
     teamChatJudgeModel?: string;
@@ -188,6 +210,10 @@ export interface RouterDeps {
     mcpAllowPrivateEndpoint?: boolean;
     desktopHostChoiceEnabled?: boolean;
     computerSettingsEnabled?: boolean;
+    /** The apps this deployment registered with computer providers, so accounts sign in to them. */
+    computerSignInClients?: ComputerSignInClient[];
+    /** Signs computer sign-in state, so only the person who started one can finish it. */
+    computerSignInKey?: string;
     mcpStdioEnabled?: boolean;
     mcpStdioAllowedCommands?: string[];
   };
@@ -201,11 +227,13 @@ export function createRouter(deps: RouterDeps) {
     ...accountRoutes(ctx),
     ...apiKeysRoutes(ctx),
     ...meetingRoutes(ctx),
+    ...phoneCallRoutes(ctx),
     ...meetingCalendarRoutes(ctx),
     ...spacesRoutes(ctx),
     ...organizationsRoutes(ctx),
     ...modelsRoutes(ctx),
     ...botsRoutes(ctx),
+    ...botAvatarRoutes(ctx),
     ...threadsRoutes(ctx),
     ...computerRoutes(ctx),
     ...computerProviderRoutes(ctx),
@@ -216,12 +244,14 @@ export function createRouter(deps: RouterDeps) {
     ...mcpRoutes(ctx),
     ...onboardingRoutes(ctx),
     ...availabilityRoutes(ctx),
+    ...devicesRoutes(ctx),
     ...connectionsRoutes(ctx),
     ...messagingRoutes(ctx),
     ...contentRoutes(ctx),
     ...pagesRoutes(ctx),
     ...paymentWalletRoutes(ctx),
     ...spendingLimitRoutes(ctx),
+    ...credentialProviderRoutes(ctx),
   });
 }
 
@@ -239,6 +269,8 @@ export function routerEnv(env: AppEnv): RouterDeps["env"] {
     creditCodes: env.creditCodes,
     maxUploadSizeBytes: env.maxUploadSizeBytes,
     maxAttachmentsPerMessage: env.maxAttachmentsPerMessage,
+    maxApiKeysPerAccount: env.maxApiKeysPerAccount,
+    apiKeyRequestsPerMinute: env.apiKeyRequestsPerMinute,
     agentRuntime: env.agentRuntime,
     defaultProvider: env.defaultProvider,
     defaultModel: env.defaultModel,
@@ -258,6 +290,12 @@ export function routerEnv(env: AppEnv): RouterDeps["env"] {
     mcpAllowPrivateEndpoint: env.mcpAllowPrivateEndpoint,
     desktopHostChoiceEnabled: Boolean(env.desktopStackToken),
     computerSettingsEnabled: env.computerSettingsEnabled,
+    computerSignInClients: computerProviderRegistry.flatMap(
+      (provider) => computerSignInClient(provider.id, env.sandboxOptions) ?? [],
+    ),
+    computerSignInKey: createHmac("sha256", env.authSecret)
+      .update("computer-sign-in-state")
+      .digest("hex"),
     mcpStdioEnabled: env.mcpStdioEnabled,
     mcpStdioAllowedCommands: env.mcpStdioAllowedCommands,
   };

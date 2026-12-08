@@ -52,7 +52,6 @@ export function ModelStep({
     needsGateway,
     needsProject,
     needsRouting,
-    notice,
     provider,
     providerItems,
     providerOptions,
@@ -222,11 +221,6 @@ export function ModelStep({
             </div>
           ) : null}
         </>
-      ) : null}
-      {notice ? (
-        <p className="mt-3 text-body text-success" role="status">
-          {notice}
-        </p>
       ) : null}
       {error ? <p className="mt-3 text-body text-destructive">{error}</p> : null}
       <div className="mt-6 flex flex-wrap items-center gap-3">

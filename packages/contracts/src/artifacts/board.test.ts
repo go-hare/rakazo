@@ -62,6 +62,7 @@ describe("ticket contracts", () => {
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
     completedAt: null,
+    archivedAt: null,
   };
 
   it("accepts built-in and custom workflow status keys and rejects malformed status keys", () => {

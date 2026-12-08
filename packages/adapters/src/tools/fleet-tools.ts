@@ -28,6 +28,8 @@ import {
   InstructionConflictError,
   IsolationError,
   isRecordNotFound,
+  ModelLockedError,
+  readSpacePolicy,
   SpaceDeletionInProgressError,
   storedMessageBlocks,
 } from "@rakazo/db";
@@ -47,6 +49,7 @@ import {
   hasRoutineEvents,
   NO_ROUTINE_EVENTS,
   resolveRoutineEvents,
+  routineEventsInWords,
   routineEventsView,
   toolEventsFromArg,
 } from "../routines/routine-triggers.js";
@@ -280,6 +283,8 @@ async function prepareChildModel(
 
   const child = await resolveBot(deps.prisma, run, args);
   if ("error" in child) return child;
+  const locked = (await readSpacePolicy(deps.prisma, run.spaceId)).model;
+  if (model && locked) return refuse(new ModelLockedError().message);
   const previous = {
     provider: child.modelProvider,
     model: child.modelId,
@@ -298,24 +303,24 @@ async function prepareChildModel(
     {
       userId: run.userId,
       spaceId: run.spaceId,
-      provider: chosen?.provider ?? null,
-      model: chosen?.model ?? null,
+      ...lockedModelCheck(locked, chosen?.provider ?? null, chosen?.model ?? null, previous),
       thinkingLevel: thinkingLevel ?? null,
-      current: previous,
     },
   );
   if (!validated.ok) return refuse(validated.error);
+  // Under a lock the bot follows the Space's model, which the level was checked against.
+  const next = locked ? { provider: null, model: null } : validated;
   // Leaving the level out resets it to the default, so that is a change when one was set.
   if (
-    validated.provider === previous.provider &&
-    validated.model === previous.model &&
+    next.provider === previous.provider &&
+    next.model === previous.model &&
     (thinkingLevel ?? null) === previous.thinkingLevel
   ) {
     return refuse("That bot already uses this model.");
   }
   const lines = [
     `From: ${modelLabel(previous.provider, previous.model)}`,
-    `To: ${modelLabel(validated.provider, validated.model)}`,
+    `To: ${modelLabel(next.provider, next.model)}`,
   ];
   if (thinkingLevel) lines.push(`Thinking: ${thinkingLevel}`);
   // The change resets a level the owner set; the card says so.
@@ -326,8 +331,8 @@ async function prepareChildModel(
       botId: child.id,
       botName: child.name,
       previous,
-      provider: validated.provider,
-      model: validated.model,
+      provider: next.provider,
+      model: next.model,
       ...(thinkingLevel ? { thinkingLevel } : {}),
     },
     summary: { title: `Change the model of ${cardName(child.name)}?`, lines },
@@ -388,11 +393,7 @@ async function prepareChildRoutine(
   if ("error" in checked) return refuse(checked.error);
   const events = routineEventsView(checked.events);
   const eventLine = hasRoutineEvents(checked.events)
-    ? [
-        `Starts on ${Object.entries(events)
-          .map(([key, value]) => (value === true ? key : `${key} ${value}`))
-          .join(", ")}`,
-      ]
+    ? [`Starts on ${routineEventsInWords(events)}`]
     : [];
 
   const when = resolved ? formatTime(resolved.nextRunAt, timezone) : "";
@@ -520,8 +521,15 @@ export type FleetListing = {
   groups: FleetGroup[];
   sections: string[];
   truncated: boolean;
-  /** With `bot_id`: what an instruction edit must start from. */
-  bot?: { id: string; name: string; instructions: string; instructionsVersion: string };
+  /** With `bot_id`: its settings, and what an instruction edit must start from. */
+  bot?: Omit<FleetBot, "section" | "pinned" | "createdByMe"> & {
+    notifyOnFinish: boolean;
+    dailyCheckIns: boolean;
+    readAloud: boolean;
+    replyMode: string;
+    instructions: string;
+    instructionsVersion: string;
+  };
 };
 
 /** The version an instruction edit must echo back: the newest history entry, or "initial". */
@@ -543,11 +551,33 @@ export async function listFleet(
     if ("error" in child) return { error: child.error };
     const row = await prisma.bot.findUniqueOrThrow({
       where: { id: child.id },
-      select: { instructions: true, instructionHistory: true },
+      select: {
+        description: true,
+        modelProvider: true,
+        modelId: true,
+        thinkingLevel: true,
+        notifyOnFinish: true,
+        dailyCheckIns: true,
+        autoSpeak: true,
+        replyMode: true,
+        instructions: true,
+        instructionHistory: true,
+      },
     });
+    const model =
+      row.modelProvider && row.modelId
+        ? modelLabel(row.modelProvider, row.modelId)
+        : botModelLabel(row, await deps.modelChange.defaultModel());
     detail = {
       id: child.id,
       name: singleLine(child.name),
+      description: row.description,
+      model,
+      thinkingLevel: row.thinkingLevel ?? "default",
+      notifyOnFinish: row.notifyOnFinish,
+      dailyCheckIns: row.dailyCheckIns,
+      readAloud: row.autoSpeak,
+      replyMode: row.replyMode,
       instructionsVersion: instructionsVersionOf(row),
       instructions: row.instructions,
     };
@@ -890,6 +920,18 @@ export async function setChildInstructions(
   return { ok: true, botId: child.id, name: singleLine(child.name), length: instructions.length };
 }
 
+/** Under a Space lock only a level is checked, against the locked model, as a bot's own edit is. */
+function lockedModelCheck(
+  locked: { provider: string; modelId: string } | null,
+  provider: string | null,
+  model: string | null,
+  current: { provider: string | null; model: string | null },
+) {
+  if (!locked) return { provider, model, current };
+  const lockedModel = { provider: locked.provider, model: locked.modelId };
+  return { ...lockedModel, current: lockedModel };
+}
+
 /** Apply the approved model, checking the child and the model again: either may have changed. */
 export async function setChildBotModel(
   deps: FleetPrepareDeps & Pick<FleetDeps, "events">,
@@ -917,18 +959,24 @@ export async function setChildBotModel(
   ) {
     return { error: "That bot's model changed since you approved; ask again." };
   }
+  const locked = (await readSpacePolicy(deps.prisma, run.spaceId)).model;
+  const provider = text(canonical.provider) ?? null;
+  const model = text(canonical.model) ?? null;
+  if (locked && (provider || model)) return { error: new ModelLockedError().message };
   const validated = await validateBotModelChange(
     { prisma: deps.prisma, ...deps.modelChange },
     {
       userId: run.userId,
       spaceId: run.spaceId,
-      provider: text(canonical.provider) ?? null,
-      model: text(canonical.model) ?? null,
+      ...lockedModelCheck(locked, provider, model, {
+        provider: child.modelProvider,
+        model: child.modelId,
+      }),
       thinkingLevel: text(canonical.thinkingLevel) ?? null,
-      current: { provider: child.modelProvider, model: child.modelId },
     },
   );
   if (!validated.ok) return { error: validated.error };
+  const next = locked ? { provider: null, model: null } : validated;
   try {
     await commitBotUpdate({
       prisma: deps.prisma,
@@ -943,22 +991,23 @@ export async function setChildBotModel(
         thinkingLevel: child.thinkingLevel ?? null,
       },
       data: {
-        modelProvider: validated.provider,
-        modelId: validated.model,
+        modelProvider: next.provider,
+        modelId: next.model,
         thinkingLevel: validated.thinkingLevel,
       },
     });
   } catch (error) {
     if (isRecordNotFound(error))
       return { error: "That bot's model changed since you approved; ask again." };
+    if (error instanceof ModelLockedError) return { error: error.message };
     throw error;
   }
   return {
     ok: true,
     botId: child.id,
     name: singleLine(child.name),
-    provider: validated.provider,
-    model: validated.model,
+    provider: next.provider,
+    model: next.model,
     thinkingLevel: validated.thinkingLevel,
   };
 }
@@ -980,20 +1029,20 @@ export async function createChildRoutine(
   if (!child.thread || child.thread.id !== canonical.threadId) return { error: NOT_FOUND };
 
   const on = asRecord(canonical.on);
+  const read = on ? toolEventsFromArg(on) : undefined;
+  const approved = read && "on" in read ? read.on : undefined;
   // The approved app, as the bot is linked now: a routine for an app it was linked to before
   // is not the approved one.
-  const linked =
-    typeof on?.chat === "string"
-      ? await deps.prisma.messagingIdentity.findUnique({
-          where: { botId: child.id },
-          select: { provider: true },
-        })
-      : null;
+  const linked = approved?.chat
+    ? await deps.prisma.messagingIdentity.findUnique({
+        where: { botId: child.id },
+        select: { provider: true },
+      })
+    : null;
   // A chat app the bot no longer links matches nothing (""), and creation then refuses it.
-  const chatProvider =
-    typeof on?.chat === "string"
-      ? ((linked && messagingProviderNamed(on.chat, [linked.provider])) ?? "")
-      : null;
+  const chatProvider = approved?.chat
+    ? ((linked && messagingProviderNamed(approved.chat, [linked.provider])) ?? "")
+    : null;
   const runAt = text(schedule.runAt);
   const cron = runAt ? ONCE_ROUTINE_CRON : text(schedule.cron);
   if (!cron && !on) return { error: "The approved routine is incomplete." };
@@ -1021,10 +1070,11 @@ export async function createChildRoutine(
       endsAt: endAt ? routineEndInZone(new Date(endAt), timezone, replayTimezone) : null,
       // The identical routine has the approved events too, so a retry returns it instead of a
       // twin. A bot links one chat app, so any chat event on it is the approved one.
-      webhookEnabled: on?.webhook === true,
-      githubEnabled: on?.git === true,
+      webhookEnabled: approved?.webhook === true,
+      githubEnabled: approved?.git === true,
       messageProvider: chatProvider,
-      emailSenders: typeof on?.email === "string" ? on.email : null,
+      emailSenders: approved?.email ?? null,
+      eventFilters: { equals: approved?.filters ?? {} },
     },
     select: {
       id: true,
@@ -1035,6 +1085,7 @@ export async function createChildRoutine(
       githubEnabled: true,
       messageProvider: true,
       emailSenders: true,
+      eventFilters: true,
       timezone: true,
       endsAt: true,
     },
@@ -1311,6 +1362,27 @@ function formatTime(date: Date, timezone: string): string {
   return `${local} ${timezone}`;
 }
 
+/** Reads an image artifact of the space as bytes, or null when it is missing or not an image. */
+export function spaceImageLoader(
+  deps: Pick<ExecutorDeps, "prisma" | "artifacts">,
+  spaceId: string,
+  context: AdapterContext,
+) {
+  return async (id: string) => {
+    if (!deps.artifacts) return null;
+    const row = await deps.prisma.artifact.findFirst({
+      where: { id, spaceId },
+      select: { mimeType: true, storageKey: true },
+    });
+    if (!row || !isAttachmentImageMimeType(row.mimeType)) return null;
+    try {
+      return await deps.artifacts.get(row.storageKey, context);
+    } catch {
+      return null;
+    }
+  };
+}
+
 /** update_bot on the calling bot's own profile. */
 export async function updateOwnBotFromTool(
   deps: ExecutorDeps,
@@ -1339,19 +1411,7 @@ export async function updateOwnBotFromTool(
     artifactId: args.artifact_id,
     useAttachedImage: args.use_attached_image,
     sourceImageArtifactIds,
-    loadArtifact: async (id) => {
-      if (!deps.artifacts) return null;
-      const row = await deps.prisma.artifact.findFirst({
-        where: { id, spaceId: run.spaceId },
-        select: { mimeType: true, storageKey: true },
-      });
-      if (!row || !isAttachmentImageMimeType(row.mimeType)) return null;
-      try {
-        return await deps.artifacts.get(row.storageKey, context);
-      } catch {
-        return null;
-      }
-    },
+    loadArtifact: spaceImageLoader(deps, run.spaceId, context),
   });
   if ("error" in avatar && avatar.error !== "missing") {
     return { error: avatar.error };
