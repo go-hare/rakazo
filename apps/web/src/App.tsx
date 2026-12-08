@@ -6,7 +6,7 @@ import {
   LinkFaviconsContext,
   RemoteImagesContext,
 } from "@rakazo/chat-ui/web";
-import { PAGE_WEB_APP_SPACE_PARAM } from "@rakazo/contracts";
+import { mcpOAuthAppReturnUrl, PAGE_WEB_APP_SPACE_PARAM } from "@rakazo/contracts";
 import { analyticsScreen } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import {
@@ -322,7 +322,7 @@ function SessionApp() {
                   path={MCP_OAUTH_CALLBACK_PATH}
                   element={
                     // A sign-in the mobile app started goes back to the app, signed in here or not.
-                    user || mobileMcpOAuthReturnUrl(new URLSearchParams(search)) ? (
+                    user || mcpOAuthAppReturnUrl(new URLSearchParams(search)) ? (
                       <McpOAuthCallbackPage />
                     ) : (
                       <Navigate
