@@ -13,6 +13,7 @@ vi.mock("@rakazo/adapters", () => ({
   },
   RunJobPublisher: class {},
   stripNoResponseReply: (assembled: string, blocks: unknown[]) => ({ assembled, blocks }),
+  isBackgroundRunTrigger: () => false,
 }));
 vi.mock("@rakazo/db", () => ({
   createLiveDaemonAsk: vi.fn(),

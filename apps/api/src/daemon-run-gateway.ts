@@ -13,6 +13,7 @@ import {
 } from "@rakazo/adapters";
 import type { MessageBlock } from "@rakazo/contracts";
 import { normalizeBoardWorkflow, resolveProjectExecutionTarget } from "@rakazo/contracts";
+import { isBackgroundRunTrigger } from "@rakazo/core";
 import type { BoardEvents, FinalizeRunInput, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   createLiveDaemonAsk,
@@ -29,6 +30,32 @@ import { loadDaemonTurnContext } from "./daemon-turn-context.js";
 const LEASE_OWNER = "daemon";
 /** Tracks turns whose LLM traffic goes through DaemonModelProxy so usage is not double-billed. */
 const modelProxyTurns = new Set<string>();
+
+function runAllowsSilentDaemonReply(trigger: string | null | undefined) {
+  return (
+    trigger === "reaction" ||
+    trigger === "routine" ||
+    trigger === "webhook" ||
+    isBackgroundRunTrigger(trigger)
+  );
+}
+
+/**
+ * The server executor strips `NO_RESPONSE` and, for a turn a person is waiting on,
+ * still writes a visible fallback. Daemon finalize used the stripped blocks as-is,
+ * so a greeting that the model answered with only the sentinel completed with no
+ * bot bubble — the open chat dropped "Thinking…" and stayed empty.
+ */
+export function daemonTurnCompletionBlocks(
+  trigger: string | null | undefined,
+  text: string,
+  rawBlocks: MessageBlock[],
+): MessageBlock[] {
+  const stripped = stripNoResponseReply(text, rawBlocks);
+  if (runAllowsSilentDaemonReply(trigger)) return stripped.blocks;
+  if (stripped.blocks.some((block) => block.kind === "text" && block.text)) return stripped.blocks;
+  return [...stripped.blocks, { kind: "text", text: "done." }];
+}
 
 export function attachDaemonRuns(
   jobs: JobPublisher,
@@ -425,7 +452,10 @@ export async function completeDaemonTurn(
   const rawBlocks: MessageBlock[] =
     frame.blocks ?? (frame.text ? [{ kind: "text", text: frame.text }] : []);
   const stripped = frame.ok
-    ? stripNoResponseReply(frame.text, rawBlocks)
+    ? {
+        assembled: stripNoResponseReply(frame.text, rawBlocks).assembled,
+        blocks: daemonTurnCompletionBlocks(run.trigger, frame.text, rawBlocks),
+      }
     : { assembled: frame.text, blocks: rawBlocks };
   const input = frame.ok
     ? {
