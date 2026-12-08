@@ -665,13 +665,14 @@ export function linkifyTicketRefs(text: string, prefix = "RAK"): string {
     "g",
   );
   const trees: MentionTrees = new Map();
-  return rewriteOutsideCode(
+  return rewriteProse(
     text,
     (part) =>
       part.replace(pattern, (_match, before: string, ref: string) => {
         return `${before}[${ref}](/app/board/${encodeURIComponent(ref)})`;
       }),
     trees,
+    mentionParser,
     true,
   );
 }
