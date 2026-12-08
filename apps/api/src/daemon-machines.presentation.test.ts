@@ -51,7 +51,7 @@ it("keeps deduplicated tool steps in streaming snapshots and the durable final r
   await frame({ type: "tool", itemId: "tool-1", title: "Bash", phase: "started" });
   expect(mocks.append).toHaveBeenCalledTimes(1);
   expect(mocks.append.mock.calls[0]?.[0].payload.blocks).toEqual([
-    { kind: "steps", steps: [{ label: "Bash", count: 1, note: "Running" }] },
+    { kind: "steps", steps: [{ label: "Bash", count: 1, status: "running" }] },
   ]);
   await frame({ type: "tool", itemId: "tool-1", title: "Bash", phase: "completed", ok: true });
   await frame({ type: "delta", text: "Done." });
@@ -60,7 +60,10 @@ it("keeps deduplicated tool steps in streaming snapshots and the durable final r
     expect.objectContaining({
       outcome: "completed",
       blocks: [
-        { kind: "steps", steps: [{ label: "Bash", count: 1 }] },
+        {
+          kind: "steps",
+          steps: [{ label: "Bash", count: 1, status: "succeeded", outcomes: { succeeded: 1 } }],
+        },
         { kind: "text", text: "Done." },
       ],
     }),

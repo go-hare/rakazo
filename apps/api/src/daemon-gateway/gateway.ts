@@ -22,6 +22,14 @@ import {
 import { invokeRakazoPluginHook } from "./plugin-hooks.js";
 import { buildTeamTaskPayload } from "./task-builder.js";
 import {
+  buildDaemonToolSteps,
+  type DaemonToolRecord,
+  extractDaemonToolSummary,
+  formatDaemonToolInput,
+  formatDaemonToolName,
+  formatDaemonToolOutput,
+} from "./tool-steps.js";
+import {
   TEAM_CAPABILITY_MUSEAPP_CLEANUP_V1,
   TEAM_CAPABILITY_PI_CLEANUP_V1,
   TEAM_CAPABILITY_RPC_V1,
@@ -63,7 +71,7 @@ interface ActiveTaskState {
   runtimeId: string;
   text: string;
   reasoning: string;
-  tools: Map<string, { label: string; phase: string; ok?: boolean }>;
+  tools: Map<string, DaemonToolRecord>;
   usage?: { input: number; output: number };
   calledTicketUpdate: boolean;
   calledTicketComment: boolean;
@@ -127,6 +135,10 @@ export interface TeamDaemonGateway {
 }
 
 function blocksFromActiveTask(task: ActiveTaskState, streaming: boolean): MessageBlock[] {
+  const toolRecords: DaemonToolRecord[] = [...task.tools.values()].map((tool) =>
+    !streaming && tool.phase === "started" ? { ...tool, phase: "completed" } : tool,
+  );
+  const steps = buildDaemonToolSteps(toolRecords);
   return [
     ...(streaming && !task.text && task.reasoning.trim()
       ? [
@@ -137,19 +149,11 @@ function blocksFromActiveTask(task: ActiveTaskState, streaming: boolean): Messag
           },
         ]
       : []),
-    ...(task.tools.size
+    ...(steps.length
       ? [
           {
             kind: "steps" as const,
-            steps: [...task.tools.values()].map((tool) => ({
-              label: tool.label,
-              count: 1,
-              ...(tool.phase === "started"
-                ? { note: "Running" }
-                : tool.ok === false
-                  ? { note: "Failed" }
-                  : {}),
-            })),
+            steps,
           },
         ]
       : []),
@@ -1372,21 +1376,35 @@ export function createTeamDaemonGateway(deps: TeamDaemonGatewayDeps): TeamDaemon
             changed = true;
           } else if (msg.type === "tool_use") {
             const key = msg.call_id || `tool-${msg.seq}`;
+            const rawTool = msg.tool || "tool";
+            const summary = extractDaemonToolSummary(rawTool, msg.input);
+            const inputPreview = formatDaemonToolInput(rawTool, msg.input);
             state.tools.set(key, {
-              label: msg.tool || "tool",
+              rawTool,
+              label: formatDaemonToolName(rawTool),
               phase: "started",
+              ...(summary ? { summary } : {}),
+              ...(inputPreview ? { input: inputPreview } : {}),
             });
             changed = true;
           } else if (msg.type === "tool_result") {
             const key = msg.call_id || `tool-${msg.seq}`;
             const prior = state.tools.get(key);
+            const rawTool = prior?.rawTool || msg.tool || "tool";
             const failed =
               typeof msg.output === "string" &&
-              (msg.output.startsWith("Error:") || msg.output.startsWith("Tool error:"));
+              (msg.output.startsWith("Error:") ||
+                msg.output.startsWith("Tool error:") ||
+                msg.output.startsWith("Command failed"));
+            const outputPreview = formatDaemonToolOutput(msg.output, Boolean(msg.output_truncated));
             state.tools.set(key, {
-              label: prior?.label || msg.tool || "tool",
+              rawTool,
+              label: prior?.label || formatDaemonToolName(rawTool),
               phase: "completed",
               ok: !failed,
+              ...(prior?.summary ? { summary: prior.summary } : {}),
+              ...(prior?.input ? { input: prior.input } : {}),
+              ...(outputPreview ? { output: outputPreview } : {}),
             });
             changed = true;
           }
@@ -1661,25 +1679,17 @@ export function createTeamDaemonGateway(deps: TeamDaemonGatewayDeps): TeamDaemon
           typeof body.output === "string" && body.output.trim().length > 0
             ? body.output
             : state?.text ?? "";
-        const finalBlocks: MessageBlock[] = state
-          ? [
-              ...(state.tools.size
-                ? [
-                    {
-                      kind: "steps" as const,
-                      steps: [...state.tools.values()].map((tool) => ({
-                        label: tool.label,
-                        count: 1,
-                        ...(tool.ok === false ? { note: "Failed" } : {}),
-                      })),
-                    },
-                  ]
-                : []),
-              ...(finalText ? [{ kind: "text" as const, text: finalText }] : []),
-            ]
-          : finalText
-            ? [{ kind: "text" as const, text: finalText }]
-            : [];
+        const finalSteps = state
+          ? buildDaemonToolSteps(
+              [...state.tools.values()].map((tool) =>
+                tool.phase === "started" ? { ...tool, phase: "completed" } : tool,
+              ),
+            )
+          : [];
+        const finalBlocks: MessageBlock[] = [
+          ...(finalSteps.length ? [{ kind: "steps" as const, steps: finalSteps }] : []),
+          ...(finalText ? [{ kind: "text" as const, text: finalText }] : []),
+        ];
 
         await completeDaemonTurn(
           prisma,

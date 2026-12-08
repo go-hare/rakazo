@@ -331,6 +331,14 @@ export const MessageBlock = z.discriminatedUnion("kind", [
         count: z.number().int().positive(),
         /** What the bot wrote just before this step, kept out of its reply. */
         note: z.string().optional(),
+        /** Concise inline target/command summary shown beside the tool label. */
+        summary: z.string().optional(),
+        /** Explicit execution state for inspectable tool cards. */
+        status: z.enum(["running", "succeeded", "failed"]).optional(),
+        /** Redacted, bounded tool input preview for expandable inspection. */
+        input: z.string().optional(),
+        /** Redacted, bounded tool output preview for expandable inspection. */
+        output: z.string().optional(),
         /** How many of this step's calls succeeded, failed, or were stopped before finishing. */
         outcomes: z
           .object({

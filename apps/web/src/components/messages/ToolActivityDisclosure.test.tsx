@@ -185,6 +185,38 @@ describe("ToolSteps", () => {
     expect(visibleText(html)).toBe("✓ Read calendar The meeting is with Anna . ✓ Save event");
     expect(html).toContain("<strong>Anna</strong>");
   });
+
+  it("renders inline summary, failed status marker, and expandable input/output drawer", () => {
+    const html = renderToStaticMarkup(
+      <ToolSteps
+        steps={[
+          {
+            label: "PowerShell",
+            count: 1,
+            status: "succeeded",
+            summary: "git status --short",
+            input: "git status --short",
+            output: "M apps/api/src/app.ts",
+          },
+          {
+            label: "Bash",
+            count: 1,
+            status: "failed",
+            summary: "pnpm test",
+            input: "pnpm test",
+            output: "Error: 1 test failed",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('data-testid="tool-step-card"');
+    expect(html).toContain("git status --short");
+    expect(html).toContain("✗");
+    expect(html).toContain("text-destructive");
+    expect(html).toContain('data-testid="tool-step-detail"');
+    expect(html).toContain("M apps/api/src/app.ts");
+    expect(html).toContain("Error: 1 test failed");
+  });
 });
 
 describe("StandaloneToolActivity", () => {

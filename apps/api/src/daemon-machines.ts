@@ -14,6 +14,11 @@ import { isCloudSandboxProviderId } from "./cloud-sandbox-machines.js";
 import { mountDaemonBotRoutes } from "./daemon-bot-skills-routes.js";
 import type { TeamDaemonGateway } from "./daemon-gateway/index.js";
 import { issueTeamDaemonToken } from "./daemon-gateway/index.js";
+import {
+  buildDaemonToolSteps,
+  type DaemonToolRecord,
+  formatDaemonToolName,
+} from "./daemon-gateway/tool-steps.js";
 import { createDaemonPresentation } from "./daemon-presentation.js";
 import {
   attachDaemonRuns,
@@ -45,7 +50,7 @@ export function startDaemonMachines(
     {
       text: string;
       reasoning: string;
-      tools: Map<string, { label: string; phase: string; ok?: boolean }>;
+      tools: Map<string, DaemonToolRecord>;
       cards: MessageBlock[];
       seen: Set<string>;
       usage?: { input: number; output: number };
@@ -57,35 +62,27 @@ export function startDaemonMachines(
   const blocksOf = (
     turn: NonNullable<ReturnType<typeof turns.get>>,
     streaming = false,
-  ): MessageBlock[] => [
-    ...(streaming && !turn.text && turn.reasoning.trim()
-      ? [
-          {
-            kind: "progress" as const,
-            text: turn.reasoning.trim().slice(-240),
-            activity: true as const,
-          },
-        ]
-      : []),
-    ...(turn.tools.size
-      ? [
-          {
-            kind: "steps" as const,
-            steps: [...turn.tools.values()].map((tool) => ({
-              label: tool.label,
-              count: 1,
-              ...(tool.phase === "started"
-                ? { note: "Running" }
-                : tool.ok === false
-                  ? { note: "Failed" }
-                  : {}),
-            })),
-          },
-        ]
-      : []),
-    ...turn.cards,
-    ...(turn.text ? [{ kind: "text" as const, text: turn.text }] : []),
-  ];
+  ): MessageBlock[] => {
+    const steps = buildDaemonToolSteps(
+      [...turn.tools.values()].map((tool) =>
+        !streaming && tool.phase === "started" ? { ...tool, phase: "completed" } : tool,
+      ),
+    );
+    return [
+      ...(streaming && !turn.text && turn.reasoning.trim()
+        ? [
+            {
+              kind: "progress" as const,
+              text: turn.reasoning.trim().slice(-240),
+              activity: true as const,
+            },
+          ]
+        : []),
+      ...(steps.length ? [{ kind: "steps" as const, steps }] : []),
+      ...turn.cards,
+      ...(turn.text ? [{ kind: "text" as const, text: turn.text }] : []),
+    ];
+  };
   const machines = createMachines(
     prisma,
     async (frame) => {
@@ -218,8 +215,10 @@ export function startDaemonMachines(
       ) {
         const prior = turn.tools.get(frame.itemId);
         if (prior?.phase === "completed" || prior?.phase === frame.phase) return;
+        const rawTool = prior?.rawTool ?? frame.title;
         turn.tools.set(frame.itemId, {
-          label: prior?.label ?? frame.title,
+          rawTool,
+          label: prior?.label ?? formatDaemonToolName(frame.title),
           phase: frame.phase,
           ...(typeof frame.ok === "boolean" ? { ok: frame.ok } : {}),
         });

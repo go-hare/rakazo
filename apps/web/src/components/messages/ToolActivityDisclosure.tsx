@@ -17,6 +17,61 @@ type ToolStep = Extract<ThreadMessage["blocks"][number], { kind: "steps" }>["ste
 /** While a run is live, only the most recent steps are listed so a long run does not push the chat down. */
 export const LIVE_TOOL_STEP_WINDOW = 6;
 
+function stepVisualStatus(step: ToolStep, isCurrent: boolean): "running" | "failed" | "succeeded" {
+  if (step.status === "running" || (!step.status && isCurrent)) return "running";
+  if (step.status === "failed") return "failed";
+  if (!step.status && step.outcomes?.failed && !step.outcomes.succeeded) return "failed";
+  return "succeeded";
+}
+
+function StepRowContent({
+  step,
+  status,
+  expandable,
+}: {
+  step: ToolStep;
+  status: "running" | "failed" | "succeeded";
+  expandable: boolean;
+}) {
+  const fullTitle = step.summary ? `${step.label}: ${step.summary}` : step.label;
+  const iconClass =
+    status === "running"
+      ? "text-warning motion-safe:animate-[rkPulse_1.2s_ease-in-out_infinite]"
+      : status === "failed"
+        ? "text-destructive"
+        : "text-success";
+  const iconChar = status === "running" ? "◷" : status === "failed" ? "✗" : "✓";
+  const labelClass =
+    status === "running"
+      ? "text-foreground"
+      : status === "failed"
+        ? "text-destructive/90"
+        : "text-muted-foreground";
+
+  return (
+    <>
+      <span className={`shrink-0 text-label ${iconClass}`}>{iconChar}</span>
+      <span className={`min-w-0 flex-1 truncate text-body-sm ${labelClass}`} title={fullTitle}>
+        {step.label}
+        {step.count > 1 ? ` ×${step.count}` : ""}
+        {step.summary ? (
+          <span className="ms-1.5 font-mono text-[12px] text-muted-foreground/75">
+            {step.summary}
+          </span>
+        ) : null}
+      </span>
+      {expandable ? (
+        <ChevronRight
+          aria-hidden
+          size={12}
+          strokeWidth={1.8}
+          className="shrink-0 text-muted-foreground/60 transition-transform duration-150 group-data-panel-open/step:rotate-90 motion-reduce:transition-none"
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function ToolSteps({
   steps,
   currentIndex,
@@ -39,6 +94,8 @@ export function ToolSteps({
       {shown.map((step, offset) => {
         const index = hidden + offset;
         const isCurrent = index === currentIndex;
+        const status = stepVisualStatus(step, isCurrent);
+        const hasDetail = Boolean(step.input || step.output);
         return (
           <Fragment key={index}>
             {step.note ? (
@@ -46,26 +103,56 @@ export function ToolSteps({
                 <ChatMarkdown>{step.note}</ChatMarkdown>
               </div>
             ) : null}
-            <div className="flex min-w-0 items-center gap-2 leading-5">
-              <span
-                className={`text-label ${
-                  isCurrent
-                    ? "text-warning motion-safe:animate-[rkPulse_1.2s_ease-in-out_infinite]"
-                    : "text-success"
-                }`}
+            {hasDetail ? (
+              <Collapsible
+                defaultOpen={false}
+                data-testid="tool-step-card"
+                className="group/step"
               >
-                {isCurrent ? "◷" : "✓"}
-              </span>
-              <span
-                className={`min-w-0 flex-1 truncate text-body-sm ${
-                  isCurrent ? "text-foreground" : "text-muted-foreground"
-                }`}
-                title={step.label}
-              >
-                {step.label}
-                {step.count > 1 ? ` ×${step.count}` : ""}
-              </span>
-            </div>
+                <CollapsibleTrigger className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-start leading-5 outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring">
+                  <StepRowContent step={step} status={status} expandable />
+                </CollapsibleTrigger>
+                <CollapsibleContent hiddenUntilFound>
+                  <div
+                    data-testid="tool-step-detail"
+                    className={`mt-1 mb-1.5 ms-4 space-y-2 rounded-md border px-2.5 py-2 text-xs ${
+                      status === "failed"
+                        ? "border-destructive/35 bg-destructive/[0.04]"
+                        : "border-border/70 bg-foreground/[0.025]"
+                    }`}
+                  >
+                    {step.input ? (
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80">
+                          <Trans>Input</Trans>
+                        </div>
+                        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-foreground/85">
+                          {step.input}
+                        </pre>
+                      </div>
+                    ) : null}
+                    {step.output ? (
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80">
+                          <Trans>Output</Trans>
+                        </div>
+                        <pre
+                          className={`max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed ${
+                            status === "failed" ? "text-destructive" : "text-foreground/80"
+                          }`}
+                        >
+                          {step.output}
+                        </pre>
+                      </div>
+                    ) : null}
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            ) : (
+              <div className="flex min-w-0 items-center gap-2 leading-5">
+                <StepRowContent step={step} status={status} expandable={false} />
+              </div>
+            )}
           </Fragment>
         );
       })}
